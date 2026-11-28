@@ -4,7 +4,7 @@ description: "How the pieces of this project connect, and the cleanups each kind
 metadata:
   node_type: memory
   type: reference
-  modified: 2026-11-28T16:55:55.126Z
+  modified: 2026-11-28T22:14:37.771Z
   originSessionId: 1c9fb279-a45d-4d27-8e78-1ddd82c1e344
 ---
 
@@ -57,6 +57,7 @@ Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, 
 - CI (`ci.yml`): one job per `ci/jobs/` script. On a PR, `rust-scope.sh` (`ci/scope-rules.tsv`, `ci/test-weights.tsv`, `rust-graph.mjs`) picks the reached crates, goldens, atl, fuzz, macOS and repo jobs. gitleaks, deny and shellcheck always run. `rust-test-linux` gates; macOS does not block merges. A push, the `full-ci` label or `[full-ci]` runs all.
   - A PR GitHub calls conflicting runs no CI. The conflict is often a false one from MEMORY.md: merge locally.
 - Goldens: `crates/<crate>/tests/golden/*.jsonl.gz`. `port/ledger/*.tsv` maps inherited tests. Budgets: guide ≤4100 characters, session-start ≤9000.
+- check-repo corpus: `.github/workflows/check-repo-corpus.yml` (PRs touching `crates/anthology-scan/**`; weekly) runs `ci/jobs/check-repo-corpus.sh` over the 12 repos pinned in `ci/check-repo-corpus.tsv` (no HIGH/CRITICAL, `scan_ms` <= 5000). `check_repo_self.rs` scans this repo (ALLOWED rows need a reason). Fuzz: `fuzz/fuzz_targets/check_repo.rs`. Attack and false-alarm corpus: `anthology-scan/tests/{attacks,benign}.rs`.
 - `repo-tests` guards: `us_english.rs` (UK spelling; `ALLOWED` lists contract strings), `docs.rs` (no real home paths), `licenses`, `no_serde_json`, `ci_scope`.
 
 ## Cleanup duties
@@ -66,5 +67,6 @@ Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, 
 - `atl.lock`, `bin/*` or `hooks/*` change: release `anthology`. A `hooks.json` edit means updating the pins in `repo-tests/tests/shims/statics.rs`, `cutover_hooks.rs` and `anthology-runtime/tests/atl_install.rs`.
 - Agent prompts: run `scripts/dev.sh startup-budget`, and raise `BUDGET` only with a reason. Setup, session start, doctor or memory output changes: `scripts/dev.sh golden bless --surface X`.
 - Docs: `README.md` ≤120 lines; detail goes in `docs/*.md` (`DOC_PAGES`, `docs.rs`).
+- A dependency change in `anthology-scan` also updates `fuzz/Cargo.lock`.
 - New crate: a row in `ci/test-weights.tsv`. New golden surface: `golden_replay`. New top-level folder: a row in `ci/scope-rules.tsv`. `ci_scope.rs` pins all three.
 - Adding, removing or rewiring a piece: put the map line in the PR body, and the lead applies it. Memory notes get their own `chore(memory): ...` commit.
