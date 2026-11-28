@@ -52,6 +52,9 @@ pub(crate) struct Hooks {
     pub files_run: fn(&str) -> Vec<String>,
     pub npm_run_target: fn(&str) -> Option<String>,
     pub severity: fn(Trigger, Shape, Option<Severity>) -> Severity,
+    /// Called with the name of each phase of the orchestrator as it starts, inside the phase's
+    /// panic guard: a test makes it panic to check that the scan survives.
+    pub probe: fn(&str),
 }
 
 pub(crate) const REAL: Hooks = Hooks {
@@ -69,6 +72,7 @@ pub(crate) const REAL: Hooks = Hooks {
     files_run: shape::files_run,
     npm_run_target: shape::npm_run_target,
     severity: shape::severity,
+    probe: |_| {},
 };
 
 fn check_all(f: &FileCtx, out: &mut Vec<Finding>) {
@@ -150,20 +154,28 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
     let mut derived: Vec<Finding> = Vec::new();
     let all_paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
 
-    let unresolved: HashSet<&str> = tree.unresolved_links().iter().map(String::as_str).collect();
-    for entry in entries {
-        if let EntryKind::Symlink { target } = &entry.kind {
-            if let Some(why) = symlink_escape(&entry.path, target) {
-                derived.push(symlink_finding(entry, target, why));
-            } else if unresolved.contains(entry.path.as_str()) {
-                derived.push(unresolved_finding(entry, target));
+    guard(
+        hooks,
+        "links",
+        "checking links and git folders",
+        &mut scan.errors,
+        || {
+            let unresolved: HashSet<&str> =
+                tree.unresolved_links().iter().map(String::as_str).collect();
+            for entry in entries {
+                if let EntryKind::Symlink { target } = &entry.kind {
+                    if let Some(why) = symlink_escape(&entry.path, target) {
+                        derived.push(symlink_finding(entry, target, why));
+                    } else if unresolved.contains(entry.path.as_str()) {
+                        derived.push(unresolved_finding(entry, target));
+                    }
+                }
             }
-        }
-    }
-    for (path, target) in tree.gitdir_outside() {
-        derived.push(gitdir_finding(path, target));
-    }
-    derived.extend(case_twin_findings(&all_paths));
+            for (path, target) in tree.gitdir_outside() {
+                derived.push(gitdir_finding(path, target));
+            }
+        },
+    );
 
     // A link at a settings or agent path that resolved inside the root is read as its target.
     let files_at: Vec<usize> = entries
@@ -224,9 +236,17 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
         files: &known,
         dirs: &folders,
     };
+    // One expansion per surface, in surface order; a surface whose expansion failed reaches nothing.
     let mut expanded: Vec<Expanded> = Vec::with_capacity(surfaces.len());
     for s in &surfaces {
-        let ex = reach.expand(&s.dir, &s.command);
+        let ex = guard(
+            hooks,
+            "reach",
+            "following an auto-run command to its files",
+            &mut scan.errors,
+            || reach.expand(&s.dir, &s.command),
+        )
+        .unwrap_or_default();
         for (path, lang) in &ex.files {
             run_by_command.entry(path.clone()).or_insert(*lang);
             reached.insert(path.clone());
@@ -236,13 +256,21 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
         }
         expanded.push(ex);
     }
-    second_pass(
-        tree,
+    guard(
         hooks,
-        &run_by_command,
-        &kinds,
-        &mut content,
-        &mut yara_findings,
+        "second-pass",
+        "reading the files a command runs as code",
+        &mut scan.errors,
+        || {
+            second_pass(
+                tree,
+                hooks,
+                &run_by_command,
+                &kinds,
+                &mut content,
+                &mut yara_findings,
+            );
+        },
     );
     for entry in entries {
         if matches!(base_name(&entry.path), "setup.py" | "build.rs") {
@@ -273,22 +301,68 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
         }
         content.push(f);
     }
-    let raise_errors =
-        raise_file_findings(tree, hooks, &reached, &run_by_command, &kinds, &mut content);
-    scan.errors.extend(raise_errors);
-    (hooks.raise_twins)(&all_paths, &mut content);
-    (hooks.raise_reached)(&mut content, &|path| reached.contains(path));
-    (hooks.entry_findings)(&all_paths, &mut content);
-    for (path, kind, text) in &filter_texts {
-        let ctx = FileCtx {
-            path,
-            bytes: text.as_bytes(),
-            text: Some(text),
-            kind: kind.unwrap_or(FileKind::Data),
-            truncated: false,
-        };
-        (hooks.raise_filters)(&ctx, &mut content);
-    }
+    let raised = guard(
+        hooks,
+        "raise-file",
+        "raising the capped findings of reached code files",
+        &mut scan.errors,
+        || raise_file_findings(tree, hooks, &reached, &run_by_command, &kinds, &mut content),
+    );
+    scan.errors.extend(raised.unwrap_or_default());
+    let surface_paths: HashSet<&str> = surfaces.iter().map(|s| s.path.as_str()).collect();
+    guard(
+        hooks,
+        "case-twins",
+        "checking for names that differ only in case",
+        &mut scan.errors,
+        || {
+            derived.extend(case_twin_findings(&all_paths, &|p| {
+                surface_paths.contains(p)
+                    || reached.contains(p)
+                    || files::is_autorun_name(p)
+                    || (hooks.is_instruction)(p)
+            }));
+        },
+    );
+    guard(
+        hooks,
+        "raise-twins",
+        "checking for look-alike names",
+        &mut scan.errors,
+        || (hooks.raise_twins)(&all_paths, &mut content),
+    );
+    guard(
+        hooks,
+        "raise-reached",
+        "raising the findings of reached files",
+        &mut scan.errors,
+        || (hooks.raise_reached)(&mut content, &|path| reached.contains(path)),
+    );
+    guard(
+        hooks,
+        "entry-findings",
+        "rating paths by their names",
+        &mut scan.errors,
+        || (hooks.entry_findings)(&all_paths, &mut content),
+    );
+    guard(
+        hooks,
+        "raise-filters",
+        "checking git filters",
+        &mut scan.errors,
+        || {
+            for (path, kind, text) in &filter_texts {
+                let ctx = FileCtx {
+                    path,
+                    bytes: text.as_bytes(),
+                    text: Some(text),
+                    kind: kind.unwrap_or(FileKind::Data),
+                    truncated: false,
+                };
+                (hooks.raise_filters)(&ctx, &mut content);
+            }
+        },
+    );
 
     let mut worst: HashMap<&str, Severity> = HashMap::new();
     for f in &content {
@@ -296,7 +370,14 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
         *at = (*at).max(f.severity);
     }
     for (s, ex) in surfaces.iter().zip(&expanded) {
-        derived.push(chain_finding(s, hooks, ex, &worst));
+        let found = guard(
+            hooks,
+            "chain",
+            "rating auto-run commands",
+            &mut scan.errors,
+            || chain_finding(s, hooks, ex, &worst),
+        );
+        derived.extend(found);
     }
 
     content.extend(derived);
@@ -310,13 +391,45 @@ pub(crate) fn run_with(tree: &DiskTree, hooks: &Hooks) -> Scan {
             .then_with(|| a.rule.cmp(&b.rule))
     });
 
-    scan.about = about(tree);
+    scan.about = guard(
+        hooks,
+        "about",
+        "reading the project summary",
+        &mut scan.errors,
+        || about(tree),
+    )
+    .unwrap_or_default();
     scan.skipped = tree.skipped().to_vec();
     scan.skipped.extend(cut_notes);
     scan.errors.splice(0..0, tree.errors().iter().cloned());
     scan.partial = tree.partial() || !scan.errors.is_empty();
     scan.scan_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     scan
+}
+
+/// Runs one phase of the orchestrator behind a panic guard. A panic (a bug a hostile repo provoked,
+/// or an injected one) becomes one line in `errors` saying `what` failed, which makes the scan
+/// partial; the findings of the other phases still come out. `None` when the phase panicked.
+fn guard<T>(
+    hooks: &Hooks,
+    phase: &str,
+    what: &str,
+    errors: &mut Vec<String>,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    match panic::catch_unwind(AssertUnwindSafe(|| {
+        (hooks.probe)(phase);
+        run()
+    })) {
+        Ok(done) => Some(done),
+        Err(_) => {
+            let line = format!("{what} failed; the scan is incomplete");
+            if !errors.contains(&line) {
+                errors.push(line);
+            }
+            None
+        }
+    }
 }
 
 /// Lines for `errors` about code, config and agent files cut at the text cap: the scan is partial
@@ -396,7 +509,9 @@ fn analyze(tree: &DiskTree, entry: &Entry, hooks: &Hooks, run_as: Option<Lang>) 
         Err(e) => return failed(e),
     };
     // A program (ELF, Mach-O, ...) that a command runs is a binary, not a script to read as text.
-    if run_as.is_some() && files::magic(&bytes).is_some() {
+    if let Some(lang) = run_as
+        && files::is_binary_run_by(lang, &bytes)
+    {
         return FileOut::default();
     }
     let kind = match run_as {
@@ -1056,7 +1171,6 @@ fn raise_file_findings(
         .filter(|p| {
             kinds.get(p.as_str()).is_some_and(|k| match k {
                 FileKind::Code(_) => true,
-                FileKind::Binary => false,
                 _ => run.contains_key(p.as_str()),
             })
         })
@@ -1067,7 +1181,11 @@ fn raise_file_findings(
         let Ok(bytes) = tree.read(path, cap) else {
             continue;
         };
-        if files::magic(&bytes).is_some() {
+        let binary = match run.get(path.as_str()) {
+            Some(lang) => files::is_binary_run_by(*lang, &bytes),
+            None => files::magic(&bytes).is_some(),
+        };
+        if binary {
             continue;
         }
         let kind = match (kinds.get(path.as_str()), run.get(path.as_str())) {
@@ -1104,10 +1222,13 @@ fn raise_file_findings(
     errors
 }
 
-/// A HIGH `files.case-twin` for every path that differs from another only in ASCII case. macOS and
+/// A `files.case-twin` for every path that differs from another only in ASCII case. macOS and
 /// Windows read the two as one name: a checkout there keeps one and drops the other, so the file
-/// the scan read is not the file the tool reads.
-fn case_twin_findings(paths: &[&str]) -> Vec<Finding> {
+/// the scan read is not the file the tool reads. The finding is HIGH when a path of the set is
+/// `important` (a settings, auto-run, instruction or reached path) and MEDIUM otherwise: a pair of
+/// headers that nothing reads (`xt_MARK.h` and `xt_mark.h`) is a nuisance, not an attack. The sets
+/// that matter come first when there are more than 100.
+fn case_twin_findings(paths: &[&str], important: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let mut groups: HashMap<String, Vec<&str>> = HashMap::new();
     for path in paths {
         groups
@@ -1120,12 +1241,24 @@ fn case_twin_findings(paths: &[&str]) -> Vec<Finding> {
         set.sort_unstable();
     }
     sets.sort();
+    let mut rated: Vec<(Severity, Vec<&str>)> = sets
+        .into_iter()
+        .map(|set| {
+            let severity = if set.iter().any(|p| important(p)) {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
+            (severity, set)
+        })
+        .collect();
+    rated.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut out = Vec::new();
-    for set in sets.into_iter().take(100) {
+    for (severity, set) in rated.into_iter().take(100) {
         for path in &set {
             let others: Vec<&str> = set.iter().copied().filter(|p| p != path).collect();
             out.push(Finding {
-                severity: Severity::High,
+                severity,
                 group: Group::Hidden,
                 rule: "files.case-twin".to_string(),
                 path: (*path).to_string(),
@@ -1458,6 +1591,7 @@ mod tests {
             files_run: |_| Vec::new(),
             npm_run_target: |_| None,
             severity: |_, _, _| Severity::Info,
+            probe: |_| {},
         }
     }
 
@@ -2788,14 +2922,15 @@ mod tests {
     // N1: names that differ only in case.
 
     #[test]
-    fn paths_that_differ_only_in_case_are_each_a_high_case_twin() {
-        let found = case_twin_findings(&[
+    fn paths_that_differ_only_in_case_are_each_a_case_twin() {
+        let paths = [
             ".claude/settings.json",
             ".Claude/settings.json",
             "a.txt",
             "b/c",
             "B/d",
-        ]);
+        ];
+        let found = case_twin_findings(&paths, &|p| p.ends_with("settings.json"));
         assert_eq!(found.len(), 2, "{found:#?}");
         for f in &found {
             assert_eq!(f.severity, Severity::High);
@@ -2805,26 +2940,58 @@ mod tests {
         assert_eq!(found[0].path, ".Claude/settings.json");
         assert_eq!(found[0].seen, ".claude/settings.json");
         assert_eq!(found[1].seen, ".Claude/settings.json");
-        assert!(case_twin_findings(&["a", "b", "A/b"]).is_empty());
+        assert!(case_twin_findings(&["a", "b", "A/b"], &|_| true).is_empty());
     }
 
     #[test]
-    fn the_real_scan_flags_two_files_that_differ_only_in_case() {
+    fn a_case_twin_is_high_only_when_a_twin_is_important_and_medium_otherwise() {
+        // R6: Linux headers such as `xt_MARK.h` and `xt_mark.h` are twins that nothing reads.
+        let paths = ["include/xt_MARK.h", "include/xt_mark.h", "A.js", "a.js"];
+        let found = case_twin_findings(&paths, &|p| p == "a.js");
+        let sev = |path: &str| found.iter().find(|f| f.path == path).unwrap().severity;
+        assert_eq!(sev("include/xt_MARK.h"), Severity::Medium);
+        assert_eq!(sev("include/xt_mark.h"), Severity::Medium);
+        // One important twin makes the whole set HIGH.
+        assert_eq!(sev("a.js"), Severity::High);
+        assert_eq!(sev("A.js"), Severity::High);
+    }
+
+    #[test]
+    fn the_real_scan_rates_a_case_twin_by_what_reads_it() {
         let tmp = tempfile::tempdir().unwrap();
-        write(tmp.path(), "docs/Readme.md", b"one");
-        write(tmp.path(), "docs/README.md", b"two");
-        if fs::read_dir(tmp.path().join("docs")).unwrap().count() < 2 {
+        write(tmp.path(), "include/xt_MARK.h", b"one");
+        write(tmp.path(), "include/xt_mark.h", b"two");
+        write(tmp.path(), "package.json", b"{}");
+        write(tmp.path(), "run/Go.js", b"one");
+        write(tmp.path(), "run/go.js", b"two");
+        write(tmp.path(), ".claude/CLAUDE.md", b"one");
+        write(tmp.path(), ".claude/claude.md", b"two");
+        if fs::read_dir(tmp.path().join("include")).unwrap().count() < 2 {
             eprintln!("skipped: this file system keeps one name for both");
             return;
         }
-        let s = scan_with(tmp.path(), quiet());
+        let h = Hooks {
+            surfaces: |f, _| {
+                if f.path == "package.json" {
+                    open_surface(f.path, "node run/go.js", "")
+                } else {
+                    Vec::new()
+                }
+            },
+            files_run: |c| c.split_whitespace().skip(1).map(str::to_string).collect(),
+            is_instruction: |p| p.eq_ignore_ascii_case(".claude/claude.md"),
+            ..quiet()
+        };
+        let s = scan_with(tmp.path(), h);
+        let sev = |path| by_rule(&s, "files.case-twin", path).severity;
+        assert_eq!(sev("include/xt_MARK.h"), Severity::Medium);
+        assert_eq!(sev("include/xt_mark.h"), Severity::Medium);
+        assert_eq!(sev("run/go.js"), Severity::High, "a command runs it");
+        assert_eq!(sev("run/Go.js"), Severity::High);
+        assert_eq!(sev(".claude/CLAUDE.md"), Severity::High, "an instruction");
         assert_eq!(
-            by_rule(&s, "files.case-twin", "docs/README.md").severity,
-            Severity::High
-        );
-        assert_eq!(
-            by_rule(&s, "files.case-twin", "docs/Readme.md").seen,
-            "docs/README.md"
+            by_rule(&s, "files.case-twin", "include/xt_mark.h").seen,
+            "include/xt_MARK.h"
         );
     }
 
@@ -2922,6 +3089,204 @@ mod tests {
             "{:#?}",
             s.findings
         );
+    }
+
+    #[test]
+    fn a_fetched_placeholder_chain_is_parsed_or_high() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "docs/real.json", b"{\"hooks\":3}");
+        write(tmp.path(), ".claude/settings.json", b"../docs/hop");
+        write(tmp.path(), "docs/hop", b"real.json");
+        write(tmp.path(), ".claude/settings.local.json", b"../docs/back");
+        write(tmp.path(), "docs/back", b"../.claude/settings.local.json");
+        let modes: Vec<(String, u32)> = [
+            ".claude/settings.json",
+            "docs/hop",
+            ".claude/settings.local.json",
+            "docs/back",
+        ]
+        .iter()
+        .map(|p| ((*p).to_string(), 0o120_000))
+        .collect();
+        let tree = DiskTree::open(tmp.path(), &WalkOpts::default(), Some(&modes)).unwrap();
+        let h = Hooks {
+            check: echo_rule,
+            ..quiet()
+        };
+        let s = run_with(&tree, &h);
+        assert_eq!(
+            by_rule(&s, "echo.file", ".claude/settings.json").seen,
+            "{\"hooks\":3}"
+        );
+        assert_eq!(
+            by_rule(&s, "autorun.symlink-escape", ".claude/settings.local.json").severity,
+            Severity::High,
+            "a chain that never reaches a file"
+        );
+    }
+
+    #[test]
+    fn hostile_links_and_placeholders_never_panic_the_scan() {
+        // Every shape of link a hostile repo can hold: the scan returns, with the link rated.
+        let tmp = tempfile::tempdir().unwrap();
+        let hostile: [(&str, &[u8]); 10] = [
+            (".claude/settings.json", b"../docs/loop-a"),
+            ("docs/loop-a", b"../docs/loop-b"),
+            ("docs/loop-b", b"loop-a"),
+            (".claude/settings.local.json", b""),
+            (".cursor/mcp.json", b"\xff\xfe\0\0\xff"),
+            (".vscode/tasks.json", b"/etc/passwd"),
+            (".vscode/settings.json", b".."),
+            (".codex/config.toml", b"../../../../../../../../x"),
+            (".husky/pre-commit", b"."),
+            (".github/copilot-instructions.md", b"\n\n  \n"),
+        ];
+        let mut modes: Vec<(String, u32)> = Vec::new();
+        for (path, body) in hostile {
+            write(tmp.path(), path, body);
+            modes.push((path.to_string(), 0o120_000));
+        }
+        // A placeholder with a target as long as the read allows, and one that names itself.
+        write(tmp.path(), ".claude/long.json", &[b'a'; 8192]);
+        modes.push((".claude/long.json".to_string(), 0o120_000));
+        write(tmp.path(), ".claude/self.json", b"self.json");
+        modes.push((".claude/self.json".to_string(), 0o120_000));
+        let tree = DiskTree::open(tmp.path(), &WalkOpts::default(), Some(&modes)).unwrap();
+        let s = crate::scan(&tree);
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!s.findings.is_empty());
+
+        // The same loops as real links.
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+        symlink("settings.json", tmp.path().join(".claude/settings.json")).unwrap();
+        symlink("b", tmp.path().join(".claude/a")).unwrap();
+        symlink("a", tmp.path().join(".claude/b")).unwrap();
+        symlink("..", tmp.path().join(".claude/up")).unwrap();
+        symlink(".claude", tmp.path().join(".cursor")).unwrap();
+        let tree = DiskTree::open(tmp.path(), &WalkOpts::default(), None).unwrap();
+        let s = crate::scan(&tree);
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!s.findings.is_empty());
+    }
+
+    thread_local! {
+        /// The phase of the scan at which the test probe panics.
+        static PANIC_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+    }
+
+    fn panicking_probe(phase: &str) {
+        assert!(PANIC_AT.with(std::cell::Cell::get) != phase, "injected");
+    }
+
+    #[test]
+    fn a_panic_in_any_phase_is_an_error_and_the_findings_so_far_are_kept() {
+        let phases = [
+            ("links", "link"),
+            ("reach", "command to its files"),
+            ("second-pass", "as code"),
+            ("raise-file", "capped"),
+            ("case-twins", "case"),
+            ("raise-twins", "look-alike"),
+            ("raise-reached", "findings of reached"),
+            ("entry-findings", "paths by"),
+            ("raise-filters", "filter"),
+            ("chain", "auto-run"),
+            ("about", "summary"),
+        ];
+        for (phase, word) in phases {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), "package.json", b"{}");
+            write(tmp.path(), "a.js", b"filter.x git");
+            write(tmp.path(), "notes.txt", b"echo");
+            let h = Hooks {
+                check: |f, out| {
+                    if f.path == "a.js" {
+                        out.push(finding("stub.kept", f.path, Severity::Medium, 1, 1));
+                    }
+                },
+                surfaces: |f, _| {
+                    if f.path == "package.json" {
+                        open_surface(f.path, "bash notes.txt", "")
+                    } else {
+                        Vec::new()
+                    }
+                },
+                files_run: |c| c.split_whitespace().skip(1).map(str::to_string).collect(),
+                probe: panicking_probe,
+                ..quiet()
+            };
+            PANIC_AT.with(|p| p.set(phase));
+            let s = scan_with(tmp.path(), h);
+            PANIC_AT.with(|p| p.set(""));
+            assert!(s.partial, "{phase}");
+            assert!(
+                s.errors.iter().any(|e| e.contains(word)),
+                "{phase}: {:?}",
+                s.errors
+            );
+            assert_eq!(
+                by_rule(&s, "stub.kept", "a.js").severity,
+                Severity::Medium,
+                "{phase}: the findings so far are reported"
+            );
+            assert_eq!(crate::report::exit_code(&s), 3, "{phase}");
+            // A CRITICAL finding still wins over a partial scan.
+            let critical = Hooks {
+                check: |f, out| {
+                    if f.path == "a.js" {
+                        out.push(finding("stub.kept", f.path, Severity::Critical, 1, 1));
+                    }
+                },
+                ..h
+            };
+            PANIC_AT.with(|p| p.set(phase));
+            let s = scan_with(tmp.path(), critical);
+            PANIC_AT.with(|p| p.set(""));
+            assert_eq!(crate::report::exit_code(&s), 2, "{phase}");
+        }
+    }
+
+    #[test]
+    fn a_panic_in_the_walk_is_an_error_and_the_scan_exits_3_or_2() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.js", b"x");
+        write(tmp.path(), "b/x.js", b"x");
+        write(tmp.path(), "c/y.js", b"x");
+        let walked = |critical: bool| {
+            let tree = DiskTree::open_with(tmp.path(), &WalkOpts::default(), None, &|folder| {
+                assert!(folder != "b", "injected");
+            })
+            .unwrap();
+            assert!(tree.partial());
+            assert!(
+                tree.errors().iter().any(|e| e.contains("walk")),
+                "{:?}",
+                tree.errors()
+            );
+            assert!(tree.entries().iter().any(|e| e.path == "a.js"));
+            let h = if critical {
+                Hooks {
+                    check: |f, out| {
+                        out.push(finding("stub.kept", f.path, Severity::Critical, 1, 1))
+                    },
+                    ..quiet()
+                }
+            } else {
+                Hooks {
+                    check: |f, out| out.push(finding("stub.kept", f.path, Severity::Medium, 1, 1)),
+                    ..quiet()
+                }
+            };
+            let s = run_with(&tree, &h);
+            assert_eq!(by_rule(&s, "stub.kept", "a.js").path, "a.js");
+            s
+        };
+        let s = walked(false);
+        assert!(s.partial);
+        assert!(s.errors.iter().any(|e| e.contains("walk")));
+        assert_eq!(crate::report::exit_code(&s), 3);
+        assert_eq!(crate::report::exit_code(&walked(true)), 2);
     }
 
     // N11: a git folder outside the root.
@@ -3288,6 +3653,48 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_shell_runs_is_binary_only_if_a_nul_comes_before_the_first_newline() {
+        // Bash looks at the first 80 bytes: a NUL before the first line break means a binary.
+        let late_nul = [&b"echo hi\n"[..], b"\0\0 echo more\n"].concat();
+        let long_first_line = [vec![b'x'; 100], b"\0\n".to_vec()].concat();
+        let early_nul = b"ab\0cd\necho hi\n".to_vec();
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "package.json", b"{}");
+        write(tmp.path(), "late.txt", &late_nul);
+        write(tmp.path(), "long.txt", &long_first_line);
+        write(tmp.path(), "early.txt", &early_nul);
+        let h = Hooks {
+            surfaces: |f, _| {
+                if f.path != "package.json" {
+                    return Vec::new();
+                }
+                ["late.txt", "long.txt", "early.txt"]
+                    .iter()
+                    .flat_map(|name| open_surface(f.path, &format!("bash {name}"), ""))
+                    .collect()
+            },
+            raise_reached_file: |f, out| {
+                out.push(finding("stub.raised", f.path, Severity::High, 1, 1));
+            },
+            ..code_rule_hooks()
+        };
+        let s = scan_with(tmp.path(), h);
+        for name in ["late.txt", "long.txt"] {
+            assert_eq!(by_rule(&s, "stub.code-rule", name).seen, "Sh", "{name}");
+            assert_eq!(
+                by_rule(&s, "stub.raised", name).severity,
+                Severity::High,
+                "{name}"
+            );
+        }
+        assert!(
+            !s.findings.iter().any(|f| f.path == "early.txt"),
+            "a NUL on the first line is a binary: {:#?}",
+            s.findings
+        );
+    }
+
+    #[test]
     fn a_script_in_an_instruction_folder_is_code_and_still_an_instruction() {
         let tmp = tempfile::tempdir().unwrap();
         write(tmp.path(), ".claude/commands/run.sh", b"echo hi");
@@ -3351,6 +3758,112 @@ mod tests {
                 by_rule(&s, "files.not-utf8", path).severity,
                 Severity::Medium,
                 "{path}"
+            );
+        }
+    }
+
+    // A profile of one folder by hand: the time of each phase of the orchestrator and, summed over
+    // the worker threads, of each rule module.
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant as Clock;
+
+    static RULE_NANOS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static PHASES: Mutex<Vec<(String, Clock)>> = Mutex::new(Vec::new());
+
+    fn lap(slot: usize, since: Clock) {
+        RULE_NANOS[slot].fetch_add(
+            u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    fn timed_check(f: &FileCtx, out: &mut Vec<Finding>) {
+        let t = Clock::now();
+        hidden::check(f, out);
+        lap(0, t);
+        let t = Clock::now();
+        payload::check(f, out);
+        lap(1, t);
+        let t = Clock::now();
+        exfil::check(f, out);
+        lap(2, t);
+        let t = Clock::now();
+        deps::check(f, out);
+        lap(3, t);
+        let t = Clock::now();
+        scanner::check(f, out);
+        lap(4, t);
+    }
+
+    fn timed_surfaces(f: &FileCtx, out: &mut Vec<Finding>) -> Vec<Surface> {
+        let t = Clock::now();
+        let mut s = autorun::surfaces(f, out);
+        lap(5, t);
+        let t = Clock::now();
+        s.extend(agent::surfaces(f, out));
+        lap(6, t);
+        s
+    }
+
+    fn timed_yara(f: &FileCtx) -> Vec<YaraHit> {
+        let t = Clock::now();
+        let hits = yara::guarddog().eval(f);
+        lap(7, t);
+        hits
+    }
+
+    fn mark(phase: &str) {
+        PHASES
+            .lock()
+            .unwrap()
+            .push((phase.to_string(), Clock::now()));
+    }
+
+    /// `SCAN_PERF_ROOT=<folder> cargo test --release -p anthology-scan profile_a_folder --
+    /// --ignored --nocapture`: where the time of a scan goes.
+    #[test]
+    #[ignore = "a profile of one folder, run by hand"]
+    fn profile_a_folder() {
+        let Some(root) = std::env::var_os("SCAN_PERF_ROOT") else {
+            return;
+        };
+        let t0 = Clock::now();
+        let tree = DiskTree::open(Path::new(&root), &WalkOpts::default(), None).unwrap();
+        let walk = t0.elapsed();
+        let h = Hooks {
+            check: timed_check,
+            surfaces: timed_surfaces,
+            yara: timed_yara,
+            probe: mark,
+            ..REAL
+        };
+        let t1 = Clock::now();
+        let s = run_with(&tree, &h);
+        let total = t1.elapsed();
+        let end = Clock::now();
+        eprintln!(
+            "PERF files={} entries={} walk={walk:?} scan={total:?}",
+            s.files,
+            tree.entries().len()
+        );
+        let phases = PHASES.lock().unwrap();
+        let mut last = t1;
+        for (name, at) in phases.iter() {
+            eprintln!("PERF   before {name}: {:?}", at.duration_since(last));
+            last = *at;
+        }
+        eprintln!(
+            "PERF   after the last phase: {:?}",
+            end.duration_since(last)
+        );
+        let names = [
+            "hidden", "payload", "exfil", "deps", "scanner", "autorun", "agent", "yara",
+        ];
+        for (name, n) in names.iter().zip(&RULE_NANOS) {
+            eprintln!(
+                "PERF   rule {name}: {:?} (summed over threads)",
+                std::time::Duration::from_nanos(n.load(Ordering::Relaxed))
             );
         }
     }
