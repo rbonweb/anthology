@@ -867,12 +867,15 @@ fn usage_errors_escape_what_they_echo() {
 
 /// A program that says it started and then runs until it is killed, writing a line to `beat` in
 /// `HOME` every 50 ms. (A pid check cannot show it died: in a container nothing reaps an orphan,
-/// and a zombie still answers signal 0. A file that stops growing can.)
+/// and a zombie still answers signal 0. A file that stops growing can.) The first line is written
+/// before `started` appears, so a test that kills the moment it sees `started` still finds a
+/// `beat` that grew: a program killed between the two would leave a file that is empty for a
+/// reason that has nothing to do with the kill.
 fn hang(bin: &Path, name: &str) {
     script(
         bin,
         name,
-        "#!/bin/sh\n: > \"$HOME/started\"\nwhile :; do echo x >> \"$HOME/beat\"; sleep 0.05; done\n",
+        "#!/bin/sh\necho x >> \"$HOME/beat\"\n: > \"$HOME/started\"\nwhile :; do echo x >> \"$HOME/beat\"; sleep 0.05; done\n",
     );
 }
 
@@ -887,13 +890,43 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-/// The `beat` file has stopped growing, after it grew.
+/// The `beat` file has stopped growing, after it grew. A kill that is slow to land (a loaded
+/// host) is waited for: the file is read again and again, up to 20 seconds, until two reads
+/// 400 ms apart agree. A program that is still running never agrees, so it still fails.
 fn heartbeat_stopped(beat: &Path) -> bool {
-    std::thread::sleep(Duration::from_millis(400));
-    let first = fs::metadata(beat).map_or(0, |m| m.len());
-    std::thread::sleep(Duration::from_millis(500));
-    let second = fs::metadata(beat).map_or(0, |m| m.len());
-    first > 0 && first == second
+    let size = || fs::metadata(beat).map_or(0, |m| m.len());
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let first = size();
+        std::thread::sleep(Duration::from_millis(400));
+        if first > 0 && first == size() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+    }
+}
+
+#[test]
+fn the_heartbeat_check_waits_for_a_kill_that_lands_late() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let beat = dir.path().join("beat");
+    fs::write(&beat, "x\n").expect("first beat");
+    let writer = {
+        let beat = beat.clone();
+        std::thread::spawn(move || {
+            // Still beating for a second after the check began, then dead.
+            for _ in 0..20 {
+                let mut text = fs::read_to_string(&beat).expect("read");
+                text.push_str("x\n");
+                fs::write(&beat, text).expect("beat");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    assert!(heartbeat_stopped(&beat), "a late kill was not waited for");
+    writer.join().expect("writer");
 }
 
 fn send(child: &std::process::Child, signal: &str) {
