@@ -268,24 +268,104 @@ const T: &str = include_str!("t.txt");
         [
             Ref {
                 path: "../../shared/x.rs".into(),
-                rust: true
+                rust: true,
+                dir: false
             },
             Ref {
                 path: "y.rs".into(),
-                rust: true
+                rust: true,
+                dir: false
             },
             Ref {
                 path: "gen.rs".into(),
-                rust: true
+                rust: true,
+                dir: false
             },
             Ref {
                 path: "t.txt".into(),
-                rust: false
+                rust: false,
+                dir: false
             },
         ]
     );
     assert!(references("#[cfg_attr(unix, path = \"u.rs\")]\nmod m;").is_err());
     assert!(references("#[path = concat!(\"a\", \"b\")]\nmod m;").is_err());
+}
+
+const VENDORED_MACRO: &str = r#"
+macro_rules! vendored {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../../rules/guarddog/", $name)))),*]
+    };
+}
+"#;
+
+fn folder(path: &str) -> Ref {
+    Ref {
+        path: path.into(),
+        rust: false,
+        dir: true,
+    }
+}
+
+#[test]
+fn a_macro_include_of_a_literal_folder_is_a_folder_reference() {
+    assert_eq!(
+        references(VENDORED_MACRO).unwrap(),
+        [folder("../../rules/guarddog")]
+    );
+    // include_bytes!, spacing, a one-line macro and a literal include beside it.
+    let src = r#"
+macro_rules! b { ($n:literal) => { include_bytes!( concat! ( "d/e/" , $n ) ) }; }
+const A: &str = include_str!("a.txt");
+"#;
+    assert_eq!(
+        references(src).unwrap(),
+        [
+            folder("d/e"),
+            Ref {
+                path: "a.txt".into(),
+                rust: false,
+                dir: false
+            }
+        ]
+    );
+}
+
+#[test]
+fn other_non_literal_includes_stay_errors() {
+    for src in [
+        "const X: &str = include_str!(some_var);",
+        // The macro form, outside a macro_rules! body.
+        "const X: &str = include_str!(concat!(\"../d/\", name));",
+        "fn f() { include_str!(concat!(\"d/\", $name)); }",
+        // After the macro_rules! body has ended.
+        &format!("{VENDORED_MACRO}const X: &str = include_str!(concat!(\"d/\", $n));"),
+        // Inside a macro_rules! body but not the supported shape.
+        "macro_rules! m { ($n:literal) => { include_str!(concat!(\"d/\", \"x\")) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!(concat!($n, \"/x\")) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!(concat!(\"d\", $n)) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!(concat!(\"d/\", $n, \"x\")) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!(concat!(\"/\", $n)) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!(concat!(\"d/\", $n.0)) }; }",
+        "macro_rules! m { ($n:literal) => { include_str!($n) }; }",
+        // include! is Rust source that would need following.
+        "macro_rules! m { ($n:literal) => { include!(concat!(\"d/\", $n)) }; }",
+    ] {
+        assert!(references(src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn a_brace_in_a_string_does_not_keep_the_macro_body_open() {
+    let src = r#"
+macro_rules! m {
+    ($n:literal) => { concat!("{", include_str!(concat!("d/", $n))) };
+}
+const X: &str = include_str!(concat!("d/", $n));
+"#;
+    let err = references(src).unwrap_err();
+    assert!(err.starts_with("line 5:"), "{err}");
 }
 
 #[test]

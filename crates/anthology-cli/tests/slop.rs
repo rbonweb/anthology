@@ -605,7 +605,7 @@ fn hook_creates_from_an_empty_old_string_on_a_missing_file() {
 }
 
 #[test]
-fn hook_honours_the_switch() {
+fn hook_honors_the_switch() {
     let fx = Fx::new();
     let file = fx.repo.join("docs/a.md");
     let input = payload("Write", &write_input(s(&file), TELL), &fx.repo);
@@ -1134,7 +1134,7 @@ fn rules_prints_every_rule() {
     let run = fx.run(&["slop", "rules"], &fx.base, "", &[]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, report::rules_table());
-    assert_eq!(run.stdout.lines().count(), 16);
+    assert_eq!(run.stdout.lines().count(), 17);
     assert!(
         run.stdout
             .starts_with("text.ai-vocab\tblock\tmarkdown,html,jsx\t")

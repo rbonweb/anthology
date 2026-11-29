@@ -18,7 +18,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 - "Decide; don't wait" and "Status reports for humans" below apply to every
   session. Why: a parked question or an unreadable report costs the same in
   a short session as in a long one.
-- Never state behaviour, an API parameter or a cause from memory: grep the
+- Never state behavior, an API parameter or a cause from memory: grep the
   code, read the current docs or measure, else say "unverified". Why: wrong
   claims from memory cost rework in both large projects.
 - "Done" names its evidence: an image is done when viewed, a page when
@@ -37,7 +37,7 @@ Read this before the first task of a large or long build (many tasks, several ag
   and memory notes included). Why: resolving a conflict is code work, and the
   lead's context is for decisions; a conflict agent could not write main.
 - Answer questions; act only on what the owner or the plan asked for. A
-  setting nobody asked for, or one that injects behaviour, is listed for
+  setting nobody asked for, or one that injects behavior, is listed for
   approval, never applied. Why: an unasked setting and an over-scoped brief
   both changed what the owner had not agreed to.
 - An interim notice that an agent is "waiting on its own background work"
@@ -128,7 +128,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 ## Start early
 
 - Start every task whose inputs are published interfaces, not merged code.
-  Why: waiting for merges serialises the whole plan behind its slowest task.
+  Why: waiting for merges serializes the whole plan behind its slowest task.
 - Code against the signatures the spec or plan publishes, exactly. Why: the
   real code lands with those signatures, so the later swap is mechanical.
 - When a body you need does not exist yet, write a minimal private stand-in
@@ -181,10 +181,15 @@ Read this before the first task of a large or long build (many tasks, several ag
   5–10 minutes and lift the limit once the load is gone; never let a
   momentary limit become a standing rule. Why: a 5-minute spike turned into
   a permanent throttle costs hours of build time.
-- After any container work (tests, builds), remove the containers, the
-  images you built, and the volumes they used once you no longer need them.
-  Touch only your own: other projects share the same Docker. Why: leftover
-  build volumes fill the disk fast (hundreds of GB in one day).
+- After any container work (tests, builds), remove your containers, your
+  per-run volumes, and the images you built only for this worktree (tagged per
+  worktree). Keep pulled base images and shared caches (toolchains, cargo,
+  sccache, npm, pnpm and pip stores, build caches): later runs reuse them.
+  Prune a kept cache only under disk pressure (disk over 85% full, or a cache
+  over 40 GB), least recently used first. Touch only your own: other projects
+  share the same Docker. Why: leftover build volumes fill the disk fast
+  (hundreds of GB in one day). Why keep the rest: a deleted image or cache is
+  downloaded or rebuilt on every run, which costs minutes each time.
 
 ## Test at the cheapest level that catches the bug, once
 
@@ -235,7 +240,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 ## Design and UI work
 
-- Before the first UI task, collect the logo and colours, light or dark,
+- Before the first UI task, collect the logo and colors, light or dark,
   fonts, one to three sites the owner likes, the focus style and the public
   identity (name, contact channels, which legal names may appear). Ask once
   for any identity or legal fact shown publicly; never default one. Owner
@@ -246,9 +251,11 @@ Read this before the first task of a large or long build (many tasks, several ag
 - A clone or like-X brief starts with the reference capture (BrowserOS, 1440
   and 390). Why: a checkout built from memory was rebuilt.
 - Keep a banned-names list (owner, legal entity, upstream brands) in a `user`
-  note (personal memory), and paste it into every UI brief and review. Why:
-  forks and stores leaked upstream and owner names, and project memory is
-  committed.
+  note (personal memory): `user-banned-names.md` for every repo,
+  `user-banned-names--<repo>.md` for one repo, one `- name` per line. Paste it
+  into every UI brief and review. The commit check reads these notes and
+  refuses a commit that holds a name. Why: forks and stores leaked upstream and
+  owner names, and project memory is committed.
 - A UI task's one review is ui-reviewer on the PR head, rendered, while CI
   runs, before merge. When the owner wants less review, shrink it to the
   measured pass, never skip it; only an explicit owner "skip review" skips

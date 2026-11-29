@@ -21,6 +21,7 @@ set -- \
     "$staging/anthology/hooks/session-start.sh" \
     "$staging/anthology/hooks/no-attribution.sh" \
     "$staging/anthology/hooks/slop-gate.sh" \
+    "$staging/anthology/hooks/commit-privacy.sh" \
     "$staging/anthology/bin/anthology" \
     "$staging/anthology/bin/anthology-mem" \
     "$staging/anthology-guardrails/hooks/lib.sh" \
@@ -30,6 +31,7 @@ set -- \
     ci/jobs/shims-distros.sh \
     ci/jobs/mods.sh \
     ci/jobs/lock-fresh.sh \
+    ci/jobs/check-repo-corpus.sh \
     ci/jobs/rust-scope.sh \
     ci/jobs/rust-gate.sh \
     ci/jobs/rust-cache.sh \

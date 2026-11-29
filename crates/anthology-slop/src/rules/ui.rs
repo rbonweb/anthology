@@ -32,12 +32,12 @@ fn re(pattern: &str) -> Regex {
 
 static GRADIENT_CALL: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)(?:linear|radial|conic)-gradient\("));
-/// The first item of a gradient's arguments when it is no colour stop: an angle, a direction
+/// The first item of a gradient's arguments when it is no color stop: an angle, a direction
 /// (`to right`), a shape or size (`circle`, `ellipse`, `closest-side`), a position (`at 30% 20%`),
-/// a conic start (`from 0deg`) or a colour space (`in oklch`).
+/// a conic start (`from 0deg`) or a color space (`in oklch`).
 static PRELUDE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:[-+.\d]|(?:to|from|in|at)\s|circle|ellipse|closest-|farthest-)"));
-/// A colour hint between two stops: a bare length or percentage.
+/// A color hint between two stops: a bare length or percentage.
 static HINT: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:%|[A-Za-z]+)?$"));
 static VAR_DECL: LazyLock<Regex> = LazyLock::new(|| re(r#"(--[A-Za-z0-9_-]+)\s*:\s*([^;{}"']*)"#));
 static VAR_USE: LazyLock<Regex> =
@@ -102,6 +102,15 @@ static PLACEHOLDER_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?i)\blorem\s+ipsum\b|",
         r"\[(?:your\s+|company\s+|brand\s+|business\s+|product\s+)?(?:company|brand|business|product)\s+name\]|\[insert\b"
+    ))
+});
+/// A dummy phone number or chat link (group 1): `+00 0000 …`, `000-000-0000`, or a `wa.me` or
+/// WhatsApp link whose number starts with 0. The lead-in keeps a longer number, a time zone offset
+/// (`10:00:00+0000`) and a `)` or `+` before the match from counting.
+static DUMMY_CONTACT: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)(?:^|[^\w)+])(\+00[ .-]?0{4}[0-9 .-]*|\(?\b000\)?[ .-]?000[ .-]?0000\b|",
+        r"wa\.me/\+?0\d*|whatsapp\.com/send/?\?phone=\+?0\d*)"
     ))
 });
 /// Five stars written out.
@@ -233,6 +242,22 @@ pub(crate) fn placeholder_media(view: &View) -> Vec<Hit> {
 
 pub(crate) fn placeholder_text(view: &View) -> Vec<Hit> {
     find_all(&PLACEHOLDER_TEXT, &view.text, "ui.placeholder-text")
+}
+
+/// A dummy phone number or chat link in code (attributes and text; comments are masked).
+pub(crate) fn dummy_contact(view: &View) -> Vec<Hit> {
+    DUMMY_CONTACT
+        .captures_iter(&view.code)
+        .filter_map(|c| c.get(1))
+        .map(|m| {
+            hit(
+                "ui.dummy-contact",
+                &view.code,
+                shift(0, m.start(), m.end()),
+                Vec::new(),
+            )
+        })
+        .collect()
 }
 
 /// Five stars written out, or an array of five mapped to stars whose props are all fixed. A star
@@ -474,8 +499,8 @@ fn gradient_calls(css: &str) -> Vec<(usize, usize, usize)> {
         .collect()
 }
 
-/// The colour stops of a gradient's arguments, each as the colours it holds: the items between
-/// top-level commas, without the leading angle, shape or position and without colour hints (a bare
+/// The color stops of a gradient's arguments, each as the colors it holds: the items between
+/// top-level commas, without the leading angle, shape or position and without color hints (a bare
 /// length or percentage).
 fn stops(args: &str) -> Vec<Vec<Rgba>> {
     let mut items = top_level_items(args);
@@ -510,7 +535,7 @@ fn top_level_items(args: &str) -> Vec<&str> {
 
 /// The stock purple gradient: two or three stops with a violet among them, and either every stop
 /// violet, indigo, purple or pink-violet, or (two stops) the other end a saturated blue or pink.
-/// A stop with several colours (a var declared for a light and a dark theme) counts when any one
+/// A stop with several colors (a var declared for a light and a dark theme) counts when any one
 /// of them does. A longer list is a legend, a hue slider or a brand palette, not the tell.
 fn is_purple_stock(stops: &[Vec<Rgba>]) -> bool {
     if !(2..=3).contains(&stops.len()) {
@@ -560,7 +585,7 @@ impl<'a> Vars<'a> {
     }
 
     /// `text` with each `var(--x)` replaced by what `--x` resolves to, `depth` links deep. A
-    /// variable with no declaration stays, so its fallback colour is still read.
+    /// variable with no declaration stays, so its fallback color is still read.
     fn expand(&mut self, text: &str, depth: usize) -> Option<String> {
         if text.len() > MAX_RESOLVED {
             return None;
@@ -694,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn every_gradient_kind_and_colour_form_counts() {
+    fn every_gradient_kind_and_color_form_counts() {
         for doc in [
             "a { background: radial-gradient(circle, hsl(262 83% 58%), hsl(330 80% 60%)); }",
             "a { background: conic-gradient(from 0deg, rgba(124, 58, 237, 0.4), #ec4899); }",
@@ -988,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_alone_or_a_background_colour_is_not_gradient_text() {
+    fn clip_alone_or_a_background_color_is_not_gradient_text() {
         assert!(gradient_text(&css(".t { background-clip: text; }")).is_empty());
         assert!(
             gradient_text(&css(
@@ -1297,6 +1322,42 @@ mod tests {
             ))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn dummy_contact_is_flagged() {
+        for (doc, want) in [
+            (r#"<a href="tel:+00 0000 000000">"#, "+00 0000 000000"),
+            ("<p>+000000000</p>", "+000000000"),
+            ("<p>000-000-0000</p>", "000-000-0000"),
+            ("<p>(000) 000-0000</p>", "(000) 000-0000"),
+            (r#"<a href="https://wa.me/0000000000">"#, "wa.me/0000000000"),
+            (
+                r#"<a href="https://api.whatsapp.com/send?phone=0123">"#,
+                "whatsapp.com/send?phone=0123",
+            ),
+        ] {
+            let hits = dummy_contact(&View::plain(doc));
+            assert_eq!(seen(doc, &hits), [want], "{doc}");
+            assert_eq!(hits[0].rule, "ui.dummy-contact");
+        }
+    }
+
+    #[test]
+    fn dummy_contact_passes_real_numbers() {
+        for doc in [
+            "<time>2026-11-28T10:00:00+0000</time>",
+            "<time>2026-11-28T10:00:00+00:00</time>",
+            r#"<a href="https://wa.me/447700900123">"#,
+            r#"<a href="tel:+442079460000">"#,
+            "<p>1000-000-0000</p>",
+            "<!-- 000-000-0000 -->",
+        ] {
+            assert!(
+                dummy_contact(&real(crate::Kind::Html, doc)).is_empty(),
+                "{doc}"
+            );
+        }
     }
 
     #[test]
