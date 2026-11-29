@@ -728,6 +728,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.20] - 2026-11-29
+
+- The pinned anthology binary moves to 0.2.11, which adds check-repo.
+- Change: US spelling in the guard hook's comments and its internal helper name. The hook behaves as before.
+
 ### [0.2.19] - 2026-11-28
 
 - The pinned anthology binary moves to 0.2.10, which adds the slop gate.
