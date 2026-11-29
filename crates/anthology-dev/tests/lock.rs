@@ -893,6 +893,81 @@ fn a_path_module_outside_src_counts() {
     r.assert_stale("shared/x.rs");
 }
 
+/// A shipped file with a `macro_rules!` that includes `concat!("../../../rules/", $name)`; the
+/// folder holds three files and the macro is called for one.
+fn macro_include_repo() -> Option<Repo> {
+    let r = repo()?;
+    r.write("rules/a.txt", "a\n");
+    r.write("rules/sub/b.txt", "b\n");
+    r.write("rules/c.txt", "c\n");
+    r.edit(
+        "crates/anthology-core/src/inner.rs",
+        "pub fn g() {}\n",
+        "pub fn g() {}\n\
+         macro_rules! rules {\n    ($($name:literal),*) => {\n        \
+         &[$(($name, include_str!(concat!(\"../../../rules/\", $name)))),*]\n    };\n}\n\
+         pub const RULES: &[(&str, &str)] = rules![\"a.txt\"];\n",
+    );
+    r.commit("macro include");
+    r.git(&["tag", "-f", TAG]);
+    Some(r)
+}
+
+#[test]
+fn a_macro_include_of_a_folder_is_followed_and_unchanged_is_fresh() {
+    let Some(r) = macro_include_repo() else {
+        return;
+    };
+    r.assert_fresh();
+}
+
+#[test]
+fn a_changed_file_in_a_macro_included_folder_counts() {
+    let Some(r) = macro_include_repo() else {
+        return;
+    };
+    // The macro is called for a.txt only; any file of the folder counts, subfolders too.
+    r.write("rules/sub/b.txt", "changed\n");
+    r.commit("change b");
+    r.assert_stale("rules/sub/b.txt");
+}
+
+#[test]
+fn a_new_file_in_a_macro_included_folder_counts() {
+    let Some(r) = macro_include_repo() else {
+        return;
+    };
+    r.write("rules/d.txt", "d\n");
+    r.commit("add d");
+    r.assert_stale("rules/d.txt");
+}
+
+#[test]
+fn a_file_beside_a_macro_included_folder_does_not_count() {
+    let Some(r) = macro_include_repo() else {
+        return;
+    };
+    r.write("data/other.txt", "changed\n");
+    r.commit("other");
+    r.assert_fresh();
+}
+
+#[test]
+fn a_missing_macro_included_folder_is_an_error() {
+    let Some(r) = macro_include_repo() else {
+        return;
+    };
+    r.edit(
+        "crates/anthology-core/src/inner.rs",
+        "../../../rules/",
+        "../../../nope/",
+    );
+    r.commit("wrong folder");
+    let (code, out) = r.fresh();
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("nope"), "{out}");
+}
+
 #[test]
 fn a_build_script_input_counts() {
     let Some(r) = repo() else { return };

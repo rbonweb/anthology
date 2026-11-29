@@ -13,7 +13,10 @@
 //!    `include!` and `#[path = "…"]` modules, followed transitively through the Rust ones. An
 //!    include whose argument is neither a string literal nor `concat!(env!("OUT_DIR"), …)`,
 //!    a non-literal `#[path]`, a `cfg_attr(…, path = …)`, a `#[path]` in a file with an inline
-//!    `mod m { … }`, and a `mod name;` in a followed file outside `src/` are errors;
+//!    `mod m { … }`, and a `mod name;` in a followed file outside `src/` are errors. One
+//!    non-literal form is followed: inside a `macro_rules!`, `include_str!` or `include_bytes!`
+//!    of `concat!("<folder>/", $name)` adds every regular file under that folder (resolved from
+//!    the source file's folder), since the macro's callers name the files;
 //! 3. the files a build script declares with `cargo:rerun-if-changed=`; a build script that
 //!    reads files without declaring any is an error;
 //! 4. in `Cargo.lock`, the `[[package]]` blocks of every package name in the graph;
@@ -358,6 +361,25 @@ impl ShippedSet {
                     normalize(&format!("{dir}/{}", r.path))
                         .ok_or_else(|| format!("{file}: {:?} is outside the repository", r.path))?
                 };
+                if r.dir {
+                    // Every regular file under the folder, in sorted order.
+                    let folder = root.join(&target);
+                    if !folder.is_dir() {
+                        return Err(format!(
+                            "{file}: {:?} does not name a folder check-fresh can follow",
+                            r.path
+                        ));
+                    }
+                    let mut found = Vec::new();
+                    collect_files(&folder, &|_, kind| kind.is_file(), &mut found)?;
+                    let mut found = found
+                        .iter()
+                        .map(|f| relative(root, f))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    found.sort();
+                    self.paths.extend(found.into_iter().filter(|f| !in_src(f)));
+                    continue;
+                }
                 if !in_src(&target) {
                     self.paths.insert(target.clone());
                 }
@@ -396,6 +418,16 @@ pub enum TargetKind {
 
 /// Every `.rs` file under `dir` (none when it does not exist).
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    collect_files(dir, &|p, _| p.extension() == Some(OsStr::new("rs")), out)
+}
+
+/// Every file under `dir` (folders are entered, not listed) that `keep` accepts, given its path
+/// and type; none when `dir` does not exist.
+fn collect_files(
+    dir: &Path,
+    keep: &dyn Fn(&Path, &std::fs::FileType) -> bool,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -408,8 +440,8 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
             .file_type()
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if kind.is_dir() {
-            collect_rs(&path, out)?;
-        } else if path.extension() == Some(OsStr::new("rs")) {
+            collect_files(&path, keep, out)?;
+        } else if keep(&path, &kind) {
             out.push(path);
         }
     }
@@ -451,6 +483,9 @@ fn string_value(entry: &str) -> Option<String> {
 pub struct Ref {
     pub path: String,
     pub rust: bool,
+    /// `path` is a folder (a `macro_rules!` include of `concat!("<folder>/", $name)`): every
+    /// regular file under it is a reference.
+    pub dir: bool,
 }
 
 /// The paths of `include_str!`, `include_bytes!` and `include!` and of `#[path]` modules in
@@ -483,10 +518,13 @@ fn literal_at(arg: &str, n: usize) -> Result<Option<String>, String> {
 /// Every file Rust source `text` pulls in: `include_str!`, `include_bytes!` and `include!`
 /// arguments and `#[path = "…"]` modules, in that line order. A `concat!(env!("OUT_DIR"), …)`
 /// include is skipped (the build script's output; its inputs are the build script's, see
-/// [`build_inputs`]); any other non-literal include or `#[path]`, and any
+/// [`build_inputs`]); a `concat!("<folder>/", $name)` include of `include_str!` or
+/// `include_bytes!` inside a `macro_rules!` is a [`Ref`] with `dir` set; any other non-literal
+/// include or `#[path]`, and any
 /// `cfg_attr(…, path = …)`, is an error. Lines that start with `//` are comments.
 pub fn references(text: &str) -> Result<Vec<Ref>, String> {
     let mut out = Vec::new();
+    let in_macro = macro_rules_lines(text);
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
         if line.trim_start().starts_with("//") {
@@ -502,7 +540,11 @@ pub fn references(text: &str) -> Result<Vec<Ref>, String> {
         while let Some(at) = search.find("#[path=") {
             let arg = &search[at + "#[path=".len()..];
             match literal_at(arg, n)? {
-                Some(path) => out.push(Ref { path, rust: true }),
+                Some(path) => out.push(Ref {
+                    path,
+                    rust: true,
+                    dir: false,
+                }),
                 None => {
                     return Err(format!(
                         "line {n}: a #[path] whose value is not a string literal"
@@ -524,14 +566,33 @@ pub fn references(text: &str) -> Result<Vec<Ref>, String> {
             };
             let arg = arg.trim_start();
             match literal_at(arg, n)? {
-                Some(path) => out.push(Ref { path, rust }),
+                Some(path) => out.push(Ref {
+                    path,
+                    rust,
+                    dir: false,
+                }),
                 None => {
-                    let compact: String = arg.chars().filter(|c| !c.is_whitespace()).collect();
-                    if !compact.starts_with("concat!(env!(\"OUT_DIR\")") {
-                        return Err(format!(
-                            "line {n}: an include whose path is not a string literal; the \
-                             shipped set cannot follow it"
-                        ));
+                    // `include_str!(concat!("<folder>/", $name))` in a `macro_rules!`: every
+                    // file of the folder.
+                    let folder = if !rust && in_macro[i] {
+                        macro_folder(arg)
+                    } else {
+                        None
+                    };
+                    if let Some(path) = folder {
+                        out.push(Ref {
+                            path,
+                            rust: false,
+                            dir: true,
+                        });
+                    } else {
+                        let compact: String = arg.chars().filter(|c| !c.is_whitespace()).collect();
+                        if !compact.starts_with("concat!(env!(\"OUT_DIR\")") {
+                            return Err(format!(
+                                "line {n}: an include whose path is not a string literal; the \
+                                 shipped set cannot follow it"
+                            ));
+                        }
                     }
                 }
             }
@@ -539,6 +600,103 @@ pub fn references(text: &str) -> Result<Vec<Ref>, String> {
         }
     }
     Ok(out)
+}
+
+/// The folder of `concat!("<folder>/", $name)` at the start of `arg` (a literal relative folder
+/// that ends in `/`, then one `$` variable and nothing else), without the final `/`.
+fn macro_folder(arg: &str) -> Option<String> {
+    let rest = arg
+        .strip_prefix("concat!")?
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
+    let (folder, rest) = rest.strip_prefix('"')?.split_once('"')?;
+    let folder = folder.strip_suffix('/')?;
+    if folder.is_empty() || folder.starts_with('/') || folder.contains('\\') {
+        return None;
+    }
+    let rest = rest
+        .trim_start()
+        .strip_prefix(',')?
+        .trim_start()
+        .strip_prefix('$')?;
+    let ident_end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    if ident_end == 0 {
+        return None;
+    }
+    let rest = rest[ident_end..].trim_start();
+    let rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    rest.starts_with(')').then(|| folder.to_string())
+}
+
+/// `line` with string literals emptied and any `//` comment cut off.
+fn code_of(line: &str) -> String {
+    let mut out = String::new();
+    let mut in_str = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_str {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_str = false,
+                _ => {}
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// For each line of `text`: whether it is inside a `macro_rules!` item, from the line with
+/// `macro_rules!` until its brackets balance. Brackets in string literals and `//` comments
+/// are not counted.
+fn macro_rules_lines(text: &str) -> Vec<bool> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut opened = false;
+    let mut depth = 0i32;
+    for line in text.lines() {
+        let code = code_of(line);
+        let mut from = 0;
+        if !inside
+            && let Some(at) = code.find("macro_rules!")
+            && !code[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            inside = true;
+            opened = false;
+            depth = 0;
+            from = at;
+        }
+        out.push(inside);
+        if inside {
+            for c in code[from..].chars() {
+                match c {
+                    '{' | '(' | '[' => {
+                        opened = true;
+                        depth += 1;
+                    }
+                    '}' | ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if opened && depth <= 0 {
+                inside = false;
+            }
+        }
+    }
+    out
 }
 
 /// How a `mod` item on a line ends: `Some(true)` for `mod name;`, `Some(false)` for
