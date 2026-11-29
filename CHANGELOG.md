@@ -946,6 +946,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.4] - 2026-11-29
+
+- Change: the implementer prompt's Docker cleanup sentence matches the owner's rule. After using containers, an agent removes its own containers, per-run volumes and images built only for its worktree, and keeps pulled base images and shared caches, because later runs reuse them.
+
 ### [0.2.3] - 2026-11-24
 
 - Fix: the session-start hook gives an interactive `claude` its introduction even when it inherited an `sdk-*` entrypoint from an SDK process. `CLAUDE_CODE_SESSION_ATTENDED` decides when it is `0` or `1`; the `sdk-*` entrypoint counts only when the flag is unset or holds another value. `ANTHOLOGY_HOST_MODE=full` still wins.
