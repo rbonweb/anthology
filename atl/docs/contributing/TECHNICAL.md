@@ -155,15 +155,16 @@ rewrite_compound(cmd, excluded)                    [src/discover/registry.rs]
   |  Operator (&&, ||, ;) → rewrite both sides
   |  Pipe (|) → keep intermediate stages raw
   |             rewrite a pipeline-safe final stage, or the
-  |             producer when its rule allows it and all
-  |             consumers are display-only
+  |             producer when its rule allows it and every
+  |             consumer is `cat`; head and tail pick lines
+  |             by position, so the producer before them
+  |             stays raw (atl's lines are not its own)
   |  Stderr pipe (|&) → keep the complete pipeline raw
   |  Shellism (&) → rewrite both sides (background)
   |
   |  Calls rewrite_segment() per segment:
   |    segment 1: "cargo fmt --all"
-  |    segment 2: "cargo test 2>&1"
-  |    after pipe: "tail -20" kept raw
+  |    segment 2: "cargo test 2>&1 | tail -20" kept raw
   |
   v
 rewrite_segment(seg, excluded)                     [src/discover/registry.rs]
