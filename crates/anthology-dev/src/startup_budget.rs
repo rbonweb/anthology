@@ -29,18 +29,18 @@ pub const SUPERPOWERS: &str = "plugins/anthology-superpowers";
 /// Startup budget in bytes, per agent (plan GC-13, verbatim): the size measured when the roster
 /// landed, times 1.15, rounded up. Growth fails the roster test on purpose.
 pub const BUDGET: [(&str, u64); 12] = [
-    ("researcher", 89267),       // measured 77623
-    ("architect", 24131), // measured 20532, +126 atl rule, +393 credential path rule (owner, 2026-11-28)
-    ("implementer", 26687), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28)
-    ("debugger", 22860), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28)
+    ("researcher", 59014), // measured 51316 after audit B (synthesize-research always, the rest on demand; was 80894): always + largest conditional (journey-mapping)
+    ("architect", 24682), // measured 20532, +126 atl rule, +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02)
+    ("implementer", 27306), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28); +551 audit B
+    ("debugger", 23479), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B
     ("reviewer", 37538), // measured 32641: always + largest conditional (copy-editing), copy plan 2026-11-28
-    ("scout", 7763), // measured 5168, +1143 Shell, +71 wait and memory rules, +126 atl, +393 credential path rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28)
-    ("docs-writer", 117281), // measured 101983: always + largest conditional (ux-microcopy), copy plan 2026-11-28
-    ("ui-designer", 179165), // measured 155795: always + largest conditional (ux-microcopy), copy plan 2026-11-28
-    ("ui-reviewer", 65986),  // measured 57379
-    ("product-planner", 145072), // measured 89373; +humanizer rewrite pass (owner, 2026-11-28)
-    ("marketer", 96668), // measured 47290; +humanizer rewrite pass (owner, 2026-11-28); copy plan 2026-11-28 measures 96252 (always + largest conditional, ai-seo), within it
-    ("blog-writer", 110502), // measured 96088: always + largest conditional (blog-cluster), copy plan 2026-11-28
+    ("scout", 8314), // measured 5168, +1143 Shell, +71 wait and memory rules, +126 atl, +393 credential path rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B
+    ("docs-writer", 56465), // measured 49100 after audit B (documentation always, the rest on demand; was 102158): always + largest conditional (ux-microcopy)
+    ("ui-designer", 72886), // measured 63379 after audit B (frontend-design and avoid-ai-design always; was 157615): always + largest conditional (ux-microcopy)
+    ("ui-reviewer", 66537), // measured 57379; +551 audit B
+    ("product-planner", 63990), // measured 55643 after audit B (write-spec always; was 126918): always + largest conditional (humanizer)
+    ("marketer", 72817), // measured 63319 after audit B (product-marketing always; was 96338): always + largest conditional (ai-seo)
+    ("blog-writer", 73948), // measured 64302 after audit B (blog-write always; was 96174): always + largest conditional (humanizer)
 ];
 
 /// What follows the closing backtick of the last path on a conditional Startup line.

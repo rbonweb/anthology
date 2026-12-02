@@ -288,7 +288,11 @@ pub(crate) fn decode_lossy(b: &[u8]) -> (String, Option<(&'static str, usize)>) 
 
 fn utf16_lossy(b: &[u8], unit: fn([u8; 2]) -> u16) -> (String, Option<(&'static str, usize)>) {
     let (pairs, rest) = b.as_chunks::<2>();
-    let mut flaw = (!rest.is_empty()).then_some(("invalid UTF-16", b.len() - 1));
+    // Not `then_some`: it evaluates `b.len() - 1` even for an empty `b` (a file that is only a BOM).
+    let mut flaw = None;
+    if !rest.is_empty() {
+        flaw = Some(("invalid UTF-16", b.len() - 1));
+    }
     let mut text = String::with_capacity(pairs.len());
     for (i, c) in char::decode_utf16(pairs.iter().copied().map(unit)).enumerate() {
         text.push(c.unwrap_or_else(|_| {
@@ -834,6 +838,15 @@ mod tests {
         let mut le = vec![0xff, 0xfe];
         le.extend("hi\n".encode_utf16().flat_map(|u| u.to_le_bytes()));
         assert_eq!(decode_lossy(&le), ("hi\n".to_string(), None));
+    }
+
+    #[test]
+    fn a_utf16_bom_alone_decodes_to_nothing_without_a_flaw() {
+        // Found by the check_repo fuzz target: a file that is only a BOM underflowed.
+        assert_eq!(decode_lossy(&[0xff, 0xfe]), (String::new(), None));
+        assert_eq!(decode_lossy(&[0xfe, 0xff]), (String::new(), None));
+        let (_, flaw) = decode_lossy(&[0xff, 0xfe, 0x61]);
+        assert_eq!(flaw, Some(("invalid UTF-16", 0)));
     }
 
     #[test]

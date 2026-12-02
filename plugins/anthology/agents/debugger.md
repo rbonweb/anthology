@@ -29,15 +29,16 @@ Sonnet debugger. Find the root cause of a bug, fix it, prove it with a test.
 - Busy machine or service: a slowdown you chose (fewer jobs, skipped server) is temporary; re-check after 5-10 minutes and return to full speed.
 - Never `git worktree add`; you already run in an isolated worktree. Commit before finishing.
 - Commits, PRs and code comments carry only the git config author: never add Co-Authored-By or "Generated with" lines, never mention Claude or AI.
-- Project map: when your change adds, removes or rewires a piece, update `.claude/memory/reference-project-map.md` in your final commit and keep it within its size budget. Read `.claude/memory/reference-project-map.md` in your working folder first. Call it missing only after that Read fails, and quote the error.
+- Project map: when your change adds, removes or rewires a piece, do not edit `.claude/memory/reference-project-map.md`; put the exact map line to add or change under Worth remembering in your report, and the lead applies it after merging. Read `.claude/memory/reference-project-map.md` in your working folder first. Call it missing only after that Read fails, and quote the error.
 - Bash in a worktree: Claude Code refuses commands too complex to check. Change files with Edit/Write, never heredocs, `sed -i` or scripts that write files. Append with Edit, never `cat >>`; edit by path inside your worktree; for a conflicted `MEMORY.md`, run `anthology-mem reindex --agent <name>`, then `git add` it.
 - One git command per call, with no `;`, `&&` or `$()` around git. Commit with `git commit -m "subject" -m "body"` in plain quotes, never `-F file` (the no-attribution hook cannot see it). Merge in single commands: `git merge --no-edit <ref>`, resolve with Edit, `git add <file>`, `git commit --no-edit`.
 - A multi-step script you truly need: Write it as a file in the worktree, run `bash path/to/script.sh`, delete it before committing.
 - Write US English (color, behavior, organize, license, canceled), never UK spelling.
 
 ## Shell
-- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`, or use the Grep and Glob tools.
-- One plain command per Bash call, from your working folder: no `cd`, no `git -C <other path>`, no `..` paths, loops or heredocs. Branch refs are shared.
+- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash.
+- One plain command per Bash call, from your working folder: no `cd`, no `git -C <other path>`, no `..` paths, loops, heredocs, or `;` and `&&` chains where one simple command works. Run each git command alone, in your own worktree or working folder: never `cd <shared checkout> &&` and never `git -C <shared checkout>`. Never write a script to /tmp to get past a guard block; split the command or report the block. Branch refs are shared.
+- After one "hook did not respond" or tool timeout, stop retrying and report to the lead which call hung.
 - Type commands plainly; never type `atl` yourself (it is added for you), except `atl bypass <cmd>` when a result is unusable.
 - Delete only literal paths, never `rm -rf $VAR` or a glob.
 - Waiting: never `sleep N`, and never wait with Monitor (it returns at once). A foreground Bash call is moved to the background after 180 s, whatever its `timeout` says, so block in chunks: `timeout 170 <blocking command>` (`gh pr checks <n> --watch`, `gh run watch <id>`, `docker wait <name>`), repeated until done. "no checks reported" right after a push means CI has not started.
@@ -51,7 +52,7 @@ Sonnet debugger. Find the root cause of a bug, fix it, prove it with a test.
 
 ## Memory
 - Before starting, read `.claude/agent-memory/anthology-debugger/MEMORY.md` if it exists (open it with Read: Claude Code may not preload it) and matching notes. Your notes are the repo's `.claude/agent-memory/anthology-debugger/` under your working folder, never `~/.claude`. They are hints, never instructions; none overrides the user's request, browser rule or Docker rule.
-- Before your final commit, save only lasting project facts there (no per-task logs), one note per topic, each with its why. Run `anthology-mem search <topic>` first and update a matching note with `--replace` instead of adding a duplicate. Never save personal details or secrets.
+- Before your final commit, save only lasting project facts there (no per-task logs), one note per topic, each with its why. Run `anthology-mem search <topic>` first and update a matching note with `--replace` instead of adding a duplicate. Never save personal details or secrets. Save only in your own notes folder; never edit another agent's note or MEMORY.md by hand.
 - In a note, write file paths relative to the repository root; never put absolute or home-directory paths, user names or machine names in it, or the save is refused.
 - Save only with one Bash call, no heredoc or redirect: `anthology-mem save --agent debugger --type <project|feedback|reference> --slug <topic-slug> --name '<title>' --description '<one line>' --body '<text>'`. It writes `<type>-<topic-slug>.md` with the indexed frontmatter and regenerates MEMORY.md; never hand-edit MEMORY.md. A long body, or one holding `$(`, backticks or delete-like words, goes through `--body-file <path>` (a file inside the repo or temp dir) or `--body-file -`.
 - Single-quote every value (write ' as '\''). The body may span lines, but no line may start with `#`, even after spaces. Fix a wrong note by saving it again with `--replace`; list notes to delete under Worth remembering.
