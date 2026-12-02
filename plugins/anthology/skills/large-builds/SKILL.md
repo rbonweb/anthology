@@ -68,8 +68,15 @@ Read this before the first task of a large or long build (many tasks, several ag
   noticed.
 - Never park ready work. Start it, or say what blocks it. Why: a parked task
   idles the agents that could run it.
+- Never go quiet. Before ending a turn while agents or jobs run, post one line
+  that says what is running and what comes next. The one exception is the
+  10-minute check when nothing changed (see "Status reports for humans").
+  Why: after a silent turn the owner cannot tell a long step from a stall.
 - Run `scripts/release.sh` in the background, and never pipe it into `tail`.
   Why: a pipe hides the script's exit status and its output until it ends.
+- Before cutting a bin tag, run `scripts/dev.sh lock check-fresh`. Why:
+  `release.sh` runs it first and stops on a stale lock, so a lock PR merged
+  without the check cost a 20-minute fix cycle in the middle of a release.
 - After a guardrails release, restart the lead session. Why: a session keeps
   the plugin version it loaded, so a stale guard keeps running.
 - Brief with repo-relative paths. Send review packages to the agent's
@@ -79,6 +86,11 @@ Read this before the first task of a large or long build (many tasks, several ag
 - When the session starts outside a repo, keep the shell in the target repo
   for every command. Why: setup and the repo's own rules apply only to a
   shell inside the repo.
+- Before dispatching any worktree agent, `cd` the lead's shell into the
+  target repo with a literal path. When the lead works across several repos,
+  name the repo in the brief. Why: a worktree agent gets a worktree of
+  whatever repo the lead's shell is in, and a docs agent landed in the wrong
+  repo seven times in three sessions.
 - Append to ledgers with Edit, never a shell redirect. Why: a redirect
   append can be refused in a worktree, and Edit shows exactly what changed.
 
@@ -123,7 +135,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 ## Long runs
 
-- Set a recurring ~10-minute check (CronCreate) at the start of a long run, and delete it (CronDelete) when the run ends.
+- Set a recurring ~10-minute check (CronCreate) at the start of a long run, and delete it (CronDelete) when the run ends. Word its prompt: "When nothing changed, send no message at all."
 
 ## Start early
 
@@ -251,11 +263,13 @@ Read this before the first task of a large or long build (many tasks, several ag
 - A clone or like-X brief starts with the reference capture (BrowserOS, 1440
   and 390). Why: a checkout built from memory was rebuilt.
 - Keep a banned-names list (owner, legal entity, upstream brands) in a `user`
-  note (personal memory): `user-banned-names.md` for every repo,
-  `user-banned-names--<repo>.md` for one repo, one `- name` per line. Paste it
-  into every UI brief and review. The commit check reads these notes and
-  refuses a commit that holds a name. Why: forks and stores leaked upstream and
-  owner names, and project memory is committed.
+  note (personal memory), one `- name` per line. The default is one note per
+  project, `user-banned-names--<repo>.md`. Write `user-banned-names.md`, which
+  applies to every repo, only when the owner asks for a list for all repos.
+  Paste the list into every UI brief and review. The commit check reads these
+  notes and refuses a commit that holds a name. Why: forks and stores leaked
+  upstream and owner names, and project memory is committed; the owner said the
+  banned names are not for all projects.
 - A UI task's one review is ui-reviewer on the PR head, rendered, while CI
   runs, before merge. When the owner wants less review, shrink it to the
   measured pass, never skip it; only an explicit owner "skip review" skips
@@ -289,6 +303,10 @@ Read this before the first task of a large or long build (many tasks, several ag
 - Still stop for what anthology-superpowers:subagent-driven-development lists: irreversible, security-sensitive and
   outward-facing actions (outside the worktree: a merge, a push to a shared
   branch, a publish). Why: those cannot be undone by rework.
+- Never call AskUserQuestion while agents run. Pick a default, record a
+  Ruling, and put the question in the next report. Why: an open question
+  dialog froze every agent's file tools in VS Code, and nine agents lost about
+  51 minutes each.
 
 ## Permissions
 
@@ -301,6 +319,11 @@ Read this before the first task of a large or long build (many tasks, several ag
   that command changes. Example: git keeps using a stale saved credential;
   the fix is `gh auth setup-git`, which makes git use the GitHub CLI's
   login. Why: one command is a quick yes or no; a vague report stalls.
+- When the owner already approved the refused action in plain words (for
+  example "raise the PR"), give the owner the one command right away, then keep
+  working on everything else. Never sit idle waiting for the answer. Why: a
+  lead that stopped to ask about a push the owner had already ordered idled
+  for 48 minutes, and a second one for 70.
 
 ## Status reports for humans
 
@@ -309,10 +332,14 @@ Read this before the first task of a large or long build (many tasks, several ag
   on features, not on plumbing.
 - Lead with what is done, then what is running, then what is blocked and
   who must act. Why: done is what the owner can use or check today.
-- Report only on a merge, a finished or failed task, a decision, or the
-  10-minute check. Send one block, and never repeat a line that has not
-  changed. When only CI is pending, say so once. Why: repeated status lines
-  bury the news.
+- Report only on a merge, a finished or failed task, a decision, or a
+  10-minute check that found news. Send one block, and never repeat a line
+  that has not changed. When only CI is pending, say so once. Why: repeated
+  status lines bury the news.
+- A 10-minute check that finds nothing changed sends no message at all: not
+  "no change", not "nothing changed", not a status block. Why: 59 of 90
+  checks in one project sent the owner "no change", which is noise and says
+  nothing about what a long step is doing.
 - Give a time estimate only from durations you measured (timestamps you
   read); otherwise write "unknown". Say what it depends on. Why: a guessed
   estimate that slips costs more trust than an honest "unknown".
