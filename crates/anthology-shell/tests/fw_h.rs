@@ -210,14 +210,20 @@ const ARITHMETIC: &[&str] = &[
     "((x=1<<2))\nnpx playwright install\n2",
     "((x=1<<y))\nnpx playwright install\ny",
     "for ((i=0; i<<1; i++)); do :; done\nnpx playwright install\n1",
-    "echo \"$( ((x=1<<y))\n)\"; npx playwright install; echo \"\ny\n)\"",
-    "x=$(\n((x=1<<y))\nnpx playwright install\ny\n)",
     "echo $((1<<y))\nnpx playwright install\ny",
     "echo \"$((1<<y\n))\"; npx playwright install; echo \"\ny\n)\"",
     "x=$((1<<y\n)); npx playwright install\ny",
-    "(( $(npx playwright install) 1 ))",
     "((npx playwright install) )",
     "( (echo a) <<EOF\n$(npx playwright install)\nEOF\n)",
+];
+
+// The same rule 11 with a command substitution beside the arithmetic: the install is read, and the command is
+// also too complex (re-review R2 of audit C: a substitution's output is a value the analysis cannot see, and
+// the arithmetic may evaluate it)
+const ARITHMETIC_WITH_SUBSTITUTION: &[&str] = &[
+    "echo \"$( ((x=1<<y))\n)\"; npx playwright install; echo \"\ny\n)\"",
+    "x=$(\n((x=1<<y))\nnpx playwright install\ny\n)",
+    "(( $(npx playwright install) 1 ))",
 ];
 
 // test diff HEREDOC_RUNS, report rule 9: an unterminated body runs to the end of the input
@@ -423,6 +429,9 @@ fn heredoc_delimiter_and_body_follow_bash() {
     ] {
         assert_blocked(table);
     }
+    assert_all("install not read", ARITHMETIC_WITH_SUBSTITUTION, |a| {
+        a.incomplete && installs(a)
+    });
     assert_too_complex(F8_PROGRAM_LINE);
     assert_clear(HEREDOC_DATA);
 }

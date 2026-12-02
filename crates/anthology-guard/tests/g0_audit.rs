@@ -304,6 +304,12 @@ fn payload_runs(shell: &str, command: &str) -> bool {
     let bin = tmp.path.join("bin");
     let mark = tmp.path.join("ran");
     write_mode(&tmp.path.join("t"), "a[$(npx playwright install)]\n", 0o644);
+    // a folder `g` holding a file whose name is the payload (re-review R2: a glob's file names)
+    write_mode(
+        &tmp.path.join("g").join("a[$(npx playwright install)]"),
+        "",
+        0o644,
+    );
     write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
     write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
     write_mode(
@@ -467,6 +473,97 @@ fn the_re_review_bypasses_run_their_payload_in_a_real_shell() {
             quiet.join("\n")
         );
     }
+}
+
+/// Re-review R2 (each ran in bash 5.2 on build): a value the guard cannot see, a substitution's output, used
+/// where bash evaluates it, with no assignment to an integer variable. `t` holds `a[$(cmd)]`.
+const R2_BASH: [&str; 7] = [
+    "x=$(cat t); (( x ))",
+    "(( x = $(cat t) ))",
+    "x=$(cat t); [[ $x -eq 1 ]]",
+    "x=$(cat t); [[ -v $x ]]",
+    "x=$(cat t); arr[x]=1",
+    "x=$(cat t); echo \"${!x}\"",
+    // a glob's file names: `g` holds a file named `a[$(cmd)]`
+    "cd g; for f in *; do (( f )); done",
+];
+
+#[test]
+fn an_unseen_value_where_the_shell_evaluates_it_still_blocks() {
+    assert_all(&R2_BASH.map(str::to_string), Verdict::TooComplex);
+    // the same sinks reached other ways: a backtick, `$(<file)`, a loop, an export, a name naming the
+    // variable, positional parameters, a nested shell, a substitution straight in the expression, an array
+    assert_all(
+        &[
+            "x=`cat t`; (( x ))",
+            "x=$(<t); echo $(( x + 1 ))",
+            "for x in $(cat t); do (( x )); done",
+            "export x=$(cat t); let x",
+            "x=$(cat t); y=x; (( y ))",
+            "x=$(cat t); a=(1); echo ${a[x]}",
+            "x=$(cat t); echo ${s:x}",
+            "set -- $(cat t); (( $1 ))",
+            "bash -c '(( $1 ))' _ \"$(cat t)\"",
+            "[[ $(cat t) -eq 1 ]]",
+            "echo $(( $(cat t) ))",
+            "x=$(cat t); typeset -Z \"$x\" y",
+            "x=$(cat t); [[ $x -gt 0 ]] && echo y",
+            // the known limit DECISIONS.md kept before (moved from param_expansion.rs's allowed list)
+            "n=$(wc -l < f); echo $((n * 2))",
+            "for f in *; do (( f )); done",
+            "select f in *; do (( f )); done",
+            "a=(*); (( a ))",
+            "set -- *; (( $1 ))",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // arithmetic over values the command wrote, and a substitution's output used only as text, stay allowed
+    assert_all(
+        &[
+            "n=0; n=$((n+1)); echo $n",
+            "echo $(( 1 + 2 ))",
+            "i=0; while [[ $i -lt 3 ]]; do i=$((i+1)); done",
+            "x=$(cat t); echo \"$x\"",
+            "x=$(git rev-parse HEAD); [[ $x == abc ]] && echo same",
+            "for f in *.md; do echo \"$f\"; done",
+        ]
+        .map(str::to_string),
+        Verdict::Allow,
+    );
+    let r = hook("x=$(cat t); (( x ))");
+    assert!(
+        r.stderr
+            .contains(". Stopped at a value the guard cannot see"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn the_r2_bypasses_run_their_payload_in_a_real_shell() {
+    // The runtime proof for R2: each row runs `npx` from the file (or the file name) in bash. Skipped where
+    // there is no bash 5.1 or later.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = R2_BASH
+        .iter()
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    // the controls: the value used as text, and a glob's names printed, run nothing
+    assert!(!payload_runs("bash", "x=$(cat t); echo \"$x\""));
+    assert!(!payload_runs(
+        "bash",
+        "cd g; for f in *; do echo \"$f\"; done"
+    ));
 }
 
 #[test]

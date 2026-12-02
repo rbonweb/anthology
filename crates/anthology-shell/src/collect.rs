@@ -1903,8 +1903,11 @@ pub(crate) struct Ctx<'a> {
     /// G0-FP (audit C): a segment's only subscript shapes were in the arguments of a `DATA_PROGRAMS`
     /// program (`Closed::DataWords`); too complex unless the whole command keeps to `data_words_blocker`.
     pub(crate) data_words: bool,
-    /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`).
+    /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`); re-review R2: its
+    /// output is a value the analysis cannot see, wherever it lands (`unseen_values`).
     pub(crate) substituted: bool,
+    /// Re-review R2: a glob gave values to a `for` or `select` loop, `set`, `getopts` or an array.
+    pub(crate) glob_values: bool,
     /// Review I1: a command made names integer variables (`declares_integer`).
     pub(crate) integer_declared: bool,
     /// Review I1: the first assignment whose value is not digits and signs only, or came from an expansion, or
@@ -1963,6 +1966,7 @@ impl<'a> Ctx<'a> {
             arith_texts: Vec::new(),
             data_words: false,
             substituted: false,
+            glob_values: false,
             integer_declared: false,
             nonliteral_assignment: None,
             integer_stop: None,
@@ -3209,6 +3213,16 @@ impl<'a> Ctx<'a> {
             self.data_words = true;
         }
         self.substituted |= subst;
+        // Re-review R2: file names a glob gives a loop, the positional parameters or an array are values the
+        // analysis cannot see (a file can be named `a[$(cmd)]`)
+        // (an array's words are kept as written in its token, so any glob character there counts)
+        self.glob_values |= (holders.iter().any(|h| h.glob)
+            && matches!(prog.as_str(), "for" | "select" | "set" | "getopts"))
+            || tokens.iter().any(|t| {
+                is_assignment(t)
+                    && t.split_once("=(")
+                        .is_some_and(|(_, words)| words.contains(['*', '?', '[']))
+            });
         // Review C1 and I1: an assignment to an integer variable evaluates its value as arithmetic, where a
         // subscript runs its substitution (`RANDOM=$(cat t)`, `OPTIND=$_`, `RANDOM=_`): such a value must be
         // digits and signs written in the text. The assignments are the words before the program and the
