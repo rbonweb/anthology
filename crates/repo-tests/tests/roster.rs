@@ -1021,20 +1021,23 @@ mod roster_test {
         );
     }
 
-    // The project map is only useful when it stays true, so each writer updates it in the same
-    // commit as the change that made it stale.
+    // The project map is only useful when it stays true, but parallel writers that each edit it
+    // conflict on every merge (session audit 2026-12-02: all timed lead merge conflicts). So a
+    // writer reports the exact map line and the lead applies it after merging.
     #[test]
-    fn test_writers_update_the_project_map_in_their_final_commit() {
+    fn test_writers_report_the_map_line_and_never_edit_the_map() {
         each_agent(
             |s| s.edits == "yes",
             |spec, p| {
                 let Some((_, _, rules)) = load_section(spec.name, "Do", p) else {
                     return;
                 };
+                expect_not_in(p, "in your final commit and keep it within", &rules, "Do");
                 for needle in [
-                    "Project map: when your change adds, removes or rewires a piece, update \
-                     `.claude/memory/reference-project-map.md` in your final commit",
-                    "within its size budget",
+                    "Project map: when your change adds, removes or rewires a piece, do not edit \
+                     `.claude/memory/reference-project-map.md`; put the exact map line to add or \
+                     change under Worth remembering in your report, and the lead applies it after \
+                     merging.",
                     "Read `.claude/memory/reference-project-map.md` in your working folder first. \
                      Call it missing only after that Read fails, and quote the error.",
                 ] {
@@ -1057,6 +1060,7 @@ mod roster_test {
             "2. Nothing left behind",
             "3. Cleanups done",
             "4. Map updated",
+            "the lead applies the line after merging",
             "`## Cleanup duties`",
             "same writer",
             "only pass",

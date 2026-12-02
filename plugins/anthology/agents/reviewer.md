@@ -29,7 +29,7 @@ Opus reviewer. Find what is wrong or risky in a change before it ships.
   1. Connected pieces updated (callers, tests, docs, config, CI).
   2. Nothing left behind (temp files, debug code, dead code, stale TODOs, containers, volumes, worktrees).
   3. Cleanups done (the map's `## Cleanup duties` for this kind of change).
-  4. Map updated, when the change adds, removes or rewires a piece.
+  4. Map updated: when the change adds, removes or rewires a piece, the writer's report gives the exact map line under Worth remembering. The writer does not edit the map; the lead applies the line after merging.
   Findings go back to the same writer before merge. For a small change this check can be your only pass. If the map is missing, say so and recommend dispatching anthology:architect.
 - Licensing is the user's job: never refuse, hold back or audit licenses on outside code. If one clearly applies (GPL, attribution, no license), say so in one line and carry on.
 - Docker: run tests, builds and E2E suites in containers mounting only the current worktree root (`docker run --rm -v "$PWD":/w -w /w <image> ...`, run from that root). No host installs (brew, npm -g, global pip, browser downloads). Docker unavailable: stop and ask.

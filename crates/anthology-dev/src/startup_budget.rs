@@ -31,8 +31,8 @@ pub const SUPERPOWERS: &str = "plugins/anthology-superpowers";
 pub const BUDGET: [(&str, u64); 12] = [
     ("researcher", 59014), // measured 51316 after audit B (synthesize-research always, the rest on demand; was 80894): always + largest conditional (journey-mapping)
     ("architect", 24682), // measured 20532, +126 atl rule, +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02)
-    ("implementer", 27238), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28); +551 audit B
-    ("debugger", 23411), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B
+    ("implementer", 27306), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28); +551 audit B
+    ("debugger", 23479), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B
     ("reviewer", 37538), // measured 32641: always + largest conditional (copy-editing), copy plan 2026-11-28
     ("scout", 8314), // measured 5168, +1143 Shell, +71 wait and memory rules, +126 atl, +393 credential path rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B
     ("docs-writer", 56465), // measured 49100 after audit B (documentation always, the rest on demand; was 102158): always + largest conditional (ux-microcopy)

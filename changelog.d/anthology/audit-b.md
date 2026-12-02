@@ -2,4 +2,5 @@
 - Fix: the shared Shell section tells agents to run each git command alone in their own worktree, never `cd` into the shared checkout or use `git -C` on it, avoid `;` and `&&` chains and heredoc scripts where one simple command works, and never write a script to /tmp to get past a guard block.
 - Fix: after one "hook did not respond" or tool timeout, agents stop retrying and report to the lead which call hung.
 - Fix: the Shell section sends agents to the Grep and Glob tools only when the session lists them, and to `grep` and `find` in Bash otherwise.
+- Fix: `implementer`, `debugger`, `docs-writer` and `ui-designer` no longer edit `.claude/memory/reference-project-map.md`. They put the exact map line under Worth remembering in their report, and the lead applies it after merging, so parallel branches stop conflicting on the map. The `reviewer` after-work check expects that line instead of a map edit.
 - Fix: every agent saves notes only in its own notes folder and never edits another agent's note or `MEMORY.md` by hand.
