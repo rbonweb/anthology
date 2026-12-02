@@ -147,7 +147,10 @@ pub struct DiskTree {
 }
 
 impl DiskTree {
-    /// Walks `root`, shallow folders first and each folder in name order. `modes` are the git modes
+    /// Walks `root`, shallow folders first and each folder in name order. When a folder holds more
+    /// names than the file cap leaves room for, which names are kept follows the file system's
+    /// listing order (`list` cuts before it sorts), so it differs by file system; the walk is then
+    /// partial. `modes` are the git modes
     /// of a fetched repo (`ls-files` path and mode); they override the kinds the disk shows.
     ///
     /// Without `modes` (a folder the user named) every `.git` gives `<dir>/.git/config`,

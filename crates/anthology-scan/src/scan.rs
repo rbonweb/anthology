@@ -1772,12 +1772,10 @@ mod tests {
         for p in ["a.txt", "evil.js", "z.txt", "zz.txt"] {
             write(tmp.path(), p, b"x");
         }
+        // Which two files the cap keeps follows the file system's directory order, so every file
+        // is bad: whichever two the scan reaches, each must keep its CRITICAL.
         let h = Hooks {
-            check: |f, out| {
-                if f.path == "evil.js" {
-                    out.push(finding("stub.bad", f.path, Severity::Critical, 1, 1));
-                }
-            },
+            check: |f, out| out.push(finding("stub.bad", f.path, Severity::Critical, 1, 1)),
             ..quiet()
         };
         let o = WalkOpts {
@@ -1787,9 +1785,28 @@ mod tests {
         let s = scan_opts(tmp.path(), o, h);
         // A partial scan keeps what it found: the exit code (Task 7) lets CRITICAL win over partial.
         assert!(s.partial);
+        assert_eq!(s.files, 2);
+        for f in &s.findings {
+            assert_eq!(f.severity, Severity::Critical, "{f:?}");
+        }
+        let mut bad: Vec<&str> = s
+            .findings
+            .iter()
+            .filter(|f| f.rule == "stub.bad")
+            .map(|f| f.path.as_str())
+            .collect();
+        bad.sort_unstable();
+        bad.dedup();
         assert_eq!(
-            by_rule(&s, "stub.bad", "evil.js").severity,
-            Severity::Critical
+            bad.len(),
+            2,
+            "one CRITICAL per file reached: {:#?}",
+            s.findings
+        );
+        assert_eq!(
+            crate::report::exit_code(&s),
+            2,
+            "CRITICAL wins over partial"
         );
     }
 
