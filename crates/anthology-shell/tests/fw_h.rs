@@ -688,6 +688,10 @@ fn shapes() -> Vec<(&'static str, Build)> {
         ),
         // review-fw-h R1-I1 (and the test diff's REVIEW_R1_I1)
         ("$( + ${", r("$(", "${")),
+        // audit C re-review R2: a substitution makes every word's subscripts and expansions read
+        ("$(x) + a[", r("x=$(cat t); echo ", "a[")),
+        ("$(x) + \"$a[", r("x=$(cat t); grep ", "\"$a[\"")),
+        ("$(x) + ${a:", r("x=$(cat t); echo ", "${a:")),
         ("$[", r("", "$[")),
         ("\" + $[", r("\"", "$[")),
         ("$( + $[", r("$(", "$[")),

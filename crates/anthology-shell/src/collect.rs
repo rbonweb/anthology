@@ -4430,11 +4430,20 @@ fn non_evaluating_program(e: &Entry) -> bool {
             || (e.prog_path == e.prog && NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str())))
 }
 
+/// Audit C re-review R2: the `${` (or `$`) one word may hold for `evaluating_word` and `expansion_evaluates`
+/// to read each to its close; past it the word counts as evaluating (fail closed), so the reading stays
+/// linear in the word's length.
+const EXPANSIONS_READ: usize = 256;
+
 /// Audit C re-review R2: `word` holds an expansion that evaluates a name: a `${...}` that `evaluating_word`
 /// flags (a subscript naming a variable, `${!x}`, an offset naming one), or zsh's `$name[...]` subscript
 /// naming one. Literal text around the expansions does not count.
 fn expansion_evaluates(word: &str) -> bool {
     let b = word.as_bytes();
+    // each `$` below scans to its close: past the bound the word counts as evaluating, unread
+    if word.matches('$').count() > EXPANSIONS_READ {
+        return true;
+    }
     (0..b.len())
         .filter(|&k| b[k] == b'$')
         .any(|k| match b.get(k + 1) {
@@ -4459,16 +4468,27 @@ fn expansion_evaluates(word: &str) -> bool {
 /// PE-4: a word that evaluates names: a subscript after a name character holding a `$`, a backtick, a
 /// letter or `_` (`a[$s]`, `${a[s]}`; not `${a[@]}`, `a[0]`), an indirect `${!x}`, or a `${x:...}` offset
 /// holding one (`${x:$s}`, `${x:s}`; not `${x:-y}`, `${x:=y}`).
+/// Linear (audit C R2, where it runs on every command with a substitution): the subscript scan runs once
+/// from the end, and a word with more than `EXPANSIONS_READ` `${` counts as evaluating without a look.
 fn evaluating_word(word: &str) -> bool {
     let b = word.as_bytes();
     let names = |c: &u8| *c == b'$' || *c == b'`' || *c == b'_' || c.is_ascii_alphabetic();
-    let subscript = (1..b.len()).any(|j| {
-        b[j] == b'['
-            && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_')
-            && b[j + 1..].iter().take_while(|&&c| c != b']').any(names)
-    });
+    // a name character between this position and the next `]`
+    let mut named_ahead = false;
+    let mut subscript = false;
+    for j in (1..b.len()).rev() {
+        match b[j] {
+            b']' => named_ahead = false,
+            b'[' if named_ahead && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_') => {
+                subscript = true;
+                break;
+            }
+            c => named_ahead |= names(&c),
+        }
+    }
     subscript
         || word.contains("${!")
+        || word.matches("${").count() > EXPANSIONS_READ
         || (0..b.len()).any(|k| {
             b[k] == b'$'
                 && b.get(k + 1) == Some(&b'{')
