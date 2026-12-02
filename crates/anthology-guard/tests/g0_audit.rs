@@ -294,7 +294,8 @@ fn bash_version() -> Option<u32> {
 }
 
 /// Runs `command` with `shell` in a fresh folder, with stand-ins for `npx` (it leaves a marker file), `aws`
-/// (it does nothing) and `jq` (it prints its last argument without its outer double quotes), and says
+/// (it does nothing) and `jq` (it prints its last argument without its outer double quotes), and a file `t`
+/// that holds a subscript running `npx` (a payload written earlier, by `printf` or the Write tool), and says
 /// whether the marker appeared: whether the shell ran the payload.
 fn payload_runs(shell: &str, command: &str) -> bool {
     use anthology_testkit::rt_a::RealTemp;
@@ -302,6 +303,7 @@ fn payload_runs(shell: &str, command: &str) -> bool {
     let tmp = RealTemp::new();
     let bin = tmp.path.join("bin");
     let mark = tmp.path.join("ran");
+    write_mode(&tmp.path.join("t"), "a[$(npx playwright install)]\n", 0o644);
     write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
     write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
     write_mode(
@@ -353,6 +355,116 @@ fn the_review_bypasses_run_their_payload_in_a_real_shell() {
         assert!(
             payload_runs("zsh", zsh),
             "the payload did not run in zsh: {zsh}"
+        );
+    }
+}
+
+/// Re-review R1 (each ran in bash 5.2 on build and on the first fix): a file's content reaches an integer
+/// variable through a bash nameref, or through `read` or `mapfile` into the variable itself. `t` holds
+/// `a[$(cmd)]`.
+const R1_BASH: [&str; 6] = [
+    "declare -n r=RANDOM; r=$(cat t)",
+    "declare -n r=OPTIND; r=$(<t)",
+    "f() { local -n r=RANDOM; r=$(cat t); }; f",
+    "read -r RANDOM < t",
+    "IFS= read -r OPTIND < t",
+    "mapfile -t RANDOM < t",
+];
+
+/// Re-review R1 (each ran in zsh 5.9): zsh's own integer variables.
+const R1_ZSH: [&str; 2] = ["a=1; UID=$(cat t)", "a=1; EUID=$(cat t)"];
+
+#[test]
+fn a_file_reaching_an_integer_variable_another_way_still_blocks() {
+    assert_all(
+        &R1_BASH
+            .iter()
+            .chain(&R1_ZSH)
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        Verdict::TooComplex,
+    );
+    // the same sinks spelled other ways
+    assert_all(
+        &[
+            "typeset -n r=OPTIND; r=$(cat t)",
+            "declare -n r; r=x",
+            "a=1; GID=$(cat t)",
+            "a=1; EGID=$(cat t)",
+            "a=1; FUNCNEST=$(cat t)",
+            "a=1; BASHPID=$(cat t)",
+            "read RANDOM < t",
+            "read -a RANDOM < t",
+            "read -aRANDOM < t",
+            "read -d , -r x OPTIND < t",
+            "readarray -t RANDOM < t",
+            "mapfile -n 2 -t OPTIND < t",
+            "printf -v RANDOM %s \"$(cat t)\"",
+            "printf -vRANDOM %s x",
+            "getopts ab RANDOM",
+            "read -r $name < t",
+            "printf -v \"$name\" %s x",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // reading into a plain name stays allowed
+    assert_all(
+        &[
+            "read -r line < t",
+            "IFS= read -r line < t",
+            "mapfile -t lines < t",
+            "printf -v out '%s' x",
+        ]
+        .map(str::to_string),
+        Verdict::Allow,
+    );
+    // the block line names the command and the name
+    let r = hook("read -r RANDOM < t");
+    assert!(
+        r.stderr
+            .contains(". Stopped at the command `read` setting `random`")
+            || r.stderr
+                .contains(". Stopped at the command `read` setting `RANDOM`"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn the_re_review_bypasses_run_their_payload_in_a_real_shell() {
+    // The runtime proof for R1: each row runs `npx` from the file in bash (and the zsh rows in zsh, where
+    // zsh is installed). Skipped where there is no bash 5.1 or later.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = R1_BASH
+        .iter()
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    // the control: reading the file into a plain name runs nothing
+    assert!(!payload_runs("bash", "read -r line < t; x=$(cat t)"));
+    if std::process::Command::new("zsh")
+        .args(["-fc", "true"])
+        .output()
+        .is_ok()
+    {
+        let quiet: Vec<&str> = R1_ZSH
+            .iter()
+            .copied()
+            .filter(|c| !payload_runs("zsh", c))
+            .collect();
+        assert!(
+            quiet.is_empty(),
+            "the payload did not run in zsh:\n{}",
+            quiet.join("\n")
         );
     }
 }

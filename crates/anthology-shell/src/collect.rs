@@ -732,6 +732,17 @@ const INTEGER_SPECIALS: &[&str] = &[
     "ZSH_SUBSHELL",
     "ERRNO",
     "TTYIDLE",
+    // re-review R1: zsh's user and group ids, call depth, argument count and line speed, bash's subshell pid
+    "UID",
+    "EUID",
+    "GID",
+    "EGID",
+    "FUNCNEST",
+    "ARGC",
+    "PPID",
+    "BAUD",
+    "BASHPID",
+    "EPOCHREALTIME",
 ];
 
 /// `word` as an assignment, `NAME=value` or `NAME+=value`: its name and its value.
@@ -915,14 +926,20 @@ fn arithmetic_literal(value: &str) -> bool {
 
 /// Review I1: a command that makes names integer variables: `declare`, `typeset`, `local`, `readonly` or
 /// `export` with an `i` (or zsh's `E`, `F`) among its option letters, and zsh's `integer` and `float`.
+/// Re-review R1: also a bash nameref (`declare -n`, `typeset -n`, `local -n`): `declare -n r=RANDOM; r=$(cat
+/// t)` assigns `RANDOM` through `r`, so every assignment after it is held to the integer rule.
 fn declares_integer(prog: &str, args: &[String]) -> bool {
+    let options = |a: &&String| a.starts_with('-') || a.starts_with('+');
     matches!(prog, "integer" | "float")
         || (matches!(
             prog,
             "declare" | "typeset" | "local" | "readonly" | "export"
-        ) && args.iter().any(|a| {
-            (a.starts_with('-') || a.starts_with('+')) && a[1..].contains(['i', 'E', 'F'])
-        }))
+        ) && args
+            .iter()
+            .filter(options)
+            .any(|a| a[1..].contains(['i', 'E', 'F'])))
+        || (matches!(prog, "declare" | "typeset" | "local")
+            && args.iter().filter(options).any(|a| a[1..].contains('n')))
 }
 
 /// Review I1: a builtin that sets a name from what it reads or is given at run time (`read`, `mapfile`,
@@ -937,6 +954,68 @@ fn sets_name_from_input(prog: &str, args: &[String]) -> bool {
             .any(|a| a.contains('v')),
         _ => false,
     }
+}
+
+/// Re-review R1: the names a `sets_name_from_input` builtin sets, as (index in `args`, name): every operand of
+/// `read` (and its `-a` array), the one operand of `mapfile` and `readarray`, the second operand of `getopts`,
+/// the `-v` name of `printf` and `print`, and every word of zsh's `vared` and `zparseopts`. An option's value
+/// written in the same word (`-vRANDOM`, `-aRANDOM`) is read as the name after the letter.
+fn input_targets<'a>(prog: &str, args: &'a [String]) -> Vec<(usize, &'a str)> {
+    // the option letters of each builtin that take a value, and the one whose value is a name
+    let (valued, naming): (&str, Option<char>) = match prog {
+        "read" => ("dinNptu", Some('a')),
+        "mapfile" | "readarray" => ("dnOsuCc", None),
+        "printf" | "print" => ("", Some('v')),
+        "getopts" => ("", None),
+        "vared" | "zparseopts" => {
+            return args.iter().map(String::as_str).enumerate().collect();
+        }
+        _ => return Vec::new(),
+    };
+    let mut targets = Vec::new();
+    let mut operands = Vec::new();
+    let mut k = 0;
+    let mut options = true;
+    while k < args.len() {
+        let a = args[k].as_str();
+        if options && a == "--" {
+            options = false;
+        } else if options && a.len() > 1 && a.starts_with('-') {
+            for (at, letter) in a.char_indices().skip(1) {
+                let rest = &a[at + letter.len_utf8()..];
+                if Some(letter) == naming {
+                    if rest.is_empty() {
+                        if let Some(next) = args.get(k + 1) {
+                            targets.push((k + 1, next.as_str()));
+                        }
+                        k += 1;
+                    } else {
+                        targets.push((k, rest));
+                    }
+                    break;
+                }
+                if valued.contains(letter) {
+                    k += usize::from(rest.is_empty());
+                    break;
+                }
+            }
+        } else {
+            // printf and print stop reading options at their format; their operands are values
+            if matches!(prog, "printf" | "print") {
+                break;
+            }
+            options = false;
+            operands.push((k, a));
+        }
+        k += 1;
+    }
+    match prog {
+        "read" => targets.extend(operands),
+        "mapfile" | "readarray" => targets.extend(operands.first().copied()),
+        "getopts" => targets.extend(operands.get(1).copied()),
+        _ => {}
+    }
+    targets
 }
 
 /// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
@@ -3168,6 +3247,22 @@ impl<'a> Ctx<'a> {
         if sets_name_from_input(&prog, &args) {
             self.nonliteral_assignment
                 .get_or_insert_with(|| format!("the command `{prog}`"));
+            // Re-review R1: a name it sets that is an integer variable (`read -r RANDOM < t`, `mapfile -t
+            // RANDOM < t`), or that comes from an expansion, gets its value evaluated as arithmetic
+            for (j, name) in input_targets(&prog, &args) {
+                let dynamic = words.len() != tokens.len()
+                    || holders.iter().any(|h| h.index == program_at + 1 + j);
+                if dynamic || INTEGER_SPECIALS.contains(&name) {
+                    integer_unproven = true;
+                    self.integer_stop.get_or_insert_with(|| {
+                        if dynamic {
+                            format!("the command `{prog}` setting a name from an expansion")
+                        } else {
+                            format!("the command `{prog}` setting `{name}`")
+                        }
+                    });
+                }
+            }
         }
         let unproven = integer_unproven
             || (program.is_some() && !positional_program && carved.is_none())
