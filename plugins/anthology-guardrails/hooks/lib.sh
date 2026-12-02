@@ -185,6 +185,48 @@ anth_platform() {
     return 1
 }
 
+# anth_target_read: ANTH_H = the target the <ah>/bin/.target stamp names (after anth_paths);
+# status 0 only when the stamp is a regular file, not a link, whose first line (newline
+# included) is exactly one of the four targets.
+anth_target_read() {
+    ANTH_H=
+    [ -n "$ANTH_BINDIR" ] && [ -f "$ANTH_BINDIR/.target" ] && [ ! -h "$ANTH_BINDIR/.target" ] ||
+        return 1
+    if IFS= read -r ANTH_H <"$ANTH_BINDIR/.target"; then
+        case $ANTH_H in
+            aarch64-apple-darwin | x86_64-apple-darwin | x86_64-unknown-linux-musl | aarch64-unknown-linux-musl)
+                return 0
+                ;;
+        esac
+    fi
+    ANTH_H=
+    return 1
+}
+
+# anth_platform_hot: ANTH_TARGET from the stamp a session start wrote (anth_target_save), else
+# from uname (anth_platform). A hook call on every tool call then starts no uname (two processes,
+# about 4 ms). The bootstrap, which installs, always asks uname.
+anth_platform_hot() {
+    if anth_target_read; then
+        ANTH_TARGET=$ANTH_H ANTH_OS='' ANTH_ARCH=''
+        return 0
+    fi
+    anth_platform
+}
+
+# anth_target_save: the stamp anth_platform_hot reads, set to ANTH_TARGET (after anth_platform,
+# with <ah>/bin a real folder). Written only when it says something else, through a new file
+# (noclobber) renamed over it, so a reader never sees half of it. A failure is ignored: the next
+# hook call asks uname.
+anth_target_save() {
+    anth_target_read && [ "$ANTH_H" = "$ANTH_TARGET" ] && return 0
+    _y_tmp=$ANTH_BINDIR/.target.$$
+    if (set -C && printf '%s\n' "$ANTH_TARGET" >"$_y_tmp") 2>/dev/null; then
+        mv -f "$_y_tmp" "$ANTH_BINDIR/.target" 2>/dev/null || rm -f "$_y_tmp"
+    fi
+    return 0
+}
+
 # --- anthology.lock (design §8.2, GC-17) --------------------------------------------------
 
 # anth_only TEXT CHARS: TEXT is non-empty and made only of CHARS (a bracket-expression body).
@@ -300,10 +342,11 @@ anth_lock() {
     return 1
 }
 
-# anth_resolve ROOT: paths, platform and lock; status 0 when all three are usable.
+# anth_resolve ROOT: paths, platform (the stamp first) and lock; status 0 when all three are
+# usable.
 anth_resolve() {
     anth_paths "$1"
-    anth_platform || return 1
+    anth_platform_hot || return 1
     anth_lock || return 1
     anth_home_ok || return 1
     anth_vpaths
@@ -986,6 +1029,8 @@ anth_bootstrap() {
     [ ! -h "$ANTH_BINDIR" ] || anth_cannot_write || return 1
     mkdir -p "$ANTH_BINDIR" 2>/dev/null
     [ -d "$ANTH_BINDIR" ] && [ ! -h "$ANTH_BINDIR" ] || anth_cannot_write || return 1
+    # The platform for later hook calls, from the uname just asked.
+    anth_target_save
     # 4. Current? A partial <version> (no .sha256) is installed over in place (R6).
     if [ -e "$ANTH_VDIR" ] || [ -h "$ANTH_VDIR" ]; then
         _a_aside=
@@ -1265,7 +1310,7 @@ anth_quarantine_msg() {
 anth_guard_state() {
     ANTH_STATE='' ANTH_MSG='' ANTH_WHY='' ANTH_RUN=''
     anth_paths "$1"
-    if ! anth_platform; then
+    if ! anth_platform_hot; then
         anth_msg_unsupported
         ANTH_STATE=closed
         return 0

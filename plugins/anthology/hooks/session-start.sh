@@ -9,12 +9,14 @@ esac
 anth_incomplete() {
     printf '{"systemMessage":"anthology: session start did not complete (%s); the routing guide may be missing"}\n' "$1"
 }
-if [ ! -f "$anth_hooks/lib.sh" ] || ! (command . "$anth_hooks/lib.sh") >/dev/null 2>&1; then
-    anth_incomplete 'hooks/lib.sh did not load'
+# lib.sh is read once, in this shell. One that does not parse, fails as it loads or ends this
+# shell while it loads (the EXIT trap) gives the incomplete line.
+trap "anth_incomplete 'hooks/lib.sh did not load'; exit 0" EXIT
+# shellcheck source=lib.sh
+if [ ! -f "$anth_hooks/lib.sh" ] || ! command . "$anth_hooks/lib.sh" >/dev/null 2>&1; then
     exit 0
 fi
-# shellcheck source=lib.sh
-command . "$anth_hooks/lib.sh"
+trap - EXIT
 anth_paths "$anth_hooks/.."
 # Only now: anth_paths made PATH safe, so `date` cannot be one the opened repository planted.
 ANTHOLOGY_HOOK_T0=$(date +%s)

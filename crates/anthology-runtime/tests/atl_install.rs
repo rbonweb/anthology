@@ -1483,41 +1483,90 @@ mod wrapper_test {
         );
     }
 
-    #[test]
-    fn test_hook_tells_atl_where_the_read_only_proof_is_and_what_the_callers_path_was() {
-        // atl asks `anthology perm classify` (through the shim beside atl-hook) whether a line is
-        // read-only, and the proof is about the PATH the user's shell has, not the safe one atl
-        // runs on. Neither variable may be inherited: both are set here or removed.
-        let w = setup();
-        let fake = w.b.tmp.join("env-atl");
-        fs::write(
-            &fake,
-            "#!/bin/sh\necho \"classify:$ATL_PERM_CLASSIFY\"\necho \"upath:$ATL_HOOK_USER_PATH\"\n\
-             echo \"path:$PATH\"\ncat >/dev/null\n",
+    /// Installs a stand-in anthology binary where the shims look for it:
+    /// `<cfg>/anthology/bin/<lock version>/anthology` with a non-empty `.sha256`. Its path.
+    fn install_anthology(cfg: &Path) -> PathBuf {
+        let lock = fs::read_to_string(
+            repo_root()
+                .join("plugins")
+                .join("anthology")
+                .join("anthology.lock"),
         )
-        .expect("env-atl");
-        set_mode(&fake, 0o755);
-        w.b.state_write(&[("atl_path", fake.to_str().expect("utf-8 tmp"))]);
-        let base = || {
+        .expect("anthology.lock");
+        let lock = json::loads(&lock).expect("lock json");
+        let version = lock
+            .as_object()
+            .and_then(|m| m.get("version"))
+            .and_then(Value::as_str)
+            .expect("lock version")
+            .to_string();
+        let vdir = cfg.join("anthology").join("bin").join(version);
+        fs::create_dir_all(&vdir).expect("mkdir");
+        let bin = vdir.join("anthology");
+        fs::write(&bin, "#!/bin/sh\nexit 0\n").expect("binary");
+        set_mode(&bin, 0o755);
+        fs::write(vdir.join(".sha256"), "0\n").expect(".sha256");
+        bin
+    }
+
+    impl W {
+        /// A fake atl that prints what atl-hook told it about the proof, recorded in state.json.
+        fn classify_fake(&self) {
+            let fake = self.b.tmp.join("env-atl");
+            fs::write(
+                &fake,
+                "#!/bin/sh\necho \"classify:$ATL_PERM_CLASSIFY\"\necho \"upath:$ATL_HOOK_USER_PATH\"\n\
+                 echo \"path:$PATH\"\ncat >/dev/null\n",
+            )
+            .expect("env-atl");
+            set_mode(&fake, 0o755);
+            self.b
+                .state_write(&[("atl_path", fake.to_str().expect("utf-8 tmp"))]);
+        }
+
+        /// The environment of a hook call that inherits stale proof variables.
+        fn inheriting(&self) -> Env {
             Env::default()
-                .with_os("HOME", w.b.tmp.join("home"))
-                .with_os("CLAUDE_CONFIG_DIR", &w.b.cfg)
+                .with_os("HOME", self.b.tmp.join("home"))
+                .with_os("CLAUDE_CONFIG_DIR", &self.b.cfg)
                 .with("ATL_PERM_CLASSIFY", "/elsewhere/anthology")
                 .with("ATL_HOOK_USER_PATH", "/elsewhere")
-        };
-        let run = |env: &Env| {
+        }
+
+        fn run_classify(&self, env: &Env) -> anthology_testkit::Output {
             run_program(
                 &wrapper("atl-hook"),
                 &[],
                 br#"{"tool_name":"Bash"}"#,
                 env,
-                &w.b.tmp,
+                &self.b.tmp,
             )
-        };
-        let classifier = wrapper("anthology");
+        }
+    }
+
+    #[test]
+    fn test_hook_tells_atl_where_the_read_only_proof_is_and_what_the_callers_path_was() {
+        // atl asks `anthology perm classify` whether a line is read-only, and the proof is about
+        // the PATH the user's shell has, not the safe one atl runs on. Neither variable may be
+        // inherited: both are set here or removed. The classifier is the installed binary itself,
+        // never the bin/anthology shim, which costs about 20 ms more on every Bash call.
+        let w = setup();
+        w.classify_fake();
+        // Not installed: no classifier, so atl takes no proof and keeps its ask.
+        let res = w.run_classify(&w.inheriting().with("PATH", "/usr/bin:/bin:.::rel"));
+        assert_eq!(res.code, 0, "{}", res.stderr_text());
+        assert_eq!(
+            lines(&res),
+            [
+                "classify:".to_string(),
+                "upath:/usr/bin:/bin:.::rel".to_string(),
+                "path:/usr/bin:/bin".to_string(),
+            ]
+        );
+        let classifier = install_anthology(&w.b.cfg);
         // A PATH with a relative and an empty entry: atl runs on the safe one and is told the
         // caller's.
-        let res = run(&base().with("PATH", "/usr/bin:/bin:.::rel"));
+        let res = w.run_classify(&w.inheriting().with("PATH", "/usr/bin:/bin:.::rel"));
         assert_eq!(res.code, 0, "{}", res.stderr_text());
         assert_eq!(
             lines(&res),
@@ -1528,11 +1577,115 @@ mod wrapper_test {
             ]
         );
         // No PATH exported: the inherited value is gone (what is left is the shell's own default).
-        let res = run(&base());
+        let res = w.run_classify(&w.inheriting());
         assert_eq!(res.code, 0, "{}", res.stderr_text());
         let seen = lines(&res);
         assert_eq!(seen[0], format!("classify:{}", classifier.display()));
         assert_ne!(seen[1], "upath:/elsewhere");
+    }
+
+    #[test]
+    fn test_hook_names_no_classifier_for_a_binary_that_is_not_installed() {
+        // The same test as the shims' anth_installed and the mods' installedAnthology: real
+        // folders, an executable, non-empty regular file and a non-empty .sha256 regular file.
+        type Spoil = fn(&Path);
+        let cases: [(&str, Spoil); 7] = [
+            ("no .sha256", |bin| {
+                fs::remove_file(bin.with_file_name(".sha256")).expect("rm")
+            }),
+            ("empty .sha256", |bin| {
+                fs::write(bin.with_file_name(".sha256"), "").expect("write")
+            }),
+            ("empty binary", |bin| fs::write(bin, "").expect("write")),
+            ("not executable", |bin| set_mode(bin, 0o644)),
+            ("binary is a link", |bin| {
+                let real = bin.with_file_name("real");
+                fs::rename(bin, &real).expect("mv");
+                std::os::unix::fs::symlink(&real, bin).expect("link");
+            }),
+            ("version folder is a link", |bin| {
+                let vdir = bin.parent().expect("vdir");
+                let real = vdir.with_file_name("real-version");
+                fs::rename(vdir, &real).expect("mv");
+                std::os::unix::fs::symlink(&real, vdir).expect("link");
+            }),
+            ("bin folder is a link", |bin| {
+                let bindir = bin.parent().and_then(Path::parent).expect("bindir");
+                let real = bindir.with_file_name("real-bin");
+                fs::rename(bindir, &real).expect("mv");
+                std::os::unix::fs::symlink(&real, bindir).expect("link");
+            }),
+        ];
+        for (name, spoil) in cases {
+            let w = setup();
+            w.classify_fake();
+            let bin = install_anthology(&w.b.cfg);
+            spoil(&bin);
+            let res = w.run_classify(&w.inheriting().with("PATH", &path_var()));
+            assert_eq!(res.code, 0, "{name}: {}", res.stderr_text());
+            assert_eq!(lines(&res)[0], "classify:", "{name}");
+        }
+        // A relative config folder is no install home.
+        let w = setup();
+        w.classify_fake();
+        let env = Env::default()
+            .with("PATH", &path_var())
+            .with_os("HOME", w.b.tmp.join("home"))
+            .with("CLAUDE_CONFIG_DIR", "cfg");
+        let state = state::path(&w.b.env);
+        let rel = w.b.tmp.join("cfg").join("anthology");
+        fs::create_dir_all(&rel).expect("mkdir");
+        fs::copy(&state, rel.join("state.json")).expect("state");
+        install_anthology(&w.b.tmp.join("cfg"));
+        let res = w.run_classify(&env);
+        assert_eq!(res.code, 0, "relative: {}", res.stderr_text());
+        assert_eq!(lines(&res)[0], "classify:", "relative");
+    }
+
+    #[test]
+    fn test_hook_starts_no_text_tool_for_an_empty_answer_or_a_plain_rewrite() {
+        // Every grep, sed, tr or head the hook starts costs about 2 ms on every Bash call. With
+        // no answer, or a rewrite with no decision of a program outside the search family, the
+        // rulings below atl are decided by the shell alone: the only program is `cat`.
+        let w = setup();
+        let dir = w.b.tmp.join("counted");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let cat = path_var()
+            .split(':')
+            .map(|d| Path::new(d).join("cat"))
+            .find(|p| p.is_file())
+            .expect("cat on PATH");
+        std::os::unix::fs::symlink(cat, dir.join("cat")).expect("link");
+        let log = w.b.tmp.join("started");
+        for tool in ["grep", "sed", "tr", "head"] {
+            let stub = dir.join(tool);
+            fs::write(
+                &stub,
+                format!("#!/bin/sh\nprintf '%s\\n' {tool} >>'{}'\nexit 1\n", log.display()),
+            )
+            .expect("stub");
+            set_mode(&stub, 0o755);
+        }
+        let path = dir.to_str().expect("utf-8 tmp");
+        for (answer, typed) in [("", "ls"), (REWRITE, "ls -la"), (REWRITE, "git status --short")] {
+            w.answer_fake(answer, 0);
+            let res = w.run_hook_on(path, &hook_input(typed));
+            let want = if answer.is_empty() {
+                String::new()
+            } else {
+                format!("{answer}\n")
+            };
+            assert_eq!(
+                (res.code, res.stdout_text(), res.stderr_text()),
+                (0, want, String::new()),
+                "{typed}"
+            );
+            assert_eq!(
+                fs::read_to_string(&log).unwrap_or_default(),
+                "",
+                "{typed}: programs started"
+            );
+        }
     }
 
     const ASK: &str = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecisionReason":"ATL auto-rewrite","updatedInput":{"command":"node --version; bun --version"},"permissionDecision":"ask"}}"#;
