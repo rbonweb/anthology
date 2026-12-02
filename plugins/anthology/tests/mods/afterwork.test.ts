@@ -39,6 +39,8 @@ type World = {
   head?: (run: Run) => ProcessRunResult | Promise<ProcessRunResult>
   /** Every call the slop part makes: the `rev-parse` and the binary, in order. */
   calls?: Run[]
+  /** The `.git` paths that are files (a linked worktree); any other `.git` stats as a folder. */
+  linked?: readonly string[]
 }
 
 /** The PATH the test session has unless `env.PATH` says otherwise. */
@@ -83,6 +85,7 @@ function engine(on: On, w: World = {}) {
       return { value: { kind, size: 0, mtimeMs: 0, isLink: link !== undefined } }
     }
     if (e.path === 'git' || e.path.endsWith('/git')) throw new Error(`ENOENT: ${e.path}`)
+    if (w.linked?.includes(e.path)) return { value: { kind: 'file', size: 40, mtimeMs: 0, isLink: false } }
     return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: w.real?.[e.path] ?? e.path } }
   })
   on('fs.exists', (_$, e) => ({ value: w.files?.includes(e.path) ?? false }))
@@ -305,6 +308,29 @@ test('the map reminder shows only for a named new, removed or renamed piece, and
     expect(t.text).toContain(CHECK)
     expect(t.text).not.toContain('Reminder')
   }
+})
+
+// Ruling (2026-12-02): agents no longer edit the map file; they give the exact map line under
+// "Worth remembering" and the lead applies it after the merge. A map line in the report meets the duty.
+test('a map line in the report meets the map duty, without a change to the map file', async ($, on) => {
+  // The repo's .git is there, so the paths in the map lines are edits inside a repo.
+  engine(on, { ...IN_WORKTREE(), files: [MAP, '/work/repo/.git'] })
+  const base = 'Changes: Added a new mod, renamed the build command.'
+  for (const said of [
+    'Worth remembering: map line: `- hooks/mods/x.ts: the x mod (tool.call)`',
+    'Worth remembering:\n- Map entry for the lead: - hooks/mods/x.ts: the x mod.',
+    'Map lines to add:\n- hooks/mods/x.ts: the x mod.',
+    // A wrong "map missing" claim beside the line does not undo it: the line is what the lead needs.
+    'The map is missing.\nWorth remembering: map line: - hooks/mods/x.ts: the x mod.',
+  ]) {
+    const r = await $.agent.report(report(`${base}\n${said}`))
+    expect(r.text, said).toContain(CHECK)
+    expect(r.text, said).not.toContain('Reminder')
+  }
+  // Without one, the reminder asks for the line.
+  const bare = await $.agent.report(report(base))
+  expect(bare.text).toContain('Reminder: ')
+  expect(bare.text).toContain('map line')
 })
 
 // The agent folder of IN_WORKTREE (below), and the map in it.
@@ -608,6 +634,104 @@ test('output cut at the cap reads as many uncommitted changes', async ($, on) =>
 test('a clean agent worktree adds nothing', async ($, on) => {
   engine(on, IN_WORKTREE())
   expect((await $.agent.report(report(FULL))).text).toBe(FULL)
+})
+
+// The agent's folder is its own linked worktree when the first `.git` above it is a file.
+const OWN = (): World => ({ ...IN_WORKTREE(), linked: [`${WORKTREE}/.git`] })
+
+test('git status may refresh the index of the agent own linked worktree, so a fresh worktree is not slow on every report', async ($, on) => {
+  const runs = engine(on, OWN())
+  await $.agent.report(report(FULL))
+  expect(runs).toHaveLength(1)
+  expect(runs[0]?.argv).toContain('status')
+  expect(runs[0]?.argv).not.toContain('--no-optional-locks')
+})
+
+test('git status never refreshes the index of a folder that is not a linked worktree, as the lead checkout', async ($, on) => {
+  // The first .git above the agent folder is a folder: a main checkout, maybe the lead's.
+  const runs = engine(on, { agents: () => [{ id: 'a1', cwd: '/work/repo/src' } as AgentInfo], git: treeAt(HEAD) })
+  const r = await $.agent.report(report('Diagnosed it.'))
+  expect(runs).toHaveLength(1)
+  expect(runs[0]?.argv).toContain('--no-optional-locks')
+  // Its HEAD is the lead's by nature, so it proves nothing: both gaps stay.
+  expect(r.text?.slice('Diagnosed it.'.length).match(/^- /gm)).toHaveLength(2)
+})
+
+test('git status shows untracked files whatever the repo config says', async ($, on) => {
+  const runs = engine(on, OWN())
+  await $.agent.report(report(FULL))
+  expect(runs[0]?.argv).toContain('-unormal')
+  expect(runs[0]?.argv.indexOf('-unormal')).toBeLessThan(runs[0]?.argv.indexOf('--') ?? -1)
+})
+
+// A notice only for news the lead must act on. The commit and tested gaps come from the report's
+// words; git tells whether they matter. `git status --branch` names the agent's HEAD
+// (`# branch.oid`), and the lead's HEAD is the one the slop part reads.
+const treeAt = (oid: string, changes = '') => (): ProcessRunResult => ({ ...CLEAN, stdout: `# branch.oid ${oid}\n# branch.head agent-1\n${changes}` })
+const OTHER = 'b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1'
+
+test('a report naming a path outside the agent worktree keeps the commit and tested gaps', async ($, on) => {
+  // Both checkouts are git repos, so the outside-a-repo rule (editsOnlyOutsideRepo) does not apply.
+  const repos = ['/work/repo/.git', `${WORKTREE}/.git`]
+  engine(on, { ...OWN(), git: treeAt(HEAD), files: { includes: p => repos.includes(p) } })
+  for (const text of ['Fixed the parser in /work/repo/src/parser.ts.', 'Fixed ../../../src/parser.ts.', 'Edited ~/notes/todo.md.']) {
+    const r = await $.agent.report(report(text))
+    expect(r.text?.slice(text.length).match(/^- /gm), text).toHaveLength(2)
+  }
+  // Paths inside the worktree, relative or absolute, keep the suppression.
+  for (const text of [`Diagnosed ${WORKTREE}/src/parser.ts.`, 'Diagnosed src/parser.ts.']) {
+    expect((await $.agent.report(report(text))).text, text).toBe(text)
+  }
+})
+
+test('an agent that changed nothing (clean, still at the lead HEAD) gets no commit or tested gap', async ($, on) => {
+  engine(on, { ...OWN(), git: treeAt(HEAD) })
+  expect((await $.agent.report(report('Diagnosed it: the cache key drops the locale.'))).text).toBe(
+    'Diagnosed it: the cache key drops the locale.',
+  )
+})
+
+test('a clean worktree past the lead HEAD drops the commit gap and keeps the tested gap', async ($, on) => {
+  engine(on, { ...OWN(), git: treeAt(OTHER) })
+  const r = await $.agent.report(report('Wrote the guide page.'))
+  const block = r.text?.slice('Wrote the guide page.'.length) ?? ''
+  expect(block).toContain('what was tested')
+  expect(block).not.toContain('no commit')
+  expect(block.match(/^- /gm)).toHaveLength(1)
+})
+
+test('uncommitted changes keep the commit and tested gaps beside the dirty-files gap', async ($, on) => {
+  engine(on, { ...OWN(), git: treeAt(HEAD, '1 .M N... 100644 100644 100644 abc abc src/a.ts\n? notes.md\n') })
+  const r = await $.agent.report(report('Did the thing.'))
+  const block = r.text?.slice('Did the thing.'.length) ?? ''
+  expect(block).toContain('no commit')
+  expect(block).toContain('what was tested')
+  expect(block).toContain('2 uncommitted')
+})
+
+test('an unknown agent HEAD or lead HEAD keeps the commit and tested gaps', async ($, on) => {
+  const w: World = { ...OWN(), git: treeAt('(initial)') }
+  engine(on, w)
+  const gaps = async () => ((await $.agent.report(report('Did the thing.'))).text ?? '').slice('Did the thing.'.length).match(/^- /gm)?.length
+  expect(await gaps()).toBe(2)
+  w.git = treeAt(HEAD)
+  w.head = () => ({ ...CLEAN, exitCode: 128, stderr: 'fatal' })
+  expect(await gaps()).toBe(2)
+})
+
+test('attribution lines are flagged even when the agent changed nothing', async ($, on) => {
+  engine(on, { ...OWN(), git: treeAt(HEAD) })
+  const text = 'Diagnosed it.\nCo-Authored-By: Claude <noreply@anthropic.com>'
+  const r = await $.agent.report(report(text))
+  expect(r.text?.slice(text.length)).toContain('attribution')
+  expect(r.text?.slice(text.length).match(/^- /gm)).toHaveLength(1)
+})
+
+test('the lead HEAD is read once when the slop part and the commit check both need it', async ($, on) => {
+  const calls: Run[] = []
+  engine(on, { ...slopWorld([], 0, calls), ...OWN(), git: treeAt(HEAD) })
+  expect((await $.agent.report(report('Diagnosed it.'))).text).toBe('Diagnosed it.')
+  expect(calls.filter(c => c.argv.includes('rev-parse'))).toHaveLength(1)
 })
 
 test('git is not run without a worktree of its own for the agent', async ($, on) => {
