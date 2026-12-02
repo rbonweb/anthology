@@ -2807,11 +2807,23 @@ impl<'a> Ctx<'a> {
             .take(result)?
             .is_some_and(|(w, _)| !TEST_BRACKETS.contains(&w.as_str()) && !element_assignment(&w));
         let prefix = &words[..words.len().saturating_sub(cmd.len())];
+        // G0-FP (audit C): a nested subscript shape in a data program's arguments is data, like the plain
+        // one `fail_closed` read (`jq '.a[.b == "`x`"]'`); the whole command is then held to
+        // `data_words_allowed`
+        let shell_words = data_at.map_or(tokens.len(), |k| (k + 1).min(tokens.len()));
+        if tokens[shell_words..]
+            .iter()
+            .any(|t| nested_subscript_runs(t))
+        {
+            self.data_words = true;
+        }
         let unproven = (program.is_some() && !positional_program && carved.is_none())
             || globbed
             || value_code_words(&prog, &args, &tokens)
             || renames_program(&prog, &args, &tokens)
-            || tokens.iter().any(|t| nested_subscript_runs(t))
+            || tokens[..shell_words]
+                .iter()
+                .any(|t| nested_subscript_runs(t))
             || runs_unread_command(&prog, &args)
             || sets_hook_variable(prefix, &prog, &args);
         // an integer sequence is allowed after the program word only: before it, or as it, it could form one
