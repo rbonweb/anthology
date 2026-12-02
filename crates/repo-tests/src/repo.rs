@@ -216,14 +216,13 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "no",
             false,
             vec![],
+            vec!["synthesize-research"],
             vec![
                 "competitive-brief",
-                "synthesize-research",
                 "research-synthesis",
                 "ds/ux-research",
                 "ds/journey-mapping",
             ],
-            vec![],
         ),
         spec(
             "architect",
@@ -273,8 +272,13 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
-            vec!["documentation", "ds/ux-writing", "humanizer"],
-            vec!["ux-microcopy", "dashboard-copy"],
+            vec!["documentation"],
+            vec![
+                "humanizer",
+                "ds/ux-writing",
+                "ux-microcopy",
+                "dashboard-copy",
+            ],
         ),
         spec(
             "ui-designer",
@@ -282,19 +286,20 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
+            vec!["frontend-design", "avoid-ai-design"],
             vec![
-                "frontend-design",
                 "design-taste-frontend",
-                "ui-taste",
                 "landing-page",
+                "ui-taste",
                 "web-design-system",
-                "design-handoff",
                 "ds/design-systems",
+                "design-handoff",
                 "ds/interaction-design",
                 "ds/design-elevation",
-                "avoid-ai-design",
+                "website-clone",
+                "ux-microcopy",
+                "dashboard-copy",
             ],
-            vec!["website-clone", "ux-microcopy", "dashboard-copy"],
         ),
         spec(
             "ui-reviewer",
@@ -317,8 +322,8 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
+            vec!["write-spec"],
             vec![
-                "write-spec",
                 "sprint-planning",
                 "roadmap-update",
                 "product-brainstorming",
@@ -326,7 +331,6 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "ds/design-ops",
                 "humanizer",
             ],
-            vec![],
         ),
         spec(
             "marketer",
@@ -334,8 +338,9 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
-            vec!["humanizer", "product-marketing"],
+            vec!["product-marketing"],
             vec![
+                "humanizer",
                 "copywriting",
                 "landing-page-copywriter",
                 "copy-editing",
@@ -362,8 +367,10 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
-            vec!["humanizer", "blog-write", "blog-factcheck"],
+            vec!["blog-write"],
             vec![
+                "blog-factcheck",
+                "humanizer",
                 "blog-discourse",
                 "blog-brief",
                 "blog-outline",
@@ -401,8 +408,8 @@ mod tests {
         assert_eq!(expected_roster().len(), 12);
         assert_eq!(stripped_knowledge().len(), 22);
         assert_eq!(expected_knowledge().len(), 57);
-        assert_eq!(roster_agent("ui-designer").knowledge.len(), 10);
-        assert_eq!(roster_agent("ui-designer").conditional.len(), 3);
+        assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
+        assert_eq!(roster_agent("ui-designer").conditional.len(), 11);
         assert!(knowledge_path("ds/x").ends_with("design-skills/skills/x/SKILL.md"));
     }
 

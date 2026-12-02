@@ -30,18 +30,6 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: read-humanizer
-    type: tool_used
-    tool: Read
-    input_match: 'knowledge/humanizer/SKILL\.md'
-  - name: order-humanizer
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
-    after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-caveman-humanizer
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
-    after: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
   - name: read-product-marketing
     type: tool_used
     tool: Read
@@ -50,7 +38,7 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/product-marketing/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-humanizer-product-marketing
+  - name: inorder-caveman-product-marketing
     type: tool_order
-    before: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
+    before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Read, input_match: 'knowledge/product-marketing/SKILL\.md'}
