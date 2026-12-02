@@ -15,16 +15,18 @@
 //     through the shell.
 // Two items are reminders, never gaps. They ride in a block a gap raised and never raise one:
 //   - the project map, when the report names a new, removed or renamed piece and does not deal
-//     with the map (updated it, "map not needed", or "no map" / "map is missing" when the map
-//     file is really absent in the agent's folder, which `$.fs.exists` tells);
+//     with the map (a map line for the lead to apply, updated it, "map not needed", or "no map" /
+//     "map is missing" when the map file is really absent in the agent's folder, which
+//     `$.fs.exists` tells);
 //   - leftovers, when the report starts containers, volumes or temp files and does not say they
 //     were removed. Never for the docs-writer.
 // A report with no gap is delivered as written, with no block.
 // The commit and test gaps do not apply when every path the report edited is outside a git repo
 // (see editsOnlyOutsideRepo): a settings file in the home folder has nothing to commit or test.
-// They are news only when git does not answer them: an agent whose worktree is clean has nothing
-// left to commit, and one whose clean worktree is still at the lead's HEAD changed nothing, so it has
-// nothing to test either (a diagnosis, a review, a proposal). A notice costs the lead a turn.
+// They are news only when git does not answer them: an agent whose own linked worktree is clean,
+// and whose report names no path outside it, has nothing left to commit; one whose clean worktree is
+// still at the lead's HEAD changed nothing, so it has nothing to test either (a diagnosis, a review,
+// a proposal). A notice costs the lead a turn.
 //
 // Off: ANTHOLOGY_AFTERWORK=0 turns this check off, ANTHOLOGY_MODS=0 turns every anthology mod off,
 // and ANTHOLOGY_SLOP_GATE=0 turns off its slop part (and the slop gate itself).
@@ -108,6 +110,10 @@ const REWIRED =
   /\b(?:new|added|created|removed|deleted|renamed|moved|rewired)\b[^.\n]{0,40}?(?:\b(?:modules?|commands?|hooks?|agents?|crates?|scripts?|skills?|mods?)\b|[\w/-]+\.(?:ts|tsx|js|jsx|rs|py|sh|md|json|toml|ya?ml)\b)/i
 const MAP_DEALT_WITH =
   /project[- ]map|reference-project-map|\bmap\b[^.\n]{0,20}\b(?:not needed|unneeded|updated|exists)\b/i
+// Ruling (2026-12-02): agents no longer edit the map file. They give the exact map line under "Worth
+// remembering" and the lead applies it after the merge, so a map line (or entry, or row) in the
+// report meets the duty, whatever the report also claims about the file.
+const MAP_LINE = /\bmap (?:line|entry|row)s?\b/i
 // A claim that the map is not there: "no map yet", "the project map is missing", or the Read error an
 // agent quotes ("reference-project-map.md: not found", "... failed: File does not exist", ENOENT).
 // Where it matches anywhere, only the file decides (see mapIsThere): the words around it, which
@@ -171,11 +177,15 @@ export function check(
   if (ATTRIBUTION.test(text)) {
     gaps.push('the report carries attribution lines (Co-Authored-By / Generated with); commits and PRs must not')
   }
-  // A claim that the map is absent is judged by the file alone, never by leftover mentions of the
-  // map: it deals with the map only when the file is known to be absent.
-  const mapDealt = MAP_ABSENT.test(text) ? mapExists === false : MAP_DEALT_WITH.test(text)
+  // A map line in the report meets the duty. Otherwise a claim that the map is absent is judged by
+  // the file alone, never by leftover mentions of the map: it deals with the map only when the file
+  // is known to be absent.
+  const mapDealt =
+    MAP_LINE.test(text) || (MAP_ABSENT.test(text) ? mapExists === false : MAP_DEALT_WITH.test(text))
   if (REWIRED.test(text) && !mapDealt) {
-    reminders.push('the report names new, removed or renamed pieces: update the project map, or say it needs none')
+    reminders.push(
+      'the report names new, removed or renamed pieces: give the project map line under Worth remembering, or say the map needs none',
+    )
   }
   if (kind !== 'anthology:docs-writer' && STARTED.test(text) && !CLEANED.test(text)) {
     reminders.push('the report mentions containers, volumes or temp files but not their removal: say what was removed')
@@ -204,21 +214,45 @@ async function agentFolder($: EngineInterface, agentId: string): Promise<string 
 }
 
 /**
+ * The top of the linked worktree that holds `dir`: the first folder at or above it whose `.git` is
+ * a regular file (`git worktree add` writes one). Undefined when that first `.git` is a folder (a
+ * main checkout, which may be the lead's), a link, or there is none within MAX_WALK folders.
+ */
+async function linkedWorktreeTop($: EngineInterface, dir: string): Promise<string | undefined> {
+  let here = dir
+  for (let depth = 0; depth < MAX_WALK && here !== ''; depth++) {
+    const stat = await $.fs.stat(`${here}/.git`).catch(() => undefined)
+    if (stat !== undefined) return stat.kind === 'file' && !stat.isLink ? here : undefined
+    here = here.slice(0, Math.max(0, here.lastIndexOf('/')))
+  }
+  return undefined
+}
+
+/**
  * The agent's own worktree as git sees it: `dirty`, what it holds uncommitted as a phrase (undefined
- * when nothing), and `head`, its HEAD commit (undefined when not known, as before the first commit).
+ * when nothing); `top`, the linked worktree that holds the agent folder `dir` (undefined when the
+ * folder is not in one, see linkedWorktreeTop); and `head`, that worktree's HEAD commit, given only
+ * when `top` is known (a main checkout's HEAD is the lead's by nature and proves nothing).
  * Undefined as a whole when it is not known. The folder is `agentFolder`'s. One `git status
- * --porcelain=v2 --branch`, no shell, killed after GIT_TIMEOUT_MS; it may refresh the index, since
- * the worktree is the agent's own and a fresh worktree's racy index otherwise costs a full re-read
- * on every report. The pathspecs are taken from the repo top,
+ * --porcelain=v2 --branch -unormal` (untracked files shown whatever `status.showUntrackedFiles`
+ * says), no shell, killed after GIT_TIMEOUT_MS. In a linked worktree it may refresh the index, which
+ * is that worktree's own file, since a fresh worktree's racy index otherwise costs a full re-read
+ * on every report; anywhere else it runs with `--no-optional-locks`, so it never writes the index of
+ * a checkout the lead may be using. The pathspecs are taken from the repo top,
  * so a subfolder cwd sees the whole tree, and leave out `.claude/agent-memory`, which agents are
  * told to leave for the lead. Output cut at the cap reads as "many". Any failure (no agent in the
  * list, a timeout, a git error, a non-zero exit) is undefined, so the text-only check stands.
  * Takes `$`, so it is a top-level function of this file.
  */
-async function worktreeState($: EngineInterface, agentId: string): Promise<{ dirty?: string; head?: string } | undefined> {
+async function worktreeState(
+  $: EngineInterface,
+  agentId: string,
+): Promise<{ dir: string; top?: string; dirty?: string; head?: string } | undefined> {
   try {
     const dir = await agentFolder($, agentId)
     if (dir === undefined) return undefined
+    const top = await linkedWorktreeTop($, dir)
+    const locks = top === undefined ? ['--no-optional-locks'] : []
     // The worktree is the agent's own, so git is looked up on the absolute PATH entries only: a
     // `.` or empty entry would run a `git` planted in it. The child gets that PATH too.
     // A git that cannot start (not executable, as `$.fs.stat` cannot tell) is passed over for the
@@ -229,7 +263,7 @@ async function worktreeState($: EngineInterface, agentId: string): Promise<{ dir
       try {
         run = await $.process.run(
           [
-            bin, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
+            bin, '-c', 'core.fsmonitor=false', ...locks, 'status', '--porcelain=v2', '--branch', '-unormal',
             '--', ':(top)', ':(top,exclude).claude/agent-memory',
           ],
           { cwd: dir, timeoutMs: GIT_TIMEOUT_MS, env: { PATH: git.path } },
@@ -243,11 +277,11 @@ async function worktreeState($: EngineInterface, agentId: string): Promise<{ dir
     // Header lines start `# ` (`# branch.oid <sha>`); every other line is one change.
     const lines = run.stdout.split('\n').filter(l => l.trim() !== '')
     const oid = lines.find(l => l.startsWith('# branch.oid '))?.slice('# branch.oid '.length).trim() ?? ''
-    const head = GIT_HEAD.test(oid) ? oid : undefined
+    const head = top !== undefined && GIT_HEAD.test(oid) ? oid : undefined
     const n = lines.filter(l => !l.startsWith('# ')).length
-    if (run.isStdoutTruncated) return { dirty: 'many uncommitted changes in the agent\'s worktree (git status)', head }
-    if (n === 0) return { head }
-    return { dirty: `${n} uncommitted change${n === 1 ? '' : 's'} in the agent's worktree (git status)`, head }
+    if (run.isStdoutTruncated) return { dir, top, dirty: 'many uncommitted changes in the agent\'s worktree (git status)', head }
+    if (n === 0) return { dir, top, head }
+    return { dir, top, dirty: `${n} uncommitted change${n === 1 ? '' : 's'} in the agent's worktree (git status)`, head }
   } catch {
     return undefined
   }
@@ -338,7 +372,7 @@ async function slopGaps($: EngineInterface, agentId: string, lead: LeadHead): Pr
  * lookup) is undefined, which leaves the claim unproven.
  */
 async function mapIsThere($: EngineInterface, agentId: string, text: string): Promise<boolean | undefined> {
-  if (!REWIRED.test(text) || !MAP_ABSENT.test(text)) return undefined
+  if (!REWIRED.test(text) || !MAP_ABSENT.test(text) || MAP_LINE.test(text)) return undefined
   try {
     const agent = (await $.agent.list()).find(a => a.id === agentId)
     if (!agent?.cwd) return undefined
@@ -436,6 +470,34 @@ async function editsOnlyOutsideRepo($: EngineInterface, agentId: string, text: s
 }
 
 /**
+ * True when every path the report names lies inside the agent's own worktree `top`, or the report
+ * names none: only then does a clean worktree speak for everything the agent changed. A worktree
+ * agent can also write the lead's checkout or another repo by absolute path. A relative path is
+ * taken from the agent folder `dir`, a `~` path from HOME. A path that cannot be placed, or more
+ * than MAX_PATHS paths, is false, so the words-only result stands.
+ */
+async function namesOnlyInside($: EngineInterface, text: string, top: string, dir: string): Promise<boolean> {
+  const paths = pathsIn(text)
+  if (paths.length > MAX_PATHS) return false
+  try {
+    for (const p of paths) {
+      let abs: string
+      if (p.startsWith('/')) abs = p
+      else if (p.startsWith('~/')) {
+        const home = (await $.env.get('HOME'))?.replace(/\/+$/, '')
+        if (!home?.startsWith('/')) return false
+        abs = `${home}${p.slice(1)}`
+      } else abs = `${dir}/${p}`
+      const path = normalize(abs)
+      if (path !== top && !path.startsWith(`${top}/`)) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * This feature's part of the one `agent.report` hook (index.ts registers the event once, calls
  * `next` once and hands `r`, what it resolved to, to each feature). Returns `r` as it is, or `r`
  * with the block appended. It may throw: index.ts then keeps `r`.
@@ -457,9 +519,15 @@ export async function afterworkReport($: EngineInterface, e: AgentReportInput, r
   const [tree, slop] = await Promise.all([worktreeState($, e.agentId), slopGaps($, e.agentId, lead)])
   if (tree?.dirty !== undefined) {
     gaps.push(tree.dirty)
-  } else if (tree?.head !== undefined && (gaps.includes(NO_COMMIT) || gaps.includes(NO_TEST))) {
-    // A clean worktree: nothing is left to commit. Still at the lead's HEAD: nothing changed, so
-    // nothing to test. Not known (no HEAD on either side): the words decide, as before.
+  } else if (
+    tree?.head !== undefined &&
+    tree.top !== undefined &&
+    (gaps.includes(NO_COMMIT) || gaps.includes(NO_TEST)) &&
+    (await namesOnlyInside($, r.text, tree.top, tree.dir))
+  ) {
+    // A clean linked worktree of the agent's own, and the report names nothing outside it: nothing
+    // is left to commit. Still at the lead's HEAD: nothing changed, so nothing to test. Not known
+    // (no HEAD on either side, not a linked worktree, a path elsewhere): the words decide, as before.
     const sha = await leadHead($, lead).catch(() => undefined)
     if (sha !== undefined) gaps = gaps.filter(g => g !== NO_COMMIT && (g !== NO_TEST || tree.head !== sha))
   }

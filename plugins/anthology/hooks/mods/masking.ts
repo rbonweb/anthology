@@ -16,8 +16,9 @@ import { modsOff, runAnthology } from './util.ts'
  * crates/anthology-guard/src/secrets.rs), each anchored as that pattern is, so the masker starts
  * only where it could act: never for `task-`, `disk-` or `risk-`, a lowercase `akia` or a bare
  * `password`. Each alternative matches wherever its G6 pattern does. The case-sensitive patterns
- * stay case-sensitive here; the two credential words are case-insensitive in G6, and `u` folds case
- * as Python does (the Kelvin sign is a `k`).
+ * stay case-sensitive here; the two credential words are case-insensitive in G6 and here (`iu`). A
+ * non-ASCII fold the two regex engines may differ on never yields a masked span anyway: see
+ * `credential_span` in mask.rs.
  */
 const PREFILTER = /(?:AKIA|ASIA)[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]|github_pat_|\bsk-[A-Za-z0-9_-]{16}|\bxox[baprs]-|PRIVATE KEY-----/
 const PREFILTER_CREDENTIAL = /(?:password|api[_-]?key)\\?["']?\s*[:=]/iu
