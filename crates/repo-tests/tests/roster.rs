@@ -836,9 +836,42 @@ mod roster_test {
             "Credentials you fetch or generate (browser, dashboard, CLI): save them as `KEY=value` lines in `~/.config/<project>/<service>.env`.",
             "Make the folder mode 700 and the file 600. Never put them in the repo, a commit, a log or your output; your report names only the path and the keys.",
             "Type commands plainly; never type `atl` yourself (it is added for you), except `atl bypass <cmd>` when a result is unusable.",
+            // Worktree agents were refused about 700 times for compound git commands, so the
+            // plain single-command rule names the shapes (session audit 2026-12-02, task B2).
+            "or `;` and `&&` chains where one simple command works",
+            "Run each git command alone, in your own worktree or working folder: never `cd <shared checkout> &&` and never `git -C <shared checkout>`.",
+            "Never write a script to /tmp to get past a guard block; split the command or report the block.",
+            // One host hook timeout froze nine agents for 51 minutes while they retried (B3).
+            "After one \"hook did not respond\" or tool timeout, stop retrying and report to the lead which call hung.",
+            // Some sessions have no Grep or Glob tool (B4).
+            "Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash.",
         ] {
             assert!(shell.contains(needle), "Shell lacks {needle:?}");
         }
+        assert!(
+            !shell.contains("or use the Grep and Glob tools"),
+            "Shell still sends agents to Grep and Glob unconditionally"
+        );
+    }
+
+    // Parallel worktrees that edit a shared note or MEMORY.md conflict on every merge, so each
+    // agent writes only its own notes (session audit 2026-12-02, task B5).
+    #[test]
+    fn test_every_agent_saves_notes_only_in_its_own_folder() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, memory)) = load_section(spec.name, "Memory", p) else {
+                    return;
+                };
+                expect_in(
+                    p,
+                    "Save only in your own notes folder; never edit another agent's note or MEMORY.md by hand.",
+                    &memory,
+                    "Memory",
+                );
+            },
+        );
     }
 
     // The owner wants US English everywhere, so every agent carries the same sentence and writes
