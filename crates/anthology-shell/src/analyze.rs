@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use crate::collect::{
-    Ctx, calls_only_direct, data_words_blocker, defines_any_function, evaluates_values,
-    prefixes_allowed, sets_positionals, unseen_values, with_path_regexes,
+    Ctx, calls_only_direct, data_words_blocker, evaluates_values, prefixes_allowed,
+    producer_rebound, sets_positionals, unseen_values, with_path_regexes,
 };
 use crate::lexer::{Group, GroupId, Reading, Redirect, Work};
 use crate::limits::{Limits, extra_limit, work_limit};
@@ -133,10 +133,11 @@ fn run(
         // see too, wherever they land (`x=$(cat t); (( x ))`, `(( x = $(cat t) ))`, `for f in *; do (( f ));
         // done`). No tracking of which name holds what (a literal value can name another variable: `y=x`)
         // A substitution whose output can only be digits (`$(date +%s)`, `$(wc -l < f)`, lead ruling Q1) is
-        // seen, unless the command defines a function, which could take the producer's name
+        // seen, unless the command could rebind the producer's name (re-review 2 I4: a search path, a
+        // function, an alias or hash, an evaluated script, a new file, a directory change)
         let unseen_other = ctx.unseen_substituted
             || ctx.glob_values
-            || (ctx.substituted && defines_any_function(command));
+            || (ctx.substituted && producer_rebound(command, &ctx.entries, &ctx.alternates));
         let unseen = unseen_other || unseen_values(&ctx.entries);
         let evaluated = unseen && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty());
         let unseen_stop = (evaluated && !unseen_values(&ctx.entries)).then(|| {

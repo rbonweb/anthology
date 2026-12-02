@@ -314,6 +314,15 @@ fn payload_runs(shell: &str, command: &str) -> bool {
     // a file `u`, as a file name, and in the variables `V` (the payload) and `S` (a `seq` format printing it)
     write_mode(&tmp.path.join("u"), "a[$(npx)]\n", 0o644);
     write_mode(&tmp.path.join("a[$(npx)]"), "", 0o644);
+    // re-review 2 (C2): builtin wrappers as macOS and Fedora ship them in /usr/bin, here as `./read` and
+    // `./getopts` (`builtin <name> "$@"` in a new bash)
+    for name in ["read", "getopts"] {
+        write_mode(
+            &tmp.path.join(name),
+            &format!("#!/bin/bash\nbuiltin {name} \"$@\"\n"),
+            0o755,
+        );
+    }
     write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
     write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
     write_mode(
@@ -581,8 +590,124 @@ const SEEN_DIGITS: [&str; 9] = [
     "u=$(id -u); (( u == 0 )) && echo root",
     "x=$(cat t); pip install 'x[all]'",
     "grep -n 'err[a-z]' $(git ls-files)",
-    "x=$(cat t); /usr/local/bin/tool 'a[x]'",
+    "x=$(cat t); /usr/bin/grep -n 'err[a-z]' f",
 ];
+
+/// Re-review 2 C2 (each was G0 on build and allowed on the first Q2 head): a builtin run through a path,
+/// as the `/usr/bin` wrappers of macOS and Fedora do (`builtin read "$@"` in a new bash), reads its words
+/// as names. `x` holds `a[$(cmd)]` from `t` or `p`.
+const C2_ROWS: [&str; 8] = [
+    "printf 'a\\x5b\\x24(npx playwright install)]' > p; export x=$(cat p); /usr/bin/read 'a[x]' < p",
+    "export x=$(cat t); /usr/bin/read 'a[x]' < t",
+    "x=$(cat t); export x; /usr/bin/read 'a[x]' < t",
+    "echo 'a[x]' > n; export x=$(cat t); xargs /usr/bin/read < n",
+    "export x=$(cat t); /bin/read 'a[x]' < t",
+    "export x=$(cat t); /usr/bin/getopts a 'a[x]'",
+    "export x=$(cat t); ./read 'a[x]' < t",
+    "export x=$(cat t); ./getopts a 'a[x]'",
+];
+
+/// Re-review 2 I4: the command rebinds a digits producer's name: a script found through `PATH`, a hashed
+/// path, an alias, a function defined through `eval` with its text split by quotes. In the proof the script
+/// prints `t`, which holds `a[$(cmd)]`.
+const I4_ROWS: [&str; 8] = [
+    "printf '/bin/cat t\\n' > date; chmod +x date; PATH=.:$PATH; x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > wc; chmod +x wc; PATH=.:$PATH; n=$(wc -l < t); echo $((n * 2))",
+    "printf '/bin/cat t\\n' > date; chmod +x date; export PATH=.:$PATH; x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > date; chmod +x date; PATH=.:$PATH x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > d; chmod +x d; hash -p ./d date; x=$(date +%s); (( x ))",
+    "shopt -s expand_aliases\nalias date='cat t #'\nx=$(date +%s); (( x ))",
+    "eval 'date(' ') { cat t; }'; x=$(date +%s); (( x ))",
+    "eval \"nproc() { cat t; }\"; echo $(( $(nproc) ))",
+];
+
+#[test]
+fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
+    assert_all(&C2_ROWS.map(str::to_string), Verdict::TooComplex);
+    assert_all(&I4_ROWS.map(str::to_string), Verdict::TooComplex);
+    // a program by a path is classified by its basename: unknown or builtin names count whole
+    assert_all(
+        &[
+            "x=$(cat t); /usr/local/bin/tool 'a[x]'",
+            "x=$(cat t); /usr/bin/cd 'a[x]'",
+            "x=$(cat t); /usr/bin/wait 'a[x]'",
+            "x=$(cat t); echo 'a[x]'",
+            "x=$(cat t); find . | xargs /usr/bin/read",
+            "x=$(cat t); ls | parallel ./read",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // each kind of rebinding turns the digits exception off for the whole command, wherever it stands
+    let digits = "x=$(date +%s); (( x ))";
+    let breakers = [
+        "PATH=/x:$PATH",
+        "export PATH",
+        "path=(. $path)",
+        "read -r PATH < t",
+        ": ${PATH:=.}",
+        "source ./env.sh",
+        ". ./env.sh",
+        "eval true",
+        "alias ll=ls",
+        "unalias ll",
+        "hash -r",
+        "enable -n test",
+        "builtin cd /tmp",
+        "command -v date",
+        "exec 3< t",
+        "autoload -Uz compinit",
+        "zmodload zsh/datetime",
+        "cd /tmp",
+        "pushd /tmp",
+        "popd",
+        "echo x > out",
+        "echo x >> out",
+        "cp /bin/cat date",
+        "ln -s /bin/cat date",
+        "chmod +x date",
+        "curl -o date https://example.com/x",
+        "python3 make.py",
+        "f() { :; }",
+        "function f { :; }",
+    ];
+    let rebound: Vec<String> = breakers
+        .iter()
+        .flat_map(|b| [format!("{b}; {digits}"), format!("{digits}; {b}")])
+        .collect();
+    assert_all(&rebound, Verdict::TooComplex);
+    // the digits exception still holds with harmless neighbours
+    assert_all(
+        &[
+            "x=$(date +%s); ls -la; (( x ))",
+            "x=$(date +%s); echo hi > /dev/null; (( x ))",
+            "x=$(date +%s); grep -c y f 2>&1; (( x ))",
+        ]
+        .map(str::to_string),
+        Verdict::Allow,
+    );
+}
+
+#[test]
+fn the_c2_and_i4_rows_run_their_payload_in_a_real_shell() {
+    // The runtime proof for re-review 2: each row runs `npx` in bash 5.1 or later. The `/usr/bin` and `/bin`
+    // wrappers do not exist on the build host, so those rows run through the same wrappers at `./`.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<String> = C2_ROWS
+        .iter()
+        .map(|c| c.replace("/usr/bin/", "./").replace("/bin/", "./"))
+        .chain(I4_ROWS.iter().map(|c| c.to_string()))
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+}
 
 /// Lead ruling Q1's look-alikes, each with the `for` loop or arithmetic that would evaluate its output: a
 /// variable in the producer's words, a second command, a pipe, and (Q2) a subscript in a position the shell

@@ -1020,6 +1020,65 @@ fn input_targets<'a>(prog: &str, args: &'a [String]) -> Vec<(usize, &'a str)> {
 
 /// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
 /// like one (which then only keeps the command too complex).
+/// Re-review 2 (I4), lead ruling: programs that can change what a producer name runs (a function, alias,
+/// hash, builtin or module, an evaluated or sourced script, a wrapper that picks builtin or file), or which
+/// directory a relative search path names (`cd`, `pushd`, `popd`).
+const REBINDERS: &[&str] = &[
+    "eval",
+    "source",
+    ".",
+    "alias",
+    "unalias",
+    "hash",
+    "enable",
+    "builtin",
+    "command",
+    "exec",
+    "autoload",
+    "functions",
+    "zmodload",
+    "cd",
+    "pushd",
+    "popd",
+];
+
+/// Re-review 2 (I4): programs that create or change files, one of which could be named like a producer and
+/// found on a search path holding `.`: file copiers and fetchers, archive and patch tools, `git`, and the
+/// interpreters whose code the analysis does not read.
+const FILE_WRITERS: &[&str] = &[
+    "cp", "mv", "ln", "install", "tee", "touch", "chmod", "dd", "tar", "unzip", "gunzip", "curl",
+    "wget", "rsync", "scp", "patch", "git", "python", "python3", "node", "perl", "ruby", "php",
+    "deno", "bun",
+];
+
+/// Re-review 2 (I4), lead ruling: the command may rebind a `numeric_substitution` producer's name, so the
+/// digits exception is off and every substitution is unseen. True when, anywhere in the command (or an
+/// alternate reading): a word names `PATH` or zsh's `path` (an assignment, `export PATH`, `read path`, a
+/// `${PATH:=…}`), a word before a program or the program itself is one of `REBINDERS` or `FILE_WRITERS`, a
+/// redirect writes a file other than `/dev/null`, or the text may define a function. Order is not read: a
+/// rebinding after the substitution counts too.
+pub(crate) fn producer_rebound(command: &str, entries: &[Entry], alternates: &[Entry]) -> bool {
+    let path_word = |w: &String| {
+        let w = w.to_ascii_lowercase();
+        w == "path"
+            || ["path=", "path+=", "path[", "path:=", "path::="]
+                .iter()
+                .any(|p| w.contains(p))
+    };
+    defines_any_function(command)
+        || entries.iter().chain(alternates).any(|e| {
+            let first_arg = e.raw.len().saturating_sub(e.args.len());
+            e.raw.iter().any(path_word)
+                || e.raw[..first_arg].iter().any(|w| {
+                    let name = prog_name(w);
+                    REBINDERS.contains(&name.as_str()) || FILE_WRITERS.contains(&name.as_str())
+                })
+                || e.redirs
+                    .iter()
+                    .any(|r| (writes_file(r) || r.op == "<>") && r.target != "/dev/null")
+        })
+}
+
 /// Audit C R2: `command` may define a function or builtin (`f()`, `f ( )`, or the words `function`,
 /// `autoload` or `enable` anywhere), which could take the name of a program a `numeric_substitution` runs
 /// (`date() { cat t; }`). A plain substring match, so it over-blocks.
@@ -4311,7 +4370,11 @@ pub(crate) fn evaluates_values(entries: &[Entry], arith: bool) -> bool {
         // classified, a builtin or zsh module command among them) counts whole
         let plain_args = non_evaluating_program(e);
         let first_arg = e.raw.len().saturating_sub(e.args.len());
+        // re-review 2: a program `xargs` or `parallel` feeds, unless a listed external one, gets words the
+        // analysis cannot see (`xargs /usr/bin/read < names`)
+        let fed_names = fed_at_run_time(e) && !NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str());
         program
+            || fed_names
             || e.raw.iter().enumerate().any(|(k, w)| {
                 if plain_args && k >= first_arg {
                     expansion_evaluates(w)
@@ -4322,16 +4385,13 @@ pub(crate) fn evaluates_values(entries: &[Entry], arith: bool) -> bool {
     })
 }
 
-/// Audit C re-review R2, lead ruling Q2: programs that never read an argument as a shell name or arithmetic
-/// (external programs, and the builtins `echo`, `cd`, `pwd`, `true`, `false`), so a subscript-shaped
-/// argument (`'x[all]'`) is text to them. A program given by a path is external too. Anything not listed
-/// counts as evaluating: no list of zsh builtins is kept.
+/// Audit C re-review R2, lead ruling Q2: external programs that never read an argument as a shell name or
+/// arithmetic, so a subscript-shaped argument (`'x[all]'`) is text to them. Re-review 2 (C2): no name here is
+/// a bash or zsh builtin, a zsh module builtin (`zsh/files` makes `rm`, `mv`, `ln`, `mkdir` and `chmod`
+/// builtins) or a program that runs its arguments (`xargs`), because macOS and Fedora ship builtins as
+/// `/usr/bin` scripts (`/usr/bin/read` runs `builtin read "$@"`). Anything not listed counts as evaluating,
+/// whatever its path: no list of zsh builtins is kept.
 const NON_EVALUATING_PROGRAMS: &[&str] = &[
-    "echo",
-    "cd",
-    "pwd",
-    "true",
-    "false",
     "grep",
     "egrep",
     "fgrep",
@@ -4389,13 +4449,8 @@ const NON_EVALUATING_PROGRAMS: &[&str] = &[
     "zip",
     "unzip",
     "gzip",
-    "mkdir",
-    "rm",
     "cp",
-    "mv",
     "touch",
-    "chmod",
-    "ln",
     "du",
     "df",
     "diff",
@@ -4412,7 +4467,6 @@ const NON_EVALUATING_PROGRAMS: &[&str] = &[
     "mypy",
     "brew",
     "playwright",
-    "xargs",
     "tee",
     "basename",
     "dirname",
@@ -4422,12 +4476,19 @@ const NON_EVALUATING_PROGRAMS: &[&str] = &[
     "more",
 ];
 
-/// `e` runs a `NON_EVALUATING_PROGRAMS` program by its bare name, or any program by a path (no builtin has
-/// a `/` in its name).
+/// `e` runs a `NON_EVALUATING_PROGRAMS` program, classified by its basename however it is written (a path
+/// is no proof of an external program, re-review 2 C2), with its arguments in the command: not ones
+/// `xargs` or `parallel` add at run time, which the analysis cannot see.
 fn non_evaluating_program(e: &Entry) -> bool {
-    !e.prog.is_empty()
-        && (e.prog_path.contains('/')
-            || (e.prog_path == e.prog && NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str())))
+    !e.prog.is_empty() && !fed_at_run_time(e) && NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str())
+}
+
+/// `e`'s program is run by `xargs` or `parallel` (a word before it), which add arguments from their input.
+fn fed_at_run_time(e: &Entry) -> bool {
+    let first_arg = e.raw.len().saturating_sub(e.args.len());
+    e.raw[..first_arg.saturating_sub(1)]
+        .iter()
+        .any(|w| matches!(prog_name(w).as_str(), "xargs" | "parallel"))
 }
 
 /// Audit C re-review R2: the `${` (or `$`) one word may hold for `evaluating_word` and `expansion_evaluates`
