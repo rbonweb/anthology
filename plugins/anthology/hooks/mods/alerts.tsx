@@ -239,9 +239,16 @@ async function addPrompt($: EngineInterface, e: ToolRef): Promise<void> {
   await update($, status, s => ({ ...s, prompts: [...s.prompts, row].slice(-KEEP_PROMPTS) }))
 }
 
-/** A tool call that ended answers its prompt, if it had one: drop the first with the same key. */
+/**
+ * A tool call that ended answers its prompt, if it had one: drop the first with the same key. Every
+ * tool call ends here, so a call with no prompt of its own pending writes nothing (a write redraws
+ * the pane) and, with no prompt pending at all, does not even hash its input.
+ */
 async function endPrompt($: EngineInterface, e: ToolRef): Promise<void> {
+  const { prompts } = await read($, status)
+  if (prompts.length === 0) return
   const key = promptKey(e.tool_name, e.agent_id, e.tool_input)
+  if (!prompts.some(p => p.key === key)) return
   await update($, status, s => {
     const i = s.prompts.findIndex(p => p.key === key)
     return i >= 0 ? { ...s, prompts: [...s.prompts.slice(0, i), ...s.prompts.slice(i + 1)] } : s

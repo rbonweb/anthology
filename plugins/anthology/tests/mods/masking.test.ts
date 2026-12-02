@@ -213,10 +213,52 @@ test('subagent_row_masked', async ($, on) => {
 
 test('the prefilter is the likely-match check', async ($, on) => {
   const seen = engine(on)
-  const likely = ['ghp_x', 'github_pat_x', 'sk-x', 'xoxb-x', '-----BEGIN PRIVATE KEY-----', 'DB_PASSWORD=x', 'Api-Key: x', 'ASIA0', 'akia0']
+  const likely = [
+    'ghp_x',
+    'github_pat_x',
+    `sk-${'a'.repeat(16)}`,
+    'xoxb-x',
+    '-----BEGIN PRIVATE KEY-----',
+    'DB_PASSWORD=x',
+    'Api-Key: x',
+    `${'ASIA'}${'0'.repeat(16)}`,
+    `say ${AWS}`,
+  ]
   for (const text of likely) await append($, row([result(text)]))
   expect(seen.runs).toHaveLength(likely.length)
   const before = seen.runs.length
   for (const text of ['sha512-abc', 'git log', 'sk', 'xox-']) await append($, row([result(text)]))
   expect(seen.runs).toHaveLength(before)
+})
+
+// The masker (G6 in crates/anthology-guard/src/secrets.rs) only acts on a whole pattern: `sk-` and
+// 16 key characters at a word start, `AKIA`/`ASIA` and 16 capitals or digits, a credential word
+// followed by `:` or `=`. So the prefilter is anchored the same way, and common words that hold
+// `sk-`, a lowercase `akia` or a bare `password` start no process.
+test('the prefilter is anchored: task-, disk-, risk- and bare credential words start no masker', async ($, on) => {
+  const seen = engine(on)
+  const noise = [
+    'task-runner finished',
+    'disk-usage: 12%',
+    'risk-free change',
+    `${'mask-'}${'a'.repeat(20)}`,
+    `sk-short`,
+    'akia0',
+    'AKIA0',
+    'password reset link sent',
+    'see the api key docs',
+    `${'ghp'}_`,
+  ]
+  for (const text of noise) await append($, row([result(text)]))
+  expect(seen.runs).toHaveLength(0)
+  // The same shapes as the masker's own patterns still reach it, quoted JSON keys and case included.
+  const hits = [
+    `key=sk-${'A1_-'.repeat(4)}`,
+    '"password": "hunter2"',
+    "'Password' = 'x'",
+    'API_KEY=abc',
+    'apikey : abc',
+  ]
+  for (const text of hits) await append($, row([result(text)]))
+  expect(seen.runs).toHaveLength(hits.length)
 })

@@ -1517,56 +1517,21 @@ const MATCH_ONLY_WRAPPERS: &[ProcessWrapper] = &[
     },
 ];
 
-struct SafePipeConsumer {
-    name: &'static str,
-    unsafe_flags: &'static [&'static str],
-    unsafe_flag_chars: &'static [char],
-}
-
-const SAFE_PIPE_CONSUMERS: &[SafePipeConsumer] = &[
-    SafePipeConsumer {
-        name: "cat",
-        unsafe_flags: &[],
-        unsafe_flag_chars: &[],
-    },
-    SafePipeConsumer {
-        name: "head",
-        unsafe_flags: &[],
-        unsafe_flag_chars: &[],
-    },
-    // #3171: only non-following tail is display-only
-    SafePipeConsumer {
-        name: "tail",
-        unsafe_flags: &["--follow"],
-        unsafe_flag_chars: &['f', 'F'],
-    },
-];
-
-fn arg_matches_unsafe_flag(consumer: &SafePipeConsumer, arg: &str) -> bool {
-    if let Some(rest) = arg.strip_prefix("--") {
-        let name = rest.split_once('=').map_or(rest, |(name, _)| name);
-        return !name.is_empty()
-            && consumer.unsafe_flags.iter().any(|flag| {
-                flag.strip_prefix("--")
-                    .is_some_and(|full| full.starts_with(name))
-            });
-    }
-    arg.strip_prefix('-').is_some_and(|rest| {
-        rest.chars()
-            .any(|c| consumer.unsafe_flag_chars.contains(&c))
-    })
-}
+/// Consumers after which a producer may still be rewritten: each shows every line
+/// it reads, in order, with any of its options, so the reader sees what a bare atl
+/// command shows.
+///
+/// `head` and `tail` are deliberately absent (upstream #3171 listed them, with a
+/// per-consumer list of unsafe flags such as `tail -f`, dropped with them). They pick
+/// lines by position, and atl caps, groups and reformats its output, so they would
+/// pick the wrong lines: `atl ls DIR | tail -5` returned the end of a list capped at
+/// 50 entries plus its "... (N more)" marker, old entries passed off as the newest.
+const SAFE_PIPE_CONSUMERS: &[&str] = &["cat"];
 
 fn is_safe_pipe_consumer(stage: &str) -> bool {
-    let words = shell_split(stage);
-    let mut words = words.iter();
-    let Some(head) = words.next() else {
-        return false;
-    };
-    let Some(consumer) = SAFE_PIPE_CONSUMERS.iter().find(|c| c.name == head.as_str()) else {
-        return false;
-    };
-    !words.any(|arg| arg_matches_unsafe_flag(consumer, arg))
+    shell_split(stage)
+        .first()
+        .is_some_and(|head| SAFE_PIPE_CONSUMERS.contains(&head.as_str()))
 }
 
 /// Every built-in transparent wrapper, paired with whether it may fall through.
@@ -3064,10 +3029,12 @@ mod tests {
 
     #[test]
     fn test_analyze_pipeline_all_consumers_safe() {
-        for cmd in ["git log | tail -5", "git log | head | cat"] {
+        for cmd in ["git log | cat", "git log | cat -n | cat"] {
             assert!(analyze_test_pipeline(cmd).all_consumers_safe, "{cmd}");
         }
         for cmd in [
+            "git log | tail -5",
+            "git log | head | cat",
             "git log | wc -l",
             "git log | tail > f",
             "cargo test |& tail",
@@ -4366,20 +4333,20 @@ mod tests {
     #[test]
     fn test_rewrite_pipe_safe_consumers_producer_rewritten() {
         assert_eq!(
-            rewrite_command_no_prefixes("git log | tail -5", &[]),
-            Some("atl git log | tail -5".into())
+            rewrite_command_no_prefixes("git log | cat", &[]),
+            Some("atl git log | cat".into())
         );
         assert_eq!(
-            rewrite_command_no_prefixes("cargo test | tail -50", &[]),
-            Some("atl cargo test | tail -50".into())
+            rewrite_command_no_prefixes("cargo test | cat", &[]),
+            Some("atl cargo test | cat".into())
         );
         assert_eq!(
             rewrite_command_no_prefixes("git diff | cat", &[]),
             Some("atl git diff | cat".into())
         );
         assert_eq!(
-            rewrite_command_no_prefixes("RUST_BACKTRACE=1 cargo test 2>&1 | tail -50", &[]),
-            Some("RUST_BACKTRACE=1 atl cargo test 2>&1 | tail -50".into())
+            rewrite_command_no_prefixes("RUST_BACKTRACE=1 cargo test 2>&1 | cat", &[]),
+            Some("RUST_BACKTRACE=1 atl cargo test 2>&1 | cat".into())
         );
     }
 
@@ -4390,10 +4357,7 @@ mod tests {
                 "git ls-tree -r --name-only HEAD",
                 Some("atl git ls-tree -r --name-only HEAD"),
             ),
-            (
-                "git ls-tree HEAD | head -3",
-                Some("atl git ls-tree HEAD | head -3"),
-            ),
+            ("git ls-tree HEAD | cat", Some("atl git ls-tree HEAD | cat")),
             (
                 "git ls-tree -r -z --name-only HEAD | cat",
                 Some("atl git ls-tree -r -z --name-only HEAD | cat"),
@@ -4401,24 +4365,24 @@ mod tests {
             ("git ls-tree -r --name-only HEAD | head -5", None),
             ("git ls-tree -r --name-only HEAD | cat", None),
             ("git ls-tree --name-status HEAD | tail -2", None),
-            ("git -C src ls-tree -r --name-only HEAD | head -5", None),
-            ("yadm -C src ls-tree -r --name-only HEAD | head -5", None),
+            ("git -C src ls-tree -r --name-only HEAD | cat", None),
+            ("yadm -C src ls-tree -r --name-only HEAD | cat", None),
             (
                 "yadm -c core.quotePath=false ls-tree -r --name-only HEAD | cat",
                 None,
             ),
             (
-                "git  -C src ls-tree -r -z --name-only HEAD | head -5",
-                Some("atl git -C src ls-tree -r -z --name-only HEAD | head -5"),
+                "git  -C src ls-tree -r -z --name-only HEAD | cat",
+                Some("atl git -C src ls-tree -r -z --name-only HEAD | cat"),
             ),
-            ("git  -C src ls-tree -r --name-only HEAD | head -5", None),
+            ("git  -C src ls-tree -r --name-only HEAD | cat", None),
             (
                 "git  -c core.quotePath=false ls-tree -r --name-only HEAD | cat",
                 None,
             ),
             (
-                "git show --name-only HEAD | head -5",
-                Some("atl git show --name-only HEAD | head -5"),
+                "git show --name-only HEAD | cat",
+                Some("atl git show --name-only HEAD | cat"),
             ),
             (
                 "git diff --name-status HEAD~3 | cat",
@@ -4463,13 +4427,13 @@ mod tests {
                 for consumer in ["head -5", "tail -2", "cat"] {
                     let piped = format!("{cmd} | {consumer}");
                     assert_eq!(rewrite_command_no_prefixes(&piped, &[]), None, "{piped}");
-                    let raw = format!("git {globals} ls-tree -r -z {format} HEAD | {consumer}");
-                    assert_eq!(
-                        rewrite_command_no_prefixes(&raw, &[]),
-                        Some(format!("atl {raw}")),
-                        "{raw}"
-                    );
                 }
+                let raw = format!("git {globals} ls-tree -r -z {format} HEAD | cat");
+                assert_eq!(
+                    rewrite_command_no_prefixes(&raw, &[]),
+                    Some(format!("atl {raw}")),
+                    "{raw}"
+                );
             }
         }
     }
@@ -4484,16 +4448,16 @@ mod tests {
     #[test]
     fn test_rewrite_multi_pipe_all_safe_consumers() {
         assert_eq!(
-            rewrite_command_no_prefixes("git log | head -20 | tail -5", &[]),
-            Some("atl git log | head -20 | tail -5".into())
+            rewrite_command_no_prefixes("git log | cat | cat -n", &[]),
+            Some("atl git log | cat | cat -n".into())
         );
     }
 
     #[test]
     fn test_rewrite_pipe_safe_consumer_with_next_clause() {
         assert_eq!(
-            rewrite_command_no_prefixes("git log | tail -5 && git status", &[]),
-            Some("atl git log | tail -5 && atl git status".into())
+            rewrite_command_no_prefixes("git log | cat && git status", &[]),
+            Some("atl git log | cat && atl git status".into())
         );
     }
 
@@ -4545,12 +4509,12 @@ mod tests {
     #[test]
     fn test_rewrite_pipe_consumer_fd_dup_redirect_rewritten() {
         assert_eq!(
-            rewrite_command_no_prefixes("git log | tail -5 2>&1", &[]),
-            Some("atl git log | tail -5 2>&1".into())
+            rewrite_command_no_prefixes("git log | cat 2>&1", &[]),
+            Some("atl git log | cat 2>&1".into())
         );
         assert_eq!(
-            rewrite_command_no_prefixes("git log | tail -5 2>/dev/null", &[]),
-            Some("atl git log | tail -5 2>/dev/null".into())
+            rewrite_command_no_prefixes("git log | cat 2>/dev/null", &[]),
+            Some("atl git log | cat 2>/dev/null".into())
         );
     }
 
@@ -4582,71 +4546,43 @@ mod tests {
         );
     }
 
-    fn assert_consumer_flag_blocks_rewrite(consumer: &str, spelling: &str) {
-        let cmd = format!("git log | {consumer} {spelling}");
-        assert_eq!(rewrite_command_no_prefixes(&cmd, &[]), None, "{cmd}");
-    }
-
-    /// Every shell spelling of a consumer's unsafe flag must keep the producer raw.
-    /// Driven off `SAFE_PIPE_CONSUMERS` so a consumer added later is covered on arrival:
-    /// `getopt_long` accepts any unambiguous prefix of a long option, and the shell strips
-    /// quotes and backslashes before the flag ever reaches the consumer.
+    /// `cat` is the only consumer that keeps the producer's rewrite, with any options,
+    /// and only when its name is the stage's first word: a wrapper, an assignment or a
+    /// path in front makes it some other program as far as this check knows.
     #[test]
-    fn test_unsafe_consumer_flag_spellings_stay_raw() {
-        for consumer in SAFE_PIPE_CONSUMERS {
-            for flag in consumer.unsafe_flags {
-                let name = flag
-                    .strip_prefix("--")
-                    .expect("unsafe_flags entries are long options");
-                for len in 1..=name.len() {
-                    let abbrev = &name[..len];
-                    for spelling in [
-                        format!("--{abbrev}"),
-                        format!("\"--{abbrev}\""),
-                        format!("'--{abbrev}'"),
-                        format!("\\-\\-{abbrev}"),
-                        format!("--{abbrev}=x"),
-                    ] {
-                        assert_consumer_flag_blocks_rewrite(consumer.name, &spelling);
-                    }
-                }
-            }
-
-            for ch in consumer.unsafe_flag_chars {
-                for spelling in [
-                    format!("-{ch}"),
-                    format!("\"-{ch}\""),
-                    format!("'-{ch}'"),
-                    format!("\\-{ch}"),
-                    format!("-{ch}q"),
-                    format!("-q{ch}"),
-                    format!("-{ch}n20"),
-                ] {
-                    assert_consumer_flag_blocks_rewrite(consumer.name, &spelling);
-                }
-            }
-        }
-    }
-
-    /// Guards the test above against passing vacuously if the consumer table empties.
-    #[test]
-    fn test_safe_consumer_spellings_still_rewrite() {
-        for cmd in [
-            "git log | cat",
-            "git log | head -20",
-            "git log | tail -20",
-            "git log | tail -n 20",
-        ] {
-            assert!(
-                rewrite_command_no_prefixes(cmd, &[]).is_some(),
-                "{cmd} should rewrite"
+    fn test_only_plain_cat_keeps_the_producer_rewrite() {
+        for cmd in ["git log | cat", "git log | cat -n", "git log | cat -"] {
+            assert_eq!(
+                rewrite_command_no_prefixes(cmd, &[]),
+                Some(format!("atl {cmd}")),
+                "{cmd}"
             );
         }
+        for cmd in [
+            "git log | /bin/cat",
+            "git log | command cat",
+            "git log | FOO=1 cat",
+            "git log | less",
+            "git log | more",
+            "git log | sed -n 1,5p",
+            "git log | awk 'NR<5'",
+            "git log | sort",
+            "git log | uniq",
+            "git log | nl",
+        ] {
+            assert_eq!(rewrite_command_no_prefixes(cmd, &[]), None, "{cmd}");
+        }
     }
 
+    /// Every spelling of `head` and `tail`, counted or following, keeps the producer raw.
     #[test]
-    fn test_rewrite_pipe_following_tail_stays_raw() {
+    fn test_rewrite_pipe_head_or_tail_in_any_spelling_stays_raw() {
         for cmd in [
+            "git log | head",
+            "git log | head -5",
+            "git log | head -n 5",
+            "git log | head --lines=5",
+            "git log | head -c 100",
             "git log | tail -f",
             "git log | tail -F",
             "git log | tail --follow",
@@ -4656,12 +4592,51 @@ mod tests {
             "git log | tail -fn20",
             "git log | tail \"-f\"",
             "git log | tail \\-f",
+            "git log | tail",
+            "git log | tail -n 20",
+            "git log | tail -n +3",
+            "git log | tail --lines 20",
         ] {
             assert_eq!(rewrite_command_no_prefixes(cmd, &[]), None, "{cmd}");
         }
+    }
+
+    /// A consumer that picks lines by position must see the producer's own lines.
+    /// atl caps, groups and reformats what it prints, so `atl ls DIR | tail -5`
+    /// returned the last lines of a list capped at 50 entries plus its
+    /// "... (N more)" marker: old entries passed off as the newest, with no error
+    /// (session audit 2026-12-02). The producer stays raw under `head` and `tail`,
+    /// in any position of the pipeline and inside a shell wrapper.
+    #[test]
+    fn test_rewrite_pipe_line_selecting_consumer_keeps_producer_raw() {
+        for cmd in [
+            "ls packages/db/prisma/migrations/ | tail -5",
+            "ls -la src | head -60",
+            "ls src 2>&1 | tail -5",
+            "git log | tail -5",
+            "git log --oneline | head -n 5",
+            "git status | head -n5",
+            "git diff | head -40",
+            "cargo test 2>&1 | tail -50",
+            "pytest | tail -20",
+            "find . -name '*.rs' | head -3",
+            "tree src | head -10",
+            "git log | head -20 | tail -5",
+            "git log | cat | tail -3",
+            "git log | tail -5 | cat",
+            "bash -c 'ls src | tail -5'",
+        ] {
+            assert_eq!(rewrite_command_no_prefixes(cmd, &[]), None, "{cmd}");
+        }
+        // The clause after the pipeline is its own command and is still rewritten.
         assert_eq!(
-            rewrite_command_no_prefixes("git log | tail -n 20", &[]),
-            Some("atl git log | tail -n 20".into())
+            rewrite_command_no_prefixes("ls src | tail -5 && git status", &[]),
+            Some("ls src | tail -5 && atl git status".into())
+        );
+        // `cat` shows every line in order: the reader sees what a bare `atl ls` shows.
+        assert_eq!(
+            rewrite_command_no_prefixes("ls src | cat", &[]),
+            Some("atl ls src | cat".into())
         );
     }
 
@@ -4693,8 +4668,8 @@ mod tests {
             None
         );
         assert_eq!(
-            rewrite_command_no_prefixes("grep foo src/main.rs | head -5", &[]),
-            Some("atl grep foo src/main.rs | head -5".into())
+            rewrite_command_no_prefixes("grep foo src/main.rs | cat", &[]),
+            Some("atl grep foo src/main.rs | cat".into())
         );
     }
 
@@ -4711,24 +4686,24 @@ mod tests {
         }
         // `-c` with `-l` is not folded, and `-e -l` makes `-l` the pattern.
         assert_eq!(
-            rewrite_command_no_prefixes("grep -rlc foo src | tail -3", &[]),
-            Some("atl grep -rlc foo src | tail -3".into())
+            rewrite_command_no_prefixes("grep -rlc foo src | cat", &[]),
+            Some("atl grep -rlc foo src | cat".into())
         );
         assert_eq!(
-            rewrite_command_no_prefixes("grep -e -l src | tail -3", &[]),
-            Some("atl grep -e -l src | tail -3".into())
+            rewrite_command_no_prefixes("grep -e -l src | cat", &[]),
+            Some("atl grep -e -l src | cat".into())
         );
     }
 
     #[test]
     fn test_rewrite_pipe_producer_batch_rules_rewritten() {
         assert_eq!(
-            rewrite_command_no_prefixes("pytest | tail -20", &[]),
-            Some("atl pytest | tail -20".into())
+            rewrite_command_no_prefixes("pytest | cat", &[]),
+            Some("atl pytest | cat".into())
         );
         assert_eq!(
-            rewrite_command_no_prefixes("terraform plan | head -40", &[]),
-            Some("atl terraform plan | head -40".into())
+            rewrite_command_no_prefixes("terraform plan | cat", &[]),
+            Some("atl terraform plan | cat".into())
         );
     }
 
@@ -5240,7 +5215,7 @@ mod tests {
         for consumer in SAFE_PIPE_CONSUMERS {
             for gap in GAPS {
                 for pipe_gap in GAPS {
-                    piped.push(format!("ls -la{gap}|{pipe_gap}{} -3", consumer.name));
+                    piped.push(format!("ls -la{gap}|{pipe_gap}{consumer} -n"));
                 }
             }
         }
@@ -6472,8 +6447,8 @@ mod tests {
                 "atl golangci-lint --color never run ./... 2>&1",
             ),
             (
-                "golangci-lint run ./... 2>&1 | tail -5",
-                "atl golangci-lint run ./... 2>&1 | tail -5",
+                "golangci-lint run ./... 2>&1 | cat",
+                "atl golangci-lint run ./... 2>&1 | cat",
             ),
             // No space before the redirect: the boundary is kept exactly as
             // typed, so a word ending in digits is not turned into a
@@ -8499,8 +8474,12 @@ mod tests {
     #[test]
     fn test_process_wrapper_keeps_pipeline_context() {
         assert_eq!(
+            rewrite_command_no_prefixes("timeout 300 git log | cat", &[]),
+            Some("timeout 300 atl git log | cat".into())
+        );
+        assert_eq!(
             rewrite_command_no_prefixes("timeout 300 git log | head -5", &[]),
-            Some("timeout 300 atl git log | head -5".into())
+            None
         );
         assert_eq!(
             rewrite_command_no_prefixes("cargo test | timeout 5 grep error", &[]),
@@ -8656,7 +8635,7 @@ mod tests {
     fn test_rewrite_pipe_then_and() {
         assert_eq!(
             rewrite_command_no_prefixes("git log | head -5 && git stash", &[]),
-            Some("atl git log | head -5 && atl git stash".into())
+            Some("git log | head -5 && atl git stash".into())
         );
     }
 
@@ -8664,7 +8643,7 @@ mod tests {
     fn test_rewrite_pipe_then_semicolon() {
         assert_eq!(
             rewrite_command_no_prefixes("cargo test | head; git status", &[]),
-            Some("atl cargo test | head; atl git status".into())
+            Some("cargo test | head; atl git status".into())
         );
     }
 
@@ -8699,7 +8678,7 @@ mod tests {
     fn test_rewrite_multi_pipe_then_and() {
         assert_eq!(
             rewrite_command_no_prefixes("git log | head | tail && git status", &[]),
-            Some("atl git log | head | tail && atl git status".into())
+            Some("git log | head | tail && atl git status".into())
         );
     }
 
