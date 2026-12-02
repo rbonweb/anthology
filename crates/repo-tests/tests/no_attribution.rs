@@ -330,7 +330,10 @@ fn a_call_with_no_attribution_text_starts_no_program_but_cat() {
         let stub = bin.join(tool);
         std::fs::write(
             &stub,
-            format!("#!/bin/sh\nprintf '%s\\n' {tool} >>'{}'\nexit 1\n", log.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' {tool} >>'{}'\nexit 1\n",
+                log.display()
+            ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;

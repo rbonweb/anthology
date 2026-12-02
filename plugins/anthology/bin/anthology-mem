@@ -12,6 +12,7 @@ anth_self=$0
 # anth_safe_path makes it (lib.sh is not loaded yet), so the folder this runs in cannot supply
 # them. PATH itself stays as the caller set it: the binary gets it. A PATH with nothing to drop is
 # used as it is, with no subshell.
+# shellcheck disable=SC2030,SC2031 # the PATH set inside $( ) is meant to stay there
 case :${PATH-}: in
     *::* | *:[!/]*)
         anth_safe=$(
@@ -46,16 +47,26 @@ case $anth_self in
     *) anth_here=. ;;
 esac
 anth_root=$(cd "${anth_here:-/}/.." && pwd)
+anth_why() {
+    printf '%s: the anthology binary is not installed (%s); start a new session while online, or run /anthology:setup\n' "$anth_name" "$1"
+}
 anth_fail() {
-    printf '%s: the anthology binary is not installed (%s); start a new session while online, or run /anthology:setup\n' "$anth_name" "$1" >&2
+    anth_why "$1" >&2
     exit 127
 }
 # lib.sh is read once, in this shell. One that does not parse, fails as it loads or ends this
-# shell while it loads (the EXIT trap) gives the same failure.
-trap "anth_fail 'hooks/lib.sh did not load'" EXIT
+# shell while it loads (the EXIT trap) gives the same failure. bash runs that trap with the
+# load's redirections still in place (the caller's stderr is fd 3), dash and BusyBox sh with them
+# undone (fd 3 closed): the message goes to both, so stderr gets it once either way.
+# shellcheck disable=SC2329 # invoked by the trap below
+anth_load_failed() {
+    { anth_why 'hooks/lib.sh did not load' >&3; } 2>/dev/null
+    anth_fail 'hooks/lib.sh did not load'
+}
+trap anth_load_failed EXIT
 # shellcheck source=../hooks/lib.sh
 if [ -z "$anth_root" ] || [ ! -f "$anth_root/hooks/lib.sh" ] ||
-    ! command . "$anth_root/hooks/lib.sh" >/dev/null 2>&1; then
+    ! command . "$anth_root/hooks/lib.sh" 3>&2 >/dev/null 2>&1; then
     exit 127
 fi
 trap - EXIT

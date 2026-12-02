@@ -74,6 +74,14 @@ fn a_lib_sh_that_exits_while_loading_still_fails_closed() {
                 "{c} wrapper"
             );
             assert!(run.stdout.is_empty(), "{c} wrapper stdout {:?}", run.out());
+            // Session start prints its one incomplete line.
+            let run = sb.run(sh, SESSION, &[], b"{}");
+            assert_eq!(run.code, Some(0), "{c} session: {}", run.err());
+            assert_eq!(
+                run.out(),
+                format!("{}\n", incomplete("hooks/lib.sh did not load")),
+                "{c} session"
+            );
             // The fail-open hooks still allow, with no output.
             assert_allowed(&sb.run(sh, SLOP_GATE, &[], WRITE), &format!("{c} slop"));
             assert_allowed(&sb.run(sh, PRIVACY, &[], COMMIT), &format!("{c} privacy"));

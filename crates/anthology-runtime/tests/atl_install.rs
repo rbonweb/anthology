@@ -1661,13 +1661,20 @@ mod wrapper_test {
             let stub = dir.join(tool);
             fs::write(
                 &stub,
-                format!("#!/bin/sh\nprintf '%s\\n' {tool} >>'{}'\nexit 1\n", log.display()),
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' {tool} >>'{}'\nexit 1\n",
+                    log.display()
+                ),
             )
             .expect("stub");
             set_mode(&stub, 0o755);
         }
         let path = dir.to_str().expect("utf-8 tmp");
-        for (answer, typed) in [("", "ls"), (REWRITE, "ls -la"), (REWRITE, "git status --short")] {
+        for (answer, typed) in [
+            ("", "ls"),
+            (REWRITE, "ls -la"),
+            (REWRITE, "git status --short"),
+        ] {
             w.answer_fake(answer, 0);
             let res = w.run_hook_on(path, &hook_input(typed));
             let want = if answer.is_empty() {

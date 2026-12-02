@@ -10,10 +10,18 @@ anth_incomplete() {
     printf '{"systemMessage":"anthology: session start did not complete (%s); the routing guide may be missing"}\n' "$1"
 }
 # lib.sh is read once, in this shell. One that does not parse, fails as it loads or ends this
-# shell while it loads (the EXIT trap) gives the incomplete line.
-trap "anth_incomplete 'hooks/lib.sh did not load'; exit 0" EXIT
+# shell while it loads (the EXIT trap) gives the incomplete line. bash runs that trap with the
+# load's redirections still in place (the hook's stdout is fd 3), dash and BusyBox sh with them
+# undone (fd 3 closed): the line goes to both, so stdout gets it once either way.
+# shellcheck disable=SC2329 # invoked by the trap below
+anth_load_failed() {
+    { anth_incomplete 'hooks/lib.sh did not load' >&3; } 2>/dev/null
+    anth_incomplete 'hooks/lib.sh did not load'
+    exit 0
+}
+trap anth_load_failed EXIT
 # shellcheck source=lib.sh
-if [ ! -f "$anth_hooks/lib.sh" ] || ! command . "$anth_hooks/lib.sh" >/dev/null 2>&1; then
+if [ ! -f "$anth_hooks/lib.sh" ] || ! command . "$anth_hooks/lib.sh" 3>&1 >/dev/null 2>&1; then
     exit 0
 fi
 trap - EXIT
