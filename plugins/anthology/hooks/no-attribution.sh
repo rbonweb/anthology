@@ -42,6 +42,15 @@ esac
 [ -n "${PATH-}" ] || PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 input=$(cat)
+# A deny needs one of the two attribution phrases below (text_re), which grep -i finds only where
+# the input spells them out, after tr has joined any line it splits. So an input with neither
+# phrase (ASCII case folded) and no control character is allowed here by the shell alone: the
+# tr and grep runs below cost about 6 ms on every Bash call.
+case $input in
+  *[[:cntrl:]]* | *[Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:* | \
+  *[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ee][Dd]' '[Ww][Ii][Tt][Hh]*) ;;
+  *) exit 0 ;;
+esac
 cmd=$(printf '%s' "$input" | LC_ALL=C tr -d '\n\r' |
   LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"')
 [ -n "$cmd" ] || exit 0

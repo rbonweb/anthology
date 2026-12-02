@@ -17,11 +17,14 @@ case $0 in
     */*) anth_hooks=${0%/*} ;;
     *) anth_hooks=. ;;
 esac
-if [ ! -f "$anth_hooks/lib.sh" ] || ! (command . "$anth_hooks/lib.sh") >/dev/null 2>&1; then
+# lib.sh is read once, in this shell. One that does not parse or fails as it loads allows; so does
+# one that ends this shell while it loads (the EXIT trap turns its status into 0).
+trap 'exit 0' EXIT
+# shellcheck source=lib.sh
+if [ ! -f "$anth_hooks/lib.sh" ] || ! command . "$anth_hooks/lib.sh" >/dev/null 2>&1; then
     exit 0
 fi
-# shellcheck source=lib.sh
-command . "$anth_hooks/lib.sh"
+trap - EXIT
 anth_paths "$anth_hooks/.."
 if ! anth_resolve "$anth_hooks/.." || ! anth_installed; then
     exit 0

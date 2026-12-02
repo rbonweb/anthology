@@ -12,7 +12,8 @@
 //! `recovery`; 4, 5 → `offline`; 6 → `scan`; 7, 8 → `entry` and `downloads`; static rules
 //! (R2, R3, R14, the NODE_GET constant) → `statics`. A download slower than one call, its
 //! resume, the failure reasons and the installer the guard lets through → `slow`. Tools the
-//! opened repository plants on a relative or empty PATH entry → `planted`.
+//! opened repository plants on a relative or empty PATH entry → `planted`. One lib.sh load per
+//! call and the platform stamp → `hot`.
 
 // An inline `shims` module, so its files live in tests/shims/ (no `#[path]`).
 mod shims {
@@ -20,6 +21,7 @@ mod shims {
     mod common;
     mod downloads;
     mod entry;
+    mod hot;
     mod install;
     mod offline;
     mod planted;

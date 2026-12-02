@@ -1666,24 +1666,30 @@ fn cd_sandbox() -> Sandbox {
     sb
 }
 
-/// With rules, a rewrite is kept for a literal `cd` in front and a counted `head` or `tail` behind.
+/// With rules, a rewrite is kept for a literal `cd` in front. A counted `head` or `tail`
+/// behind keeps the producer raw: it picks lines by position, and atl's condensed lines
+/// are not the producer's.
 #[test]
-fn a_literal_cd_and_a_counted_head_keep_their_rewrite_under_rules() {
+fn a_literal_cd_keeps_its_rewrite_and_a_counted_head_keeps_the_producer_raw() {
     let sb = cd_sandbox();
     let abs = sb.project.display().to_string();
     for cmd in [
         "cd ./sub && git status".to_string(),
         "cd ./sub && git log --oneline -5".to_string(),
         format!("cd {abs}/sub && git status"),
+    ] {
+        let rewritten =
+            rewrite_of(proven(&sb, &cmd)).unwrap_or_else(|| panic!("{cmd}: no rewrite"));
+        assert!(rewritten.contains("atl git"), "{cmd}: {rewritten}");
+    }
+    for cmd in [
         "git log --oneline | head -n 5".to_string(),
         "git log --oneline | tail -n 20".to_string(),
         "git status | head -n5".to_string(),
         "cd ./sub && git log --oneline | head -n 5".to_string(),
         format!("cd {abs}/sub && git log --oneline | tail -n 3"),
     ] {
-        let rewritten =
-            rewrite_of(proven(&sb, &cmd)).unwrap_or_else(|| panic!("{cmd}: no rewrite"));
-        assert!(rewritten.contains("atl git"), "{cmd}: {rewritten}");
+        assert_eq!(proven(&sb, &cmd), Said::Nothing, "{cmd}");
     }
     // typed with `atl` already: the plain shape passes with no prompt and nothing to
     // rewrite (when what it runs is read-only)
@@ -1831,14 +1837,11 @@ fn a_ruled_command_after_a_cd_or_before_a_count_is_still_denied() {
 #[test]
 fn the_cd_and_count_shapes_are_inert_in_a_bare_sandbox() {
     let sb = Sandbox::bare();
-    for cmd in [
-        "cd ./sub && git status",
-        "cd sub && git status",
-        "git log | head -n 5",
-    ] {
+    for cmd in ["cd ./sub && git status", "cd sub && git status"] {
         let rewritten = rewrite_of(proven(&sb, cmd)).unwrap_or_else(|| panic!("{cmd}: no rewrite"));
         assert!(rewritten.contains("atl git"), "{cmd}: {rewritten}");
     }
+    assert_eq!(proven(&sb, "git log | head -n 5"), Said::Nothing);
     for cmd in [
         "cd $X && atl git status",
         "cd - && atl git status",
@@ -1964,7 +1967,7 @@ fn a_provably_read_only_original_gets_the_plain_rewrite_instead_of_an_ask() {
     });
     for (cmd, rewritten) in [
         ("grep -n foo atl/notes.txt", "atl grep -n foo atl/notes.txt"),
-        ("ls -la atl | head -60", "atl ls -la atl | head -60"),
+        ("ls -la atl", "atl ls -la atl"),
     ] {
         assert_eq!(
             hook_in(&sb, cmd, None, true, &[]),
@@ -2004,7 +2007,7 @@ fn what_is_not_proven_read_only_still_asks() {
         ..Rules::default()
     });
     // `ATL_PERM_CLASSIFY` unset: nothing proves anything.
-    for cmd in ["grep -n foo atl/notes.txt", "ls -la atl | head -60"] {
+    for cmd in ["grep -n foo atl/notes.txt", "ls -la atl"] {
         assert!(
             matches!(hook_in(&sb, cmd, None, false, &[]), Said::Ask(_)),
             "{cmd}"
@@ -2111,7 +2114,7 @@ fn the_classifier_decides_the_rewrite_in_a_bare_sandbox() {
     let sb = atl_named_sandbox(Rules::default());
     for (cmd, rewritten) in [
         ("grep -n foo atl/notes.txt", "atl grep -n foo atl/notes.txt"),
-        ("ls -la atl | head -60", "atl ls -la atl | head -60"),
+        ("ls -la atl", "atl ls -la atl"),
     ] {
         assert_eq!(
             hook_in(&sb, cmd, None, true, &[]),
@@ -2138,11 +2141,11 @@ fn in_auto_mode_nothing_is_rewritten() {
     for cmd in [
         "git status",
         "git log --oneline -5",
-        "ls -la sub | head -60",
+        "ls -la sub",
         "cat ok.txt",
         "grep -n foo sub/note.txt",
         "grep -n foo atl/notes.txt",
-        "ls -la atl | head -60",
+        "ls -la atl",
     ] {
         // Today's answer, for contrast: a rewrite.
         assert!(
