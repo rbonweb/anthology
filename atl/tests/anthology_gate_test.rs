@@ -1670,7 +1670,7 @@ fn cd_sandbox() -> Sandbox {
 /// behind keeps the producer raw: it picks lines by position, and atl's condensed lines
 /// are not the producer's.
 #[test]
-fn a_literal_cd_and_a_counted_head_keep_their_rewrite_under_rules() {
+fn a_literal_cd_keeps_its_rewrite_and_a_counted_head_keeps_the_producer_raw() {
     let sb = cd_sandbox();
     let abs = sb.project.display().to_string();
     for cmd in [

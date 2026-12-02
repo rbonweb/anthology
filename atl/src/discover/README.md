@@ -39,7 +39,7 @@ When a hook sends `cargo fmt --all && cargo test 2>&1 | tail -20`:
 - `cat`/`head`/`tail` with `>` or `>>` → skip (write operation, not a read)
 - Command in `hooks.exclude_commands` config → skip
 
-**Result**: `atl cargo fmt --all && atl cargo test 2>&1 | tail -20`. Bash handles the `&&` and `|` at execution time — each `atl` invocation is a separate process.
+**Result**: `atl cargo fmt --all && cargo test 2>&1 | tail -20`. `cargo test` stays raw because `tail` picks its lines by position. Bash handles the `&&` and `|` at execution time — each `atl` invocation is a separate process.
 
 ## Shared Lexer Toolkit
 

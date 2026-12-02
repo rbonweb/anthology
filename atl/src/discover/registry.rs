@@ -1517,50 +1517,21 @@ const MATCH_ONLY_WRAPPERS: &[ProcessWrapper] = &[
     },
 ];
 
-struct SafePipeConsumer {
-    name: &'static str,
-    unsafe_flags: &'static [&'static str],
-    unsafe_flag_chars: &'static [char],
-}
-
 /// Consumers after which a producer may still be rewritten: each shows every line
-/// it reads, in order, so the reader sees what a bare atl command shows.
+/// it reads, in order, with any of its options, so the reader sees what a bare atl
+/// command shows.
 ///
-/// `head` and `tail` are deliberately absent (upstream #3171 listed them). They pick
+/// `head` and `tail` are deliberately absent (upstream #3171 listed them, with a
+/// per-consumer list of unsafe flags such as `tail -f`, dropped with them). They pick
 /// lines by position, and atl caps, groups and reformats its output, so they would
 /// pick the wrong lines: `atl ls DIR | tail -5` returned the end of a list capped at
 /// 50 entries plus its "... (N more)" marker, old entries passed off as the newest.
-const SAFE_PIPE_CONSUMERS: &[SafePipeConsumer] = &[SafePipeConsumer {
-    name: "cat",
-    unsafe_flags: &[],
-    unsafe_flag_chars: &[],
-}];
-
-fn arg_matches_unsafe_flag(consumer: &SafePipeConsumer, arg: &str) -> bool {
-    if let Some(rest) = arg.strip_prefix("--") {
-        let name = rest.split_once('=').map_or(rest, |(name, _)| name);
-        return !name.is_empty()
-            && consumer.unsafe_flags.iter().any(|flag| {
-                flag.strip_prefix("--")
-                    .is_some_and(|full| full.starts_with(name))
-            });
-    }
-    arg.strip_prefix('-').is_some_and(|rest| {
-        rest.chars()
-            .any(|c| consumer.unsafe_flag_chars.contains(&c))
-    })
-}
+const SAFE_PIPE_CONSUMERS: &[&str] = &["cat"];
 
 fn is_safe_pipe_consumer(stage: &str) -> bool {
-    let words = shell_split(stage);
-    let mut words = words.iter();
-    let Some(head) = words.next() else {
-        return false;
-    };
-    let Some(consumer) = SAFE_PIPE_CONSUMERS.iter().find(|c| c.name == head.as_str()) else {
-        return false;
-    };
-    !words.any(|arg| arg_matches_unsafe_flag(consumer, arg))
+    shell_split(stage)
+        .first()
+        .is_some_and(|head| SAFE_PIPE_CONSUMERS.contains(&head.as_str()))
 }
 
 /// Every built-in transparent wrapper, paired with whether it may fall through.
@@ -4575,66 +4546,43 @@ mod tests {
         );
     }
 
-    fn assert_consumer_flag_blocks_rewrite(consumer: &str, spelling: &str) {
-        let cmd = format!("git log | {consumer} {spelling}");
-        assert_eq!(rewrite_command_no_prefixes(&cmd, &[]), None, "{cmd}");
-    }
-
-    /// Every shell spelling of a consumer's unsafe flag must keep the producer raw.
-    /// Driven off `SAFE_PIPE_CONSUMERS` so a consumer added later is covered on arrival:
-    /// `getopt_long` accepts any unambiguous prefix of a long option, and the shell strips
-    /// quotes and backslashes before the flag ever reaches the consumer.
+    /// `cat` is the only consumer that keeps the producer's rewrite, with any options,
+    /// and only when its name is the stage's first word: a wrapper, an assignment or a
+    /// path in front makes it some other program as far as this check knows.
     #[test]
-    fn test_unsafe_consumer_flag_spellings_stay_raw() {
-        for consumer in SAFE_PIPE_CONSUMERS {
-            for flag in consumer.unsafe_flags {
-                let name = flag
-                    .strip_prefix("--")
-                    .expect("unsafe_flags entries are long options");
-                for len in 1..=name.len() {
-                    let abbrev = &name[..len];
-                    for spelling in [
-                        format!("--{abbrev}"),
-                        format!("\"--{abbrev}\""),
-                        format!("'--{abbrev}'"),
-                        format!("\\-\\-{abbrev}"),
-                        format!("--{abbrev}=x"),
-                    ] {
-                        assert_consumer_flag_blocks_rewrite(consumer.name, &spelling);
-                    }
-                }
-            }
-
-            for ch in consumer.unsafe_flag_chars {
-                for spelling in [
-                    format!("-{ch}"),
-                    format!("\"-{ch}\""),
-                    format!("'-{ch}'"),
-                    format!("\\-{ch}"),
-                    format!("-{ch}q"),
-                    format!("-q{ch}"),
-                    format!("-{ch}n20"),
-                ] {
-                    assert_consumer_flag_blocks_rewrite(consumer.name, &spelling);
-                }
-            }
-        }
-    }
-
-    /// Guards the test above against passing vacuously if the consumer table empties.
-    #[test]
-    fn test_safe_consumer_spellings_still_rewrite() {
+    fn test_only_plain_cat_keeps_the_producer_rewrite() {
         for cmd in ["git log | cat", "git log | cat -n", "git log | cat -"] {
-            assert!(
-                rewrite_command_no_prefixes(cmd, &[]).is_some(),
-                "{cmd} should rewrite"
+            assert_eq!(
+                rewrite_command_no_prefixes(cmd, &[]),
+                Some(format!("atl {cmd}")),
+                "{cmd}"
             );
         }
+        for cmd in [
+            "git log | /bin/cat",
+            "git log | command cat",
+            "git log | FOO=1 cat",
+            "git log | less",
+            "git log | more",
+            "git log | sed -n 1,5p",
+            "git log | awk 'NR<5'",
+            "git log | sort",
+            "git log | uniq",
+            "git log | nl",
+        ] {
+            assert_eq!(rewrite_command_no_prefixes(cmd, &[]), None, "{cmd}");
+        }
     }
 
+    /// Every spelling of `head` and `tail`, counted or following, keeps the producer raw.
     #[test]
-    fn test_rewrite_pipe_following_tail_stays_raw() {
+    fn test_rewrite_pipe_head_or_tail_in_any_spelling_stays_raw() {
         for cmd in [
+            "git log | head",
+            "git log | head -5",
+            "git log | head -n 5",
+            "git log | head --lines=5",
+            "git log | head -c 100",
             "git log | tail -f",
             "git log | tail -F",
             "git log | tail --follow",
@@ -4644,7 +4592,10 @@ mod tests {
             "git log | tail -fn20",
             "git log | tail \"-f\"",
             "git log | tail \\-f",
+            "git log | tail",
             "git log | tail -n 20",
+            "git log | tail -n +3",
+            "git log | tail --lines 20",
         ] {
             assert_eq!(rewrite_command_no_prefixes(cmd, &[]), None, "{cmd}");
         }
@@ -5264,7 +5215,7 @@ mod tests {
         for consumer in SAFE_PIPE_CONSUMERS {
             for gap in GAPS {
                 for pipe_gap in GAPS {
-                    piped.push(format!("ls -la{gap}|{pipe_gap}{} -3", consumer.name));
+                    piped.push(format!("ls -la{gap}|{pipe_gap}{consumer} -n"));
                 }
             }
         }
