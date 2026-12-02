@@ -1738,7 +1738,15 @@ mod save_cli_test {
         let new: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
         let mut new: Vec<&str> = new.iter().map(|k| k.as_str()).collect();
         new.sort();
-        assert_eq!(new, [".claude/agent-memory/anthology-scout/MEMORY.md", REL]);
+        // The note, its index and the union-merge rule beside the index.
+        assert_eq!(
+            new,
+            [
+                ".claude/agent-memory/anthology-scout/.gitattributes",
+                ".claude/agent-memory/anthology-scout/MEMORY.md",
+                REL
+            ]
+        );
         for (k, v) in &before {
             assert_eq!(after.get(k), Some(v), "{k}");
         }

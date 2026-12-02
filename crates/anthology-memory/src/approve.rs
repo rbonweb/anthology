@@ -26,6 +26,11 @@ pub const UNION_LINES: [&str; 2] = [
     ".claude/agent-memory/*/MEMORY.md merge=union",
 ];
 
+/// The rule `save` and `reindex` keep in `<note folder>/.gitattributes`, beside the index they
+/// write. Git reads a folder's `.gitattributes` itself, so the rule needs no setup and no
+/// per-machine config, and it travels with the notes an agent commits from its own folder.
+pub const FOLDER_UNION_LINE: &str = "MEMORY.md merge=union";
+
 /// `_approved_path(env)`.
 pub fn approved_path(env: &Env) -> PathBuf {
     anthology_home(env).join("approved-repos.json")
@@ -94,6 +99,23 @@ pub fn ensure_union_attrs(root: &Path) -> Result<bool, PyExc> {
     Ok(!plan.missing.is_empty())
 }
 
+/// Adds [`FOLDER_UNION_LINE`] to `<dir>/.gitattributes` unless it is there (whitespace collapsed),
+/// keeping the rest of the file; returns whether it changed anything. Refuses a symlinked or
+/// special file (`UnsafeTarget`) and never writes through it.
+pub fn ensure_folder_union_attr(dir: &Path) -> Result<bool, PyExc> {
+    let path = dir.join(".gitattributes");
+    let existing = fsx::read_regular(&path, None)?;
+    let text = String::from_utf8_lossy(&existing);
+    if splitlines(&text)
+        .into_iter()
+        .any(|l| split_ws(l).join(" ") == FOLDER_UNION_LINE)
+    {
+        return Ok(false);
+    }
+    fsx::append_line(&path, FOLDER_UNION_LINE)?;
+    Ok(true)
+}
+
 /// What [`ensure_union_attrs`] would do to `<root>/.gitattributes`; see [`plan_union_attrs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnionAttrsPlan {
@@ -148,9 +170,11 @@ fn missing_union_lines(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the commit `HEAD` of the repo at `root` has both [`UNION_LINES`] in its
-/// `.gitattributes`: a worktree or clone made from HEAD only has the rule then. `None` when that
-/// cannot be told (git missing or timed out, or no commit yet). Reads only; writes nothing.
+/// Whether the commit `HEAD` of the repo at `root` has a union rule for its memory indexes: both
+/// [`UNION_LINES`] in its `.gitattributes`, or else, for every index HEAD tracks, the root line
+/// that covers it or a `.gitattributes` beside it (the folder rule `save` writes). A worktree or
+/// clone made from HEAD only has the rule then. With no tracked index, only the root lines count.
+/// `None` when that cannot be told (git missing or timed out, or no commit yet). Reads only.
 pub fn union_rule_in_head(root: &Path, env: &Env, git: &dyn Git) -> Option<bool> {
     if git
         .run(env, root, &["rev-parse", "--verify", "-q", "HEAD"])?
@@ -160,11 +184,48 @@ pub fn union_rule_in_head(root: &Path, env: &Env, git: &dyn Git) -> Option<bool>
         return None;
     }
     let shown = git.run(env, root, &["show", "HEAD:.gitattributes"])?;
-    if shown.code != 0 {
+    let missing = if shown.code == 0 {
+        missing_union_lines(&String::from_utf8_lossy(&shown.stdout))
+    } else {
+        UNION_LINES.to_vec()
+    };
+    if missing.is_empty() {
+        return Some(true);
+    }
+    let args = [
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "HEAD",
+        "--",
+        ".claude/memory",
+        ".claude/agent-memory",
+    ];
+    let listed = match git.run(env, root, &args) {
+        Some(out) if out.code == 0 => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => return Some(false),
+    };
+    let files: Vec<&str> = listed.lines().collect();
+    let indexes: Vec<(&str, &str)> = files
+        .iter()
+        .filter_map(|f| index_dir_and_rule(f))
+        .collect();
+    if indexes.is_empty() {
         return Some(false);
     }
-    let text = String::from_utf8_lossy(&shown.stdout);
-    Some(missing_union_lines(&text).is_empty())
+    Some(indexes.iter().all(|(dir, rule)| {
+        !missing.contains(rule) || files.contains(&format!("{dir}/.gitattributes").as_str())
+    }))
+}
+
+/// For a tracked memory index, its folder and the [`UNION_LINES`] line that covers it.
+fn index_dir_and_rule(path: &str) -> Option<(&str, &'static str)> {
+    let dir = path.strip_suffix("/MEMORY.md")?;
+    if dir == ".claude/memory" {
+        return Some((dir, UNION_LINES[0]));
+    }
+    let agent = dir.strip_prefix(".claude/agent-memory/")?;
+    (!agent.is_empty() && !agent.contains('/')).then_some((dir, UNION_LINES[1]))
 }
 
 fn save_approved(data: &Map, env: &Env) -> Result<(), PyExc> {
