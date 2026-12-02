@@ -521,19 +521,535 @@ const COMMAND_ENV: &[&str] = &[
 /// Fail closed (controller ruling): words whose bash expansion the analysis does not model. `braces`: the
 /// segment had an unquoted `{`; `quoted_braces`: one of its words held a quoted or escaped `{`, `}` or `,`;
 /// `hidden_name`: the segment held a `$(...)` or a backtick, or is arithmetic text, or the text is not
-/// `plain_text`, so a `[` may follow a name the words do not show (`subscript_runs`).
-fn fail_closed(tokens: &[String], braces: bool, quoted_braces: bool, hidden_name: bool) -> bool {
+/// `plain_text`, so a `[` may follow a name the words do not show (`subscript_runs`). `data_at`: the index of
+/// the program word when it is one of `DATA_PROGRAMS` (`data_program_at`); a subscript shape in a word after it
+/// is `Closed::DataWords`, not `Closed::Shut`.
+fn fail_closed(
+    tokens: &[String],
+    braces: bool,
+    quoted_braces: bool,
+    hidden_name: bool,
+    data_at: Option<usize>,
+) -> Closed {
     if braces && mixed_braces(tokens, quoted_braces) {
-        return true;
+        return Closed::Shut;
+    }
+    if tokens.iter().any(|t| {
+        braces
+            && t.contains('{')
+            && (letter_sequence(t) || brace_item_space(t) || sequence_nested_comma(t))
+    }) {
+        return Closed::Shut;
     }
     // an array literal, `a=( [k]=v )`, has subscripts whatever precedes the `[`; so has a word that held a
     // substitution, which the lexer took out of the word (`$(f)[...]` is `[...]`)
     let any_name = hidden_name || tokens.iter().any(|t| t.contains("=("));
-    tokens.iter().any(|t| {
-        (braces
-            && t.contains('{')
-            && (letter_sequence(t) || brace_item_space(t) || sequence_nested_comma(t)))
-            || subscript_runs(t, any_name)
+    let shell_words = data_at.map_or(tokens.len(), |k| (k + 1).min(tokens.len()));
+    if tokens[..shell_words]
+        .iter()
+        .any(|t| subscript_runs(t, any_name))
+    {
+        Closed::Shut
+    } else if tokens[shell_words..]
+        .iter()
+        .any(|t| subscript_runs(t, any_name))
+    {
+        Closed::DataWords
+    } else {
+        Closed::Open
+    }
+}
+
+/// What `fail_closed` found in a segment's words.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum Closed {
+    /// Nothing the analysis does not model.
+    Open,
+    /// A subscript shape only in the arguments of a `DATA_PROGRAMS` program: too complex unless the whole
+    /// command keeps to `data_words_blocker` (`Ctx::data_words`).
+    DataWords,
+    /// Too complex.
+    Shut,
+}
+
+/// G0-FP (audit C): programs that take their arguments as data and never as shell names or code: an AWS
+/// `--query` (`Tags[?Key==\`run\`]`), a jq filter, a search pattern (`grep -E "['\"\`]x"`) and a `gh api` path
+/// and `--jq` filter hold `[` and backticks as plain text. bash and zsh evaluate a subscript (and run the
+/// substitution in it) only in a word the shell itself reads as a name or an arithmetic expression (`unset`,
+/// `declare`, `let`, `read`, `printf -v`, `[[ -v`, `(( ))`, an assignment to an integer variable); a word handed
+/// to another program as an argument is not read that way where it stands. It can still travel: the shell keeps
+/// the last argument in `$_` (and the variable `_`), and these programs print their arguments, so `$(...)`
+/// captures them. `data_words_blocker` therefore refuses every assignment, substitution and evaluating
+/// construct in such a command (review C1: `aws s3 ls 'a[$(cmd)]'; RANDOM=$_` ran `cmd`). `gh` counts only for
+/// `gh api`: other `gh` commands run aliases and extensions.
+const DATA_PROGRAMS: &[&str] = &["aws", "jq", "grep", "egrep", "fgrep", "rg"];
+
+/// The index of the program word of `tokens` when it is a `DATA_PROGRAMS` program written as a bare literal
+/// name, after nothing but `NAME=value` assignments, and no word up to it came from an expansion, a glob or a
+/// substitution (`holders`): so the shell runs that program, not one a value or an output names
+/// (`$(printf 'unset a[...] ;')aws`). A wrapper (`env`, `timeout`, `command`, `builtin`) before it is not
+/// read through.
+fn data_program_at(tokens: &[String], holders: &[Holder]) -> Option<usize> {
+    let k = tokens.iter().position(|t| !is_assignment(t))?;
+    if holders.iter().any(|h| h.index <= k) {
+        return None;
+    }
+    let data = DATA_PROGRAMS.contains(&tokens[k].as_str())
+        || (tokens[k] == "gh" && tokens.get(k + 1).is_some_and(|w| w == "api"));
+    data.then_some(k)
+}
+
+/// The programs a command may run when a `DATA_PROGRAMS` argument holds a subscript shape
+/// (`data_words_blocker`): each prints, searches or reads data and reads no word, no line of its input and no
+/// value as a shell name, arithmetic or a command. Not `printf` (zsh evaluates a `%d` argument as arithmetic),
+/// not `sed` (`e` runs its pattern space) or `awk` (`system`), not `read`, a shell, `eval`, `[`, `test`,
+/// `export` or any builtin that sets or reads a name; and none of them behind `xargs` or `parallel`.
+const QUIET_PROGRAMS: &[&str] = &[
+    "aws", "jq", "grep", "egrep", "fgrep", "rg", "echo", "cat", "ls", "cd", "head", "tail", "cut",
+    "sort", "uniq", "wc", "tr", "date", "curl", "true", "sleep",
+];
+
+/// G0-FP (audit C): what keeps a command whose only subscript shapes are in the arguments of `DATA_PROGRAMS`
+/// programs (`Ctx::data_words`) too complex, named for the block line, or `None` when nothing in it can carry
+/// such a word into a place the shell evaluates. The carriers are `$_` and the variable `_` (the last
+/// argument of the command before), a loop variable, and a program's printed output captured by a
+/// substitution; the places are arithmetic, an assignment to an integer variable (`RANDOM`, `OPTIND`, any
+/// `declare -i` name: its value is evaluated, `RANDOM=_` included), `${...}`, a zsh `$name[` subscript and every
+/// builtin that reads a name. So the command must have: no arithmetic (`arith`), no substitution (`substituted`,
+/// `<(`, `>(`), no `${`, no `$_`, no `for` or `select` loop, no `$name[`, no function definition; every entry
+/// (and alternate reading) runs a `QUIET_PROGRAMS` program by its bare name (`gh` only as `gh api`), not behind
+/// `xargs` or `parallel`; and every assignment (on its own, before a program, or an `export` word) has a
+/// name that is not special and a quote-free value of plain characters with no `_`, `$`, backtick or bracket
+/// (`plain_assignment`, `quoted_assignment`). An allowlist: anything else keeps the command too complex.
+pub(crate) fn data_words_blocker(
+    command: &str,
+    entries: &[Entry],
+    alternates: &[Entry],
+    arith: bool,
+    substituted: bool,
+) -> Option<String> {
+    let found = |what: &str| Some(what.to_string());
+    if arith {
+        return found("arithmetic (`$((...))`, `((...))`, `let` or `$[...]`)");
+    }
+    if substituted || command.contains("<(") || command.contains(">(") {
+        return found("a command substitution");
+    }
+    if command.contains("${") {
+        return found("a `${...}` expansion");
+    }
+    if command.contains("$_") {
+        return found("`$_` (the last argument of the command before)");
+    }
+    if command
+        .split(|c: char| c.is_whitespace() || ";&|(){}".contains(c))
+        .any(|w| w == "for" || w == "select")
+    {
+        return found("a `for` or `select` loop");
+    }
+    if command.contains("function") || defines_function(command) {
+        return found("a function definition");
+    }
+    if param_subscript(command) {
+        return found("a `$name[...]` subscript");
+    }
+    if quoted_assignment(command) {
+        return found("a variable assignment with a quoted value");
+    }
+    for e in entries.iter().chain(alternates) {
+        let prog = e.prog.as_str();
+        let program_at = e.raw.len().saturating_sub(e.args.len() + 1);
+        let before = &e.raw[..if prog.is_empty() {
+            e.raw.len()
+        } else {
+            program_at
+        }];
+        if before
+            .iter()
+            .any(|w| matches!(prog_name(w).as_str(), "xargs" | "parallel"))
+        {
+            return found("a program run by `xargs` or `parallel`");
+        }
+        let exported = if prog == "export" {
+            e.args.as_slice()
+        } else {
+            &[]
+        };
+        for word in before.iter().chain(exported) {
+            match assignment_parts(word) {
+                Some((name, _)) if !plain_assignment(word) => {
+                    return Some(format!("the assignment to `{name}`"));
+                }
+                Some(_) => {}
+                None if prog.is_empty() || prog == "export" => {
+                    return found("a shell construct");
+                }
+                None => {}
+            }
+        }
+        if prog.is_empty() || prog == "export" {
+            continue;
+        }
+        let quiet = e.prog_path == e.prog
+            && match prog {
+                "gh" => e.args.first().is_some_and(|a| a == "api"),
+                _ => QUIET_PROGRAMS.contains(&prog),
+            };
+        if !quiet {
+            return Some(format!("the command `{}`", e.prog_path));
+        }
+    }
+    None
+}
+
+/// Review C1 and I1: variables bash or zsh treat as integers with no `declare -i`, so an assignment evaluates
+/// its value as arithmetic, and a subscript in it runs its substitution (`RANDOM=$_`, `OPTIND=_`,
+/// `RANDOM=$(cat t)` with `a[$(cmd)]` in `t` all ran `cmd` in bash 5.2).
+const INTEGER_SPECIALS: &[&str] = &[
+    "RANDOM",
+    "SRANDOM",
+    "OPTIND",
+    "OPTERR",
+    "HISTCMD",
+    "SECONDS",
+    "LINENO",
+    "HISTSIZE",
+    "HISTFILESIZE",
+    "COLUMNS",
+    "LINES",
+    "TMOUT",
+    "MAILCHECK",
+    "SHLVL",
+    "EPOCHSECONDS",
+    "KEYTIMEOUT",
+    "LISTMAX",
+    "PERIOD",
+    "SAVEHIST",
+    "DIRSTACKSIZE",
+    "LOGCHECK",
+    "TRY_BLOCK_ERROR",
+    "TRY_BLOCK_INTERRUPT",
+    "ZSH_SUBSHELL",
+    "ERRNO",
+    "TTYIDLE",
+    // re-review R1: zsh's user and group ids, call depth, argument count and line speed, bash's subshell pid
+    "UID",
+    "EUID",
+    "GID",
+    "EGID",
+    "FUNCNEST",
+    "ARGC",
+    "PPID",
+    "BAUD",
+    "BASHPID",
+    "EPOCHREALTIME",
+];
+
+/// `word` as an assignment, `NAME=value` or `NAME+=value`: its name and its value.
+fn assignment_parts(word: &str) -> Option<(&str, &str)> {
+    let (name, value) = word.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let mut bytes = name.bytes();
+    let first = bytes.next()?;
+    ((first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then_some((name, value))
+}
+
+/// Review C1: names the shells or the programs they start read as more than a string (search paths, prompts,
+/// hooks, startup files, pagers and editors a program runs, preloaded libraries), refused beside a data word.
+/// Names starting with `BASH`, `ZSH` or `_` are refused too (`special_name`).
+const SHELL_SPECIALS: &[&str] = &[
+    "IFS",
+    "PATH",
+    "path",
+    "CDPATH",
+    "cdpath",
+    "FPATH",
+    "fpath",
+    "MANPATH",
+    "manpath",
+    "module_path",
+    "MODULE_PATH",
+    "ENV",
+    "HOME",
+    "PWD",
+    "OLDPWD",
+    "PS1",
+    "PS2",
+    "PS3",
+    "PS4",
+    "PROMPT",
+    "PROMPT2",
+    "PROMPT3",
+    "PROMPT4",
+    "RPROMPT",
+    "RPS1",
+    "RPROMPT2",
+    "RPS2",
+    "PROMPT_COMMAND",
+    "SHELLOPTS",
+    "GLOBIGNORE",
+    "FIGNORE",
+    "histchars",
+    "HISTCHARS",
+    "HISTFILE",
+    "HISTCONTROL",
+    "HISTIGNORE",
+    "argv",
+    "ARGV0",
+    "status",
+    "pipestatus",
+    "options",
+    "parameters",
+    "psvar",
+    "watch",
+    "WATCH",
+    "NULLCMD",
+    "READNULLCMD",
+    "TMPPREFIX",
+    "TMPDIR",
+    "FCEDIT",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "AWS_PAGER",
+    "GH_PAGER",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "RIPGREP_CONFIG_PATH",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "RUBYOPT",
+];
+
+/// Review C1: a name a data word must not be assigned to, beside `INTEGER_SPECIALS` and `SHELL_SPECIALS`:
+/// one starting with `BASH`, `ZSH` or `_`. When in doubt, refuse.
+fn special_name(name: &str) -> bool {
+    INTEGER_SPECIALS.contains(&name)
+        || SHELL_SPECIALS.contains(&name)
+        || name.starts_with("BASH")
+        || name.starts_with("ZSH")
+        || name.starts_with('_')
+}
+
+/// `data_words_blocker`: an assignment that cannot carry a data word into arithmetic, a hook or a search
+/// path. Its name is not special (`special_name`), and its value is plain characters
+/// (`[A-Za-z0-9./:,+@%=-]`): no `$`, backtick, bracket or quote, and no `_`, so it names neither the variable
+/// `_` nor one a loop set. A quote in the written word is refused by `quoted_assignment`, since the entries
+/// hold words after quote removal.
+fn plain_assignment(word: &str) -> bool {
+    assignment_parts(word).is_some_and(|(name, value)| {
+        !special_name(name)
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"./:,+@%=-".contains(&c))
+    })
+}
+
+/// Review C1: `command` holds, outside quotes, a word that starts as an assignment (`NAME=` or `NAME+=`, at
+/// the start of the text or after a blank or one of `;&|(){}`) and has a quote or a backslash before it
+/// ends: an assignment that is not a quote-free literal word (`F="x"`, `F=a'b'`). Also true for an argument
+/// written that way (`--filters Name="x"`), which then only keeps the command too complex.
+fn quoted_assignment(command: &str) -> bool {
+    let b = command.as_bytes();
+    let separator = |c: u8| c.is_ascii_whitespace() || b";&|(){}<>".contains(&c);
+    let mut k = 0;
+    let mut word_start = true;
+    while k < b.len() {
+        let c = b[k];
+        if c == b'\'' || c == b'"' {
+            // a quoted region not at a word start: skip it
+            let close = (k + 1..b.len())
+                .find(|&j| b[j] == c && (c == b'\'' || b[j - 1] != b'\\'))
+                .unwrap_or(b.len());
+            k = close + 1;
+            word_start = false;
+            continue;
+        }
+        if c == b'\\' {
+            k += 2;
+            word_start = false;
+            continue;
+        }
+        if separator(c) {
+            k += 1;
+            word_start = true;
+            continue;
+        }
+        if word_start && (c.is_ascii_alphabetic() || c == b'_') {
+            let mut j = k;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'+') {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'=') {
+                let end = (j + 1..b.len())
+                    .find(|&i| separator(b[i]))
+                    .unwrap_or(b.len());
+                if b[j + 1..end]
+                    .iter()
+                    .any(|c| matches!(c, b'\'' | b'"' | b'\\'))
+                {
+                    return true;
+                }
+            }
+            k = j.max(k + 1);
+            word_start = false;
+            continue;
+        }
+        k += 1;
+        word_start = false;
+    }
+    false
+}
+
+/// Review C1 and I1: the value of an assignment to an integer variable is evaluated as arithmetic, so only
+/// digits and signs are proven to run nothing (`RANDOM=_` reads the variable `_`, `RANDOM=x` reads `x`).
+fn arithmetic_literal(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|c| c.is_ascii_digit() || c == b'+' || c == b'-')
+}
+
+/// Review I1: a command that makes names integer variables: `declare`, `typeset`, `local`, `readonly` or
+/// `export` with an `i` (or zsh's `E`, `F`) among its option letters, and zsh's `integer` and `float`.
+/// Re-review R1: also a bash nameref (`declare -n`, `typeset -n`, `local -n`): `declare -n r=RANDOM; r=$(cat
+/// t)` assigns `RANDOM` through `r`, so every assignment after it is held to the integer rule.
+fn declares_integer(prog: &str, args: &[String]) -> bool {
+    let options = |a: &&String| a.starts_with('-') || a.starts_with('+');
+    matches!(prog, "integer" | "float")
+        || (matches!(
+            prog,
+            "declare" | "typeset" | "local" | "readonly" | "export"
+        ) && args
+            .iter()
+            .filter(options)
+            .any(|a| a[1..].contains(['i', 'E', 'F'])))
+        || (matches!(prog, "declare" | "typeset" | "local")
+            && args.iter().filter(options).any(|a| a[1..].contains('n')))
+}
+
+/// Review I1: a builtin that sets a name from what it reads or is given at run time (`read`, `mapfile`,
+/// `readarray`, `getopts`, zsh's `vared` and `zparseopts`, `printf -v`, zsh's `print -v`): into a name made an
+/// integer, the value is evaluated as arithmetic.
+fn sets_name_from_input(prog: &str, args: &[String]) -> bool {
+    match prog {
+        "read" | "mapfile" | "readarray" | "getopts" | "vared" | "zparseopts" => true,
+        "printf" | "print" => args
+            .iter()
+            .take_while(|a| a.starts_with('-') && a.as_str() != "--")
+            .any(|a| a.contains('v')),
+        _ => false,
+    }
+}
+
+/// Re-review R1: the names a `sets_name_from_input` builtin sets, as (index in `args`, name): every operand of
+/// `read` (and its `-a` array), the one operand of `mapfile` and `readarray`, the second operand of `getopts`,
+/// the `-v` name of `printf` and `print`, and every word of zsh's `vared` and `zparseopts`. An option's value
+/// written in the same word (`-vRANDOM`, `-aRANDOM`) is read as the name after the letter.
+fn input_targets<'a>(prog: &str, args: &'a [String]) -> Vec<(usize, &'a str)> {
+    // the option letters of each builtin that take a value, and the one whose value is a name
+    let (valued, naming): (&str, Option<char>) = match prog {
+        "read" => ("dinNptu", Some('a')),
+        "mapfile" | "readarray" => ("dnOsuCc", None),
+        "printf" | "print" => ("", Some('v')),
+        "getopts" => ("", None),
+        "vared" | "zparseopts" => {
+            return args.iter().map(String::as_str).enumerate().collect();
+        }
+        _ => return Vec::new(),
+    };
+    let mut targets = Vec::new();
+    let mut operands = Vec::new();
+    let mut k = 0;
+    let mut options = true;
+    while k < args.len() {
+        let a = args[k].as_str();
+        if options && a == "--" {
+            options = false;
+        } else if options && a.len() > 1 && a.starts_with('-') {
+            for (at, letter) in a.char_indices().skip(1) {
+                let rest = &a[at + letter.len_utf8()..];
+                if Some(letter) == naming {
+                    if rest.is_empty() {
+                        if let Some(next) = args.get(k + 1) {
+                            targets.push((k + 1, next.as_str()));
+                        }
+                        k += 1;
+                    } else {
+                        targets.push((k, rest));
+                    }
+                    break;
+                }
+                if valued.contains(letter) {
+                    k += usize::from(rest.is_empty());
+                    break;
+                }
+            }
+        } else {
+            // printf and print stop reading options at their format; their operands are values
+            if matches!(prog, "printf" | "print") {
+                break;
+            }
+            options = false;
+            operands.push((k, a));
+        }
+        k += 1;
+    }
+    match prog {
+        "read" => targets.extend(operands),
+        "mapfile" | "readarray" => targets.extend(operands.first().copied()),
+        "getopts" => targets.extend(operands.get(1).copied()),
+        _ => {}
+    }
+    targets
+}
+
+/// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
+/// like one (which then only keeps the command too complex).
+fn defines_function(command: &str) -> bool {
+    command.match_indices('(').any(|(at, _)| {
+        command[at + 1..]
+            .trim_start_matches([' ', '\t', '\n'])
+            .starts_with(')')
+    })
+}
+
+/// `command` holds a `$` and a name or a special parameter followed by `[` (`$a[1]`, `$@[x]`): zsh reads a
+/// subscript there and evaluates it as arithmetic.
+fn param_subscript(command: &str) -> bool {
+    let b = command.as_bytes();
+    b.iter().enumerate().any(|(at, &c)| {
+        if c != b'$' {
+            return false;
+        }
+        let mut j = at + 1;
+        match b.get(j) {
+            Some(n) if n.is_ascii_alphabetic() || *n == b'_' => {
+                while b
+                    .get(j)
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || *n == b'_')
+                {
+                    j += 1;
+                }
+            }
+            Some(n) if n.is_ascii_digit() || b"@*#?$!-".contains(n) => j += 1,
+            _ => return false,
+        }
+        b.get(j) == Some(&b'[')
     })
 }
 
@@ -868,6 +1384,13 @@ fn subscript_opens(b: &[u8], j: usize, any_name: bool) -> bool {
             b'_' | b']' | b'}' | b')' | b'`' | b'$' | b'*' | b'?' | b'='
         )
         || (matches!(p, b'@' | b'#' | b'-' | b'!') && j >= 2 && b[j - 2] == b'$')
+}
+
+/// G0-FP (audit C): `r` sends output to a literal file or descriptor (`> out.txt`, `>> log`, `2>&1`): `>`,
+/// `>>` or `>&` and a target of plain literal characters. No input redirect (`<`, a here-string, a heredoc),
+/// so it is not a zsh numeric glob (`c<1-5>`) the lexer misread, and no `>|` or `&>` form.
+fn output_redirect(r: &Redirect) -> bool {
+    matches!(r.op.as_str(), ">" | ">>" | ">&") && literal_call_word(&r.target)
 }
 
 /// `runs_written_file`: `r` writes a file named by its target. `>&N`, `>&N-` and `>&-` (`2>&1`) duplicate or
@@ -1377,6 +1900,20 @@ pub(crate) struct Ctx<'a> {
     pub(crate) prefix_names: HashSet<&'static str>,
     /// PE-4: the text of every arithmetic context lexed (`LexInfo::arith_texts`).
     pub(crate) arith_texts: Vec<String>,
+    /// G0-FP (audit C): a segment's only subscript shapes were in the arguments of a `DATA_PROGRAMS`
+    /// program (`Closed::DataWords`); too complex unless the whole command keeps to `data_words_blocker`.
+    pub(crate) data_words: bool,
+    /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`).
+    pub(crate) substituted: bool,
+    /// Review I1: a command made names integer variables (`declares_integer`).
+    pub(crate) integer_declared: bool,
+    /// Review I1: the first assignment whose value is not digits and signs only, or came from an expansion, or
+    /// the first command that sets a name from its input (`sets_name_from_input`), named for the block line;
+    /// too complex beside `integer_declared`, since such a name's value is evaluated as arithmetic.
+    pub(crate) nonliteral_assignment: Option<String>,
+    /// Review I1: the first assignment to one of `INTEGER_SPECIALS` that made the command unproven, named for
+    /// the block line.
+    pub(crate) integer_stop: Option<String>,
     /// Carve-out (d): the host variables the caller vouches for (`analyze_with_vars`); `None` for atl.
     pub(crate) path_vars: Option<&'a dyn PathVars>,
     /// Carve-out (d): the host variables read through, by name (`read_path_vars`); the analysis stands
@@ -1424,6 +1961,11 @@ impl<'a> Ctx<'a> {
             function_calls: Vec::new(),
             prefix_names: HashSet::new(),
             arith_texts: Vec::new(),
+            data_words: false,
+            substituted: false,
+            integer_declared: false,
+            nonliteral_assignment: None,
+            integer_stop: None,
             path_vars: None,
             path_var_used: BTreeMap::new(),
         }
@@ -2526,14 +3068,26 @@ impl<'a> Ctx<'a> {
         if !self.spend(1 + 2 * size) {
             return None;
         }
-        if fail_closed(
+        // G0-FP (audit C): a segment with no substitution may run a data program whose arguments the shell
+        // never evaluates
+        let data_at = if subst || arith {
+            None
+        } else {
+            data_program_at(&tokens, &holders)
+        };
+        match fail_closed(
             &tokens,
             self.braces,
             self.quoted_braces,
             subst || arith || !self.plain,
+            data_at,
         ) {
-            self.halt();
-            return None;
+            Closed::Shut => {
+                self.halt();
+                return None;
+            }
+            Closed::DataWords => self.data_words = true,
+            Closed::Open => {}
         }
         // carve-out (d): a `"$NAME"` word of a host variable, read as the file it names
         let (tokens, holders, path_reads) = match self.path_vars {
@@ -2612,12 +3166,14 @@ impl<'a> Ctx<'a> {
         let args: Vec<String> = cmd.get(1..).map(<[String]>::to_vec).unwrap_or_default();
         // the command's words are the literal text written: no word held a parameter, a substitution, an
         // unquoted glob or a brace, the program and its arguments are the last words as they stand, and
-        // nothing adds arguments at run time (`xargs`), and no redirect or here-string anywhere in the segment:
-        // the lexer takes zsh's numeric glob `c<1-5>` for two redirects and drops the words they swallow; and no
-        // unquoted paren anywhere in the text: it ends the segment, but zsh reads `(-o|-x)` as one word's glob
+        // nothing adds arguments at run time (`xargs`), and no input redirect or here-string anywhere in the
+        // segment: the lexer takes zsh's numeric glob `c<1-5>` for two redirects and drops the words they
+        // swallow (audit C: output to a literal file or descriptor, `2>&1` or `> out.txt`, has no `<`, so it is
+        // no numeric glob); and no unquoted paren anywhere in the text: it ends the segment, but zsh reads
+        // `(-o|-x)` as one word's glob
         let literal_command = !had_holders
             && !self.parens
-            && redirs.is_empty()
+            && redirs.iter().all(output_redirect)
             && self.group_texts(group).is_empty()
             && !subst
             && !arith
@@ -2642,11 +3198,80 @@ impl<'a> Ctx<'a> {
             .take(result)?
             .is_some_and(|(w, _)| !TEST_BRACKETS.contains(&w.as_str()) && !element_assignment(&w));
         let prefix = &words[..words.len().saturating_sub(cmd.len())];
-        let unproven = (program.is_some() && !positional_program && carved.is_none())
+        // G0-FP (audit C): a nested subscript shape in a data program's arguments is data, like the plain
+        // one `fail_closed` read (`jq '.a[.b == "`x`"]'`); the whole command is then held to
+        // `data_words_blocker`
+        let shell_words = data_at.map_or(tokens.len(), |k| (k + 1).min(tokens.len()));
+        if tokens[shell_words..]
+            .iter()
+            .any(|t| nested_subscript_runs(t))
+        {
+            self.data_words = true;
+        }
+        self.substituted |= subst;
+        // Review C1 and I1: an assignment to an integer variable evaluates its value as arithmetic, where a
+        // subscript runs its substitution (`RANDOM=$(cat t)`, `OPTIND=$_`, `RANDOM=_`): such a value must be
+        // digits and signs written in the text. The assignments are the words before the program and the
+        // `NAME=value` words of `export`, `declare` and the like.
+        let exporter = matches!(
+            prog.as_str(),
+            "export" | "declare" | "typeset" | "local" | "readonly" | "integer" | "float"
+        );
+        let program_at = words.len().saturating_sub(cmd.len());
+        let assigned = prefix.iter().enumerate().chain(
+            args.iter()
+                .enumerate()
+                .filter(|_| exporter)
+                .map(|(j, w)| (program_at + 1 + j, w)),
+        );
+        let mut integer_unproven = false;
+        for (k, word) in assigned {
+            let Some((name, value)) = assignment_parts(word) else {
+                continue;
+            };
+            let literal = arithmetic_literal(value)
+                && words.len() == tokens.len()
+                && !holders.iter().any(|h| h.index == k)
+                && !(subst && value.is_empty());
+            if !literal {
+                self.nonliteral_assignment
+                    .get_or_insert_with(|| format!("the assignment to `{name}`"));
+                if INTEGER_SPECIALS.contains(&name) {
+                    integer_unproven = true;
+                    self.integer_stop
+                        .get_or_insert_with(|| format!("the assignment to `{name}`"));
+                }
+            }
+        }
+        self.integer_declared |= declares_integer(&prog, &args);
+        if sets_name_from_input(&prog, &args) {
+            self.nonliteral_assignment
+                .get_or_insert_with(|| format!("the command `{prog}`"));
+            // Re-review R1: a name it sets that is an integer variable (`read -r RANDOM < t`, `mapfile -t
+            // RANDOM < t`), or that comes from an expansion, gets its value evaluated as arithmetic
+            for (j, name) in input_targets(&prog, &args) {
+                let dynamic = words.len() != tokens.len()
+                    || holders.iter().any(|h| h.index == program_at + 1 + j);
+                if dynamic || INTEGER_SPECIALS.contains(&name) {
+                    integer_unproven = true;
+                    self.integer_stop.get_or_insert_with(|| {
+                        if dynamic {
+                            format!("the command `{prog}` setting a name from an expansion")
+                        } else {
+                            format!("the command `{prog}` setting `{name}`")
+                        }
+                    });
+                }
+            }
+        }
+        let unproven = integer_unproven
+            || (program.is_some() && !positional_program && carved.is_none())
             || globbed
             || value_code_words(&prog, &args, &tokens)
             || renames_program(&prog, &args, &tokens)
-            || tokens.iter().any(|t| nested_subscript_runs(t))
+            || tokens[..shell_words]
+                .iter()
+                .any(|t| nested_subscript_runs(t))
             || runs_unread_command(&prog, &args)
             || sets_hook_variable(prefix, &prog, &args);
         // an integer sequence is allowed after the program word only: before it, or as it, it could form one

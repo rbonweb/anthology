@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use crate::collect::{
-    Ctx, calls_only_direct, evaluates_values, prefixes_allowed, sets_positionals, unseen_values,
-    with_path_regexes,
+    Ctx, calls_only_direct, data_words_blocker, evaluates_values, prefixes_allowed,
+    sets_positionals, unseen_values, with_path_regexes,
 };
 use crate::lexer::{Group, GroupId, Reading, Redirect, Work};
 use crate::limits::{Limits, extra_limit, work_limit};
@@ -61,6 +61,12 @@ pub struct Analysis {
     pub incomplete: bool,
     pub alternates: Vec<Entry>,
     pub halt_cause: Option<Opaque>,
+    /// Audit C: the construct that kept the command too complex, named for the guard's block line, when it
+    /// is one of two: something that could carry a subscript shape from a data program's arguments to a place
+    /// the shell evaluates (`aws s3 ls 'a[...]'; unset x` names "the command `unset`"), or an assignment to
+    /// an integer variable from a value that is not digits (`RANDOM=$(cat t)`). `incomplete` is then set.
+    /// Additive, like `halt_cause`.
+    pub named_stop: Option<String>,
 }
 
 /// `analyze()` with explicit limits (a test lowers `backtrack_limit`).
@@ -108,13 +114,34 @@ fn run(
         // other way, or a function so read run some other way; carve-out (a): a directory prefix read through
         // in a command outside the allowlist; PE-4: a value the analysis cannot see, with anything evaluated as
         // an expression or subscript
+        // G0-FP (audit C): a subscript shape in a data program's arguments, in a command that could carry
+        // it to a place the shell evaluates
+        let data_words_stop = if ctx.data_words {
+            data_words_blocker(
+                command,
+                &ctx.entries,
+                &ctx.alternates,
+                !ctx.arith_texts.is_empty(),
+                ctx.substituted,
+            )
+        } else {
+            None
+        };
         let unproven = ctx.unproven
             || (ctx.positional && sets_positionals(&ctx.entries))
             || !calls_only_direct(&ctx.entries, &ctx.alternates, &ctx.function_calls)
             || (!ctx.prefix_names.is_empty()
                 && !prefixes_allowed(command, &ctx.entries, &ctx.prefix_names))
             || (unseen_values(&ctx.entries)
-                && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty()));
+                && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty()))
+            || data_words_stop.is_some()
+            // review I1: a name made an integer, and an assignment whose value is not digits and signs (or a
+            // name set from input)
+            || (ctx.integer_declared && ctx.nonliteral_assignment.is_some());
+        let integer_stop = ctx
+            .integer_stop
+            .or_else(|| ctx.nonliteral_assignment.filter(|_| ctx.integer_declared));
+        let named_stop = data_words_stop.or(integer_stop);
         let analysis = Analysis {
             entries: ctx.entries,
             groups: ctx.groups,
@@ -122,6 +149,7 @@ fn run(
             alternates: ctx.alternates,
             // only a stop names a cause (`incomplete` is then set too)
             halt_cause: ctx.halt_cause,
+            named_stop,
         };
         (analysis, ctx.path_var_used)
     })

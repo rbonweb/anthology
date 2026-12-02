@@ -535,7 +535,22 @@ fn psql_setting(word: &str) -> bool {
 /// shell), and none that expansion could bring (`$`, a backtick, `~`, zsh's `^` and `#`). A `*`, `?` or
 /// `[` is the SQL's own: the caller has seen that no word of the command held an unquoted one.
 fn psql_value_is_data(value: &str) -> bool {
-    !value.contains(['\\', '$', '`', '~', '^', '#'])
+    !value.contains(['\\', '$', '`', '~', '^', '#']) || psql_describe(value)
+}
+
+/// G0-FP (audit C): a `psql -c` value that is one describe command and nothing else (`\d plans`, `\dt+`,
+/// `\d+ public.users`): psql answers it with a catalog query and starts no shell, file or program. psql reads
+/// further backslash commands after a command's arguments (`\d t \! cmd`), so the value is `\d`, then letters
+/// or `+`, then at most one space and one plain name.
+fn psql_describe(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("\\d") else {
+        return false;
+    };
+    let (flags, name) = rest.split_once(' ').unwrap_or((rest, ""));
+    flags.bytes().all(|c| c.is_ascii_alphabetic() || c == b'+')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
 }
 
 /// `_script_starts` within a budget (each start found costs one unit too): `None` when it ran out.
