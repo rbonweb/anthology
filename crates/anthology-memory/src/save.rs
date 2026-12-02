@@ -2,8 +2,9 @@
 //! `memory_sync.save_note` (plan §3.6, GC-12).
 //!
 //! It writes `<root>/.claude/agent-memory/anthology-<agent>/<type>-<slug>.md` and regenerates
-//! that folder's `MEMORY.md`. Only validated parts build the path, so no argument reaches
-//! outside the agent's folder; symlinks are never written through; an existing note needs
+//! that folder's `MEMORY.md`, beside which it keeps the folder's union-merge rule
+//! (`approve::ensure_folder_union_attr`). Only validated parts build the path, so no argument
+//! reaches outside the agent's folder; symlinks are never written through; an existing note needs
 //! `replace`. Secrets (privacy's `SECRET_PATTERNS`, and the values of secret-named environment
 //! variables) and personal data (the privacy scan) are refused before anything is written, and
 //! the refusal names the kind, never the text. Every message is verbatim from `memory_sync.py`.
@@ -22,6 +23,7 @@ use anthology_pycompat::path::realpath;
 use anthology_pycompat::pyerr::PyExc;
 use anthology_pycompat::str as pystr;
 
+use crate::approve::ensure_folder_union_attr;
 use crate::notes::{REPO_EXCLUDE, USER_REASON};
 use crate::privacy::{self, Finding, PrivacyDeps};
 use crate::render::{Budget, DEFAULT_BUDGET, try_list_notes};
@@ -581,6 +583,8 @@ fn write_note(
     let index_warning = (deps.regenerate_index)(&dir, DEFAULT_BUDGET, REPO_EXCLUDE)
         .err()
         .map(|e| e.py_str());
+    // Best effort: the rule only spares a merge conflict, so a refusal never fails the save.
+    let _ = ensure_folder_union_attr(&dir);
     Ok(Saved {
         action: action.to_string(),
         relative,
@@ -691,6 +695,7 @@ pub fn reindex(
                 strerror(&e)
             ))
         })?;
+        let _ = ensure_folder_union_attr(&dir);
         done.push((rel(&dir.join("MEMORY.md"), &root), wrote));
     }
     Ok(done)

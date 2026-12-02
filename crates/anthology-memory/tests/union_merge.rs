@@ -6,28 +6,49 @@
 //! Without the rule both branches add a line at the same place and git stops with a conflict,
 //! including the add/add case where the index did not exist on the base. With the rule git keeps
 //! both lines.
+//!
+//! The rule comes two ways: setup's lines in the root `.gitattributes`, and the one line `save`
+//! and `reindex` keep in a `.gitattributes` beside each index they write. The folder rule needs no
+//! setup and travels with the notes an agent commits, so a repo that never committed setup's
+//! change merges cleanly too. The root-rule cases strip the folder rule to test the root alone.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anthology_core::git::RealGit;
-use anthology_memory::approve::{UNION_LINES, approve, ensure_union_attrs};
+use anthology_memory::approve::{FOLDER_UNION_LINE, UNION_LINES, approve, ensure_union_attrs};
 use anthology_memory::save::save_note;
 use anthology_testkit::mem::{MemCase, needs_git, try_git};
 use anthology_testkit::run::Output;
 
 const AGENT_INDEX: &str = ".claude/agent-memory/anthology-implementer/MEMORY.md";
+const AGENT_ATTRS: &str = ".claude/agent-memory/anthology-implementer/.gitattributes";
 const REPO_INDEX: &str = ".claude/memory/MEMORY.md";
+const REPO_ATTRS: &str = ".claude/memory/.gitattributes";
 
 /// How the rule gets into the repo.
 #[derive(Clone, Copy, PartialEq)]
 enum Rule {
-    /// Not at all: the situation before the fix.
+    /// Not at all: every save's folder rule is removed, as an older `save` never wrote one.
     None,
-    /// Added and committed on the base commit, as a user who commits setup's change has it.
+    /// Setup's root rule, added and committed on the base commit; no folder rule.
     Committed,
-    /// In the merging checkout's working tree only, never committed.
+    /// Setup's root rule in the merging checkout's working tree only, never committed; no folder
+    /// rule.
     WorkingTreeOnly,
+    /// Only the folder rule each save writes: no setup at all.
+    Saved,
+    /// An index committed on the base by an older `save` (no folder rule), then each branch saves
+    /// with this one: a repo from before the fix.
+    SavedAfterUpgrade,
+}
+
+/// Removes the folder rule `save` wrote, as an older `save` would have left the folder.
+fn strip_folder_rule(root: &Path) {
+    let attrs = root.join(AGENT_ATTRS);
+    if attrs.exists() {
+        fs::remove_file(attrs).unwrap();
+    }
 }
 
 fn save(case: &MemCase, root: &Path, slug: &str) {
@@ -56,17 +77,24 @@ fn merge_two_agents(case: &MemCase, rule: Rule, base_note: bool) -> (PathBuf, Ou
     if rule == Rule::Committed {
         assert!(ensure_union_attrs(&root).expect("attrs"));
     }
+    // Every case but the two save cases tests a repo with no folder rule.
+    let strip = !matches!(rule, Rule::Saved | Rule::SavedAfterUpgrade);
     if base_note {
         save(case, &root, "base-note");
+        if strip || rule == Rule::SavedAfterUpgrade {
+            strip_folder_rule(&root);
+        }
     }
     case.commit_all(&root, "base");
-    case.git(&root, &["checkout", "-q", "-b", "one"]);
-    save(case, &root, "note-one");
-    case.commit_all(&root, "one");
-    case.git(&root, &["checkout", "-q", "base"]);
-    case.git(&root, &["checkout", "-q", "-b", "two"]);
-    save(case, &root, "note-two");
-    case.commit_all(&root, "two");
+    for (branch, from) in [("one", "base"), ("two", "base")] {
+        case.git(&root, &["checkout", "-q", from]);
+        case.git(&root, &["checkout", "-q", "-b", branch]);
+        save(case, &root, &format!("note-{branch}"));
+        if strip {
+            strip_folder_rule(&root);
+        }
+        case.commit_all(&root, branch);
+    }
     case.git(&root, &["checkout", "-q", "one"]);
     if rule == Rule::WorkingTreeOnly {
         assert!(ensure_union_attrs(&root).expect("attrs"));
@@ -155,6 +183,141 @@ fn a_rule_only_in_the_merging_working_tree_is_enough() {
     let case = MemCase::new();
     let (root, merged) = merge_two_agents(&case, Rule::WorkingTreeOnly, true);
     assert_both_lines_kept(&root, &merged);
+}
+
+#[test]
+fn with_no_setup_two_agents_saving_merge_add_add() {
+    if !needs_git() {
+        return;
+    }
+    let case = MemCase::new();
+    let (root, merged) = merge_two_agents(&case, Rule::Saved, false);
+    assert_both_lines_kept(&root, &merged);
+    assert!(!root.join(".gitattributes").exists());
+}
+
+#[test]
+fn with_no_setup_two_agents_saving_merge_modify_modify() {
+    if !needs_git() {
+        return;
+    }
+    let case = MemCase::new();
+    let (root, merged) = merge_two_agents(&case, Rule::Saved, true);
+    assert_both_lines_kept(&root, &merged);
+}
+
+#[test]
+fn a_repo_from_before_the_fix_merges_once_both_branches_saved() {
+    if !needs_git() {
+        return;
+    }
+    let case = MemCase::new();
+    let (root, merged) = merge_two_agents(&case, Rule::SavedAfterUpgrade, true);
+    assert_both_lines_kept(&root, &merged);
+    assert_eq!(
+        fs::read_to_string(root.join(AGENT_ATTRS)).unwrap(),
+        format!("{FOLDER_UNION_LINE}\n")
+    );
+}
+
+mod folder_rule {
+    //! `save` and `reindex` keep `MEMORY.md merge=union` in a `.gitattributes` beside the index.
+    use super::*;
+    use anthology_memory::save::{ReindexTarget, SaveDeps, reindex, save_repo_note_with};
+
+    fn merge_attr(case: &MemCase, root: &Path, path: &str) -> String {
+        let out = case.git(root, &["check-attr", "merge", "--", path]);
+        out.stdout_text().trim_end().to_string()
+    }
+
+    #[test]
+    fn an_agent_save_writes_a_rule_git_applies_to_its_index_only() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        save(&case, &root, "a");
+        assert_eq!(
+            fs::read_to_string(root.join(AGENT_ATTRS)).unwrap(),
+            "MEMORY.md merge=union\n"
+        );
+        assert!(merge_attr(&case, &root, AGENT_INDEX).ends_with("merge: union"));
+        let note = ".claude/agent-memory/anthology-implementer/project-a.md";
+        assert!(merge_attr(&case, &root, note).ends_with("merge: unspecified"));
+    }
+
+    #[test]
+    fn a_repo_save_writes_the_rule_beside_the_repo_index() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        save_repo_note_with(
+            &root,
+            "project",
+            "r",
+            "Note r",
+            "About r",
+            "Body.",
+            false,
+            None,
+            &case.env,
+            &SaveDeps::default(),
+        )
+        .expect("save --repo");
+        assert!(root.join(REPO_ATTRS).is_file());
+        assert!(merge_attr(&case, &root, REPO_INDEX).ends_with("merge: union"));
+    }
+
+    #[test]
+    fn an_existing_file_is_kept_and_the_rule_added_once() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        let dir = root.join(".claude/agent-memory/anthology-implementer");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(root.join(AGENT_ATTRS), "*.png binary").unwrap();
+        save(&case, &root, "a");
+        save(&case, &root, "b");
+        assert_eq!(
+            fs::read_to_string(root.join(AGENT_ATTRS)).unwrap(),
+            "*.png binary\nMEMORY.md merge=union\n"
+        );
+    }
+
+    #[test]
+    fn a_symlinked_file_is_not_written_through_and_the_save_still_works() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        let dir = root.join(".claude/agent-memory/anthology-implementer");
+        fs::create_dir_all(&dir).unwrap();
+        let elsewhere = case.tmp.join("elsewhere");
+        fs::write(&elsewhere, "x\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(AGENT_ATTRS)).unwrap();
+        save(&case, &root, "a");
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "x\n");
+        assert!(dir.join("project-a.md").is_file());
+    }
+
+    #[test]
+    fn reindex_writes_the_rule_too() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        save(&case, &root, "a");
+        strip_folder_rule(&root);
+        reindex(&root, ReindexTarget::All, &SaveDeps::default()).expect("reindex");
+        assert!(root.join(AGENT_ATTRS).is_file());
+    }
 }
 
 mod hint {
@@ -247,6 +410,33 @@ mod hint {
         case.git(&root, &["add", ".gitattributes"]);
         case.git(&root, &["commit", "-q", "-m", "spaced"]);
         assert_eq!(hints(&case, &root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn committed_folder_rules_for_every_index_get_no_hint() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = approved(&case);
+        fs::remove_file(root.join(".gitattributes")).unwrap();
+        save(&case, &root, "a");
+        case.commit_all(&root, "notes");
+        assert_eq!(hints(&case, &root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_committed_index_without_its_folder_rule_gets_a_hint() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = approved(&case);
+        fs::remove_file(root.join(".gitattributes")).unwrap();
+        save(&case, &root, "a");
+        strip_folder_rule(&root);
+        case.commit_all(&root, "notes");
+        assert_eq!(hints(&case, &root).len(), 1);
     }
 
     #[test]
