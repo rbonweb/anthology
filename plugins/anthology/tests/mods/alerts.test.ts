@@ -390,6 +390,30 @@ test('a call with another input leaves the prompt open', async ($, on) => {
   expect((await pane($))[0]).toBe('Needs your approval (1)')
 })
 
+// Every tool call ends through these three events, so a call with no prompt to close must not write
+// the pane's state (a write redraws every reader).
+test('a call that ends with no prompt of its own pending writes no state', async ($, on) => {
+  engine(on)
+  let writes = 0
+  on('state.set', (_$, e, next) => {
+    writes += 1
+    return next(e)
+  })
+  await $.classic.PostToolUse({ tool_name: 'Edit', tool_input: { file_path: '/w/a' }, tool_response: '', tool_use_id: 't4' })
+  await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_input: { command: 'make' }, tool_use_id: 't5', error: 'exit 2' })
+  await $.classic.PermissionDenied({ tool_name: 'Bash', tool_input: { command: 'rm x' }, tool_use_id: 't6', reason: 'no' })
+  expect(writes).toBe(0)
+  // A pending prompt for another call: still no write.
+  await ask($, 'make')
+  const asked = writes
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: '', tool_use_id: 't7' })
+  expect(writes).toBe(asked)
+  // Its own call ends it, with one write.
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'make' }, tool_response: '', tool_use_id: 't8' })
+  expect(writes).toBe(asked + 1)
+  expect((await pane($))[0]).toBe('Running (0)')
+})
+
 // ---- Agents the engine no longer lists, and a tracking call that fails -------------------------------
 
 test('a run that ended without a report leaves the pane', async ($, on) => {
