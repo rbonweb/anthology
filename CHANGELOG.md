@@ -10,6 +10,34 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.2] - 2026-12-02
+
+- Fix: the lead no longer goes silent. It posts one line before ending a turn while agents or jobs run, and the 10-minute check sends no message when nothing changed.
+- Fix: the lead never asks AskUserQuestion while agents run. It picks a default, records a Ruling and asks in the next report, because an open dialog froze every agent's file tools.
+- Fix: when the owner already approved an action that a safety check refused, the lead hands the owner the one command right away and keeps working instead of waiting.
+- Fix: the lead sets its shell to the target repo before dispatching a worktree agent, and names the repo in the brief when it works across repos.
+- Fix: banned names default to one `user-banned-names--<repo>.md` note per project; a list for every repo only on the owner's request.
+- Add: run `scripts/dev.sh lock check-fresh` before cutting a bin tag.
+- The routing guide drops its Docker cleanup detail, the repo-notes location, "Worth remembering" and credentials lines to stay within 4100 characters; the agent prompts carry the Docker and memory rules.
+- Fix: `ui-designer`, `researcher`, `marketer`, `docs-writer`, `blog-writer` and `product-planner` read only their core knowledge file or two at start. The rest sit on conditional Startup lines that name the file and when to read it. Measured startup reading drops from 157615 to 63379 bytes for `ui-designer`, 80894 to 51316 for `researcher`, 96338 to 63319 for `marketer`, 102158 to 49100 for `docs-writer`, 96174 to 64302 for `blog-writer` and 126918 to 55643 for `product-planner`.
+- Fix: the shared Shell section tells agents to run each git command alone in their own worktree, never `cd` into the shared checkout or use `git -C` on it, avoid `;` and `&&` chains and heredoc scripts where one simple command works, and never write a script to /tmp to get past a guard block.
+- Fix: after one "hook did not respond" or tool timeout, agents stop retrying and report to the lead which call hung.
+- Fix: the Shell section sends agents to the Grep and Glob tools only when the session lists them, and to `grep` and `find` in Bash otherwise.
+- Fix: `implementer`, `debugger`, `docs-writer` and `ui-designer` no longer edit `.claude/memory/reference-project-map.md`. They put the exact map line under Worth remembering in their report, and the lead applies it after merging, so parallel branches stop conflicting on the map. The `reviewer` after-work check expects that line instead of a map edit.
+- Fix: every agent saves notes only in its own notes folder and never edits another agent's note or `MEMORY.md` by hand.
+- Faster: the Bash hooks take about half the time per call. `bin/atl-hook` hands atl the installed anthology binary for its read-only proof instead of the `bin/anthology` shim, reads `state.json` with the shell, and starts no grep, sed or tr for an empty answer or a plain rewrite outside the search family.
+- Faster: `no-attribution.sh` allows a command that holds neither attribution phrase without starting tr or grep.
+- Faster: `slop-gate.sh`, `commit-privacy.sh`, `session-start.sh` and the `bin/anthology` and `bin/anthology-mem` wrappers read `lib.sh` once per call, and take the platform from the `<ah>/bin/.target` stamp that session start writes instead of running uname twice.
+- Fix: a `lib.sh` that ends the shell while it loads no longer ends a hook with its own exit status; the wrapper exits 127 and the edit and commit hooks allow, as for any other broken library.
+- Fix: secret masking starts the masker only for a whole secret shape (`sk-` plus 16 key characters at a word start, `AKIA`/`ASIA` plus 16, a credential word followed by `:` or `=`), so output holding `task-`, `disk-` or `risk-` no longer spawns it.
+- Fix: the status pane no longer writes its state at the end of every tool call; it writes only when that call closes a pending permission prompt.
+- Fix: the after-work check lets `git status` refresh the index of the agent's own linked worktree, so a fresh worktree no longer costs a full re-read on every report. Anywhere else it keeps `--no-optional-locks`, and it always shows untracked files.
+- Change: the after-work check drops the "no commit" gap when the agent's own linked worktree is clean and the report names no path outside it. It also drops the "nothing about what was tested" gap when that clean worktree is still at the lead's HEAD (the agent changed nothing). Those reports no longer cost the lead a turn.
+- Change: the after-work check takes a project map line in the report (a "map line", "map entry" or "map row" for the lead to apply after the merge) as meeting the map duty; agents no longer edit the map file. Its reminder now asks for that line.
+- Fix: strict delegation lets the lead write its own spec docs under `docs/superpowers/specs/` and `PLAN.md` at the repo root, as it already could under `docs/superpowers/plans/` and `.superpowers/`.
+- Fix: parallel branches that each save memory notes no longer conflict on `MEMORY.md`. `anthology-mem save` and `anthology-mem reindex` now keep a `.gitattributes` holding `MEMORY.md merge=union` beside each index they write, so the rule is committed with the notes and needs no setup or per-machine git config. Repos that never committed setup's root rule get it on the next save. Session start no longer asks for the root rule when every committed index has its folder rule.
+- Fix: ATL no longer rewrites a command whose output feeds `head` or `tail`. Those pick lines by position, and ATL caps, groups and reformats what it prints, so `ls DIR | tail -5` (rewritten to `atl ls DIR | tail -5`) returned the end of a list capped at 50 entries plus its "... (N more)" marker: old entries shown as the newest, with no error. The producer now stays raw before `head` and `tail` in any position of a pipeline; `| cat` keeps its rewrite. This is ATL `1.2.1-anthology.10`.
+
 ### [0.6.1] - 2026-11-29
 
 - Add: a hook checks every `git commit` for your private details and refuses it: your home path and user name, your git email, your machine and tailnet names, and the names in your banned-names list. It reads the staged changes, the unstaged changes of `-a` and of named paths, and the message, and it follows `git -C dir commit` and `cd dir && git commit`. The block message names the kind and the place, never the value. Other email addresses and IP addresses pass. A value you want public goes on a line in `.claude/privacy-allow.txt`; `ANTHOLOGY_COMMIT_PRIVACY=0` turns the check off, and it fails open.
