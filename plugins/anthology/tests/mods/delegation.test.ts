@@ -333,6 +333,49 @@ test('a subagent call passes and is never counted', async ($, on) => {
   expect(ran).toHaveLength(6)
 })
 
+// A subagent's file call must never wait on anything: not the session, the settings, the disk, git,
+// the state or a person (rakazo, 2026-11-29: nine agents' Edit, Write and Read calls hung while the
+// lead's question dialog was open). So the hook reads only the call itself and goes straight on.
+test('a subagent file call asks nothing of the session before it runs', async ($, on) => {
+  const asked: string[] = []
+  const answer = (name: string, value: unknown) => () => {
+    asked.push(name)
+    return { value } as never
+  }
+  on('session.surfaces', answer('session.surfaces', ['vscode']))
+  on('session.root', answer('session.root', ROOT))
+  on('session.cwd', answer('session.cwd', ROOT))
+  on('env.get', answer('env.get', undefined))
+  on('settings.read', answer('settings.read', {}))
+  on('tool.list', answer('tool.list', [{ name: 'Agent', description: '', mcp: false }]))
+  on('fs.exists', answer('fs.exists', true))
+  on('fs.read', answer('fs.read', ''))
+  on('fs.stat', answer('fs.stat', { kind: 'file', size: 1, mtimeMs: 0, isLink: false }))
+  on('process.run', answer('process.run', { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }))
+  on('state.get', (_$, e, next) => {
+    asked.push('state.get')
+    return next(e)
+  })
+  on('state.set', (_$, e, next) => {
+    asked.push('state.set')
+    return next(e)
+  })
+  const ran: string[] = []
+  on('tool.call', (_$, e) => {
+    ran.push(e.tool)
+    return { result: 'done' }
+  })
+  const calls = [
+    { tool: 'Write', file_path: SRC, content: lines(40), agentId: 'a1' },
+    { tool: 'Edit', file_path: SRC, old_string: lines(30), new_string: lines(31), agentId: 'a1' },
+    { tool: 'NotebookEdit', notebook_path: `${ROOT}/n.ipynb`, new_source: 'x', agentId: 'a1' },
+    { tool: 'MultiEdit', file_path: SRC, edits: [{ old_string: 'a', new_string: 'b' }], agentId: 'a1' },
+  ]
+  for (const call of calls) expect((await $.tool.call(call)).deny).toBeUndefined()
+  expect(ran).toEqual(['Write', 'Edit', 'NotebookEdit', 'MultiEdit'])
+  expect(asked).toEqual([])
+})
+
 test('ANTHOLOGY_DELEGATION=0 turns the mod off', async ($, on) => {
   const ran = engine(on, { env: { ANTHOLOGY_DELEGATION: '0' } })
   const w = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
@@ -360,6 +403,11 @@ const EXEMPT = [
   `${HOME}/.claude/plans/p.md`,
   `${ROOT}/.superpowers/sdd/ledger.md`,
   `${ROOT}/docs/superpowers/plans/p.md`,
+  // the lead's own spec and plan docs (routing guide: plans are the lead's)
+  `${ROOT}/docs/superpowers/specs/s.md`,
+  `${ROOT}/PLAN.md`,
+  'docs/superpowers/specs/s.md',
+  'PLAN.md',
   // repo memory and personal memory, where auto memory is off (an Anthology-approved repo)
   `${ROOT}/.claude/memory/project-x.md`,
   `${ROOT}/.claude/memory/MEMORY.md`,
@@ -426,6 +474,13 @@ test('look-alike folders are refused', async ($, on) => {
     `${ROOT}/.claude/settings.json`,
     `${ROOT}/src/.claude/memory/a.md`,
     '~root/.claude/plans/a.md',
+    // look-alikes of the spec folder and the root plan file
+    `${ROOT}/docs/superpowers/specs-old/a.md`,
+    `${ROOT}/docs/specs/a.md`,
+    `${ROOT}/src/PLAN.md`,
+    `${ROOT}/PLAN.md.bak`,
+    `${ROOT}/PLAN.md/x.md`,
+    `${ROOT}/plan.md`,
   ]) {
     const w = await $.tool.call({ tool: 'Write', file_path: p, content: 'x' })
     expect(w.deny).toContain('anthology:')

@@ -30,18 +30,6 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: read-humanizer
-    type: tool_used
-    tool: Read
-    input_match: 'knowledge/humanizer/SKILL\.md'
-  - name: order-humanizer
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
-    after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-caveman-humanizer
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
-    after: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
   - name: read-blog-write
     type: tool_used
     tool: Read
@@ -50,19 +38,7 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/blog-write/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-humanizer-blog-write
+  - name: inorder-caveman-blog-write
     type: tool_order
-    before: {tool: Read, input_match: 'knowledge/humanizer/SKILL\.md'}
+    before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Read, input_match: 'knowledge/blog-write/SKILL\.md'}
-  - name: read-blog-factcheck
-    type: tool_used
-    tool: Read
-    input_match: 'knowledge/blog-factcheck/SKILL\.md'
-  - name: order-blog-factcheck
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/blog-factcheck/SKILL\.md'}
-    after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-blog-write-blog-factcheck
-    type: tool_order
-    before: {tool: Read, input_match: 'knowledge/blog-write/SKILL\.md'}
-    after: {tool: Read, input_match: 'knowledge/blog-factcheck/SKILL\.md'}

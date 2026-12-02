@@ -155,15 +155,16 @@ rewrite_compound(cmd, excluded)                    [src/discover/registry.rs]
   |  Operator (&&, ||, ;) → rewrite both sides
   |  Pipe (|) → keep intermediate stages raw
   |             rewrite a pipeline-safe final stage, or the
-  |             producer when its rule allows it and all
-  |             consumers are display-only
+  |             producer when its rule allows it and every
+  |             consumer is `cat`; head and tail pick lines
+  |             by position, so the producer before them
+  |             stays raw (atl's lines are not its own)
   |  Stderr pipe (|&) → keep the complete pipeline raw
   |  Shellism (&) → rewrite both sides (background)
   |
   |  Calls rewrite_segment() per segment:
   |    segment 1: "cargo fmt --all"
-  |    segment 2: "cargo test 2>&1"
-  |    after pipe: "tail -20" kept raw
+  |    segment 2: "cargo test 2>&1 | tail -20" kept raw
   |
   v
 rewrite_segment(seg, excluded)                     [src/discover/registry.rs]
@@ -207,7 +208,7 @@ classify_command(cmd)                              [src/discover/registry.rs]
   |  9. Return Classification::Supported { atl_equivalent, category, savings, status }
   |
   v
-Result: "atl cargo fmt --all && atl cargo test 2>&1 | tail -20"
+Result: "atl cargo fmt --all && cargo test 2>&1 | tail -20"
   |
   |  Hook response
   |  Hook wraps result in agent-specific JSON, returns to LLM agent
@@ -221,7 +222,7 @@ Key design decisions:
 - **Lexer-based tokenization**: A single-pass state machine (`lexer.rs`) handles all shell constructs (quotes, escapes, redirects, operators). Used for both compound splitting and redirect stripping.
 - **Segment-level rewriting**: Compound commands are split by operators, each segment rewritten independently. Bash recombines them at execution time.
 - **Conservative shell-wrapper recursion**: Only exact quoted `sh|bash|zsh|fish -c` wrappers enter one level of inner rewriting. The parser hands back byte ranges instead of a decoded script, so the wrapper's own bytes are never re-quoted, and it reports the shell it matched so the script is attested under that shell's grammar rather than under bash's.
-- **Pipe semantics**: Producers and intermediate stages of `|` remain raw. Only an argument-safe final stage whose rule has `pipeline_final_safe` may be rewritten; initially this is limited to ordinary `grep` and `rg` invocations. Search pattern-file forms (`-f`/`--file`) defer because they can consume pipeline stdin as configuration. `|&` is recognized separately and its complete pipeline stays raw.
+- **Pipe semantics**: Intermediate stages of `|` remain raw. An argument-safe final stage whose rule allows it may be rewritten; this is limited to ordinary `grep` and `rg` invocations. The producer may be rewritten only when its rule allows it and every later stage is `cat`; before `head`, `tail` or any other consumer it stays raw, because atl's condensed lines are not the producer's. Search pattern-file forms (`-f`/`--file`) defer because they can consume pipeline stdin as configuration. `|&` is recognized separately and its complete pipeline stays raw.
 - **Double env prefix handling**: `classify_command()` strips env prefixes to match the underlying command against rules. `rewrite_segment()` extracts the same prefix separately to re-prepend it to the rewritten command.
 - **Fallback contract**: If any segment fails to match, it stays raw. `rewrite_command()` returns `None` only when zero segments were rewritten.
 

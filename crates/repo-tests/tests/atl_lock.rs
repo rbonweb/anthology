@@ -13,7 +13,7 @@ const LOCK: &str = "plugins/anthology/atl.lock";
 /// `atl--v1.2.1-anthology.6` release does not exist yet. While it is true a digest of 64 zeros
 /// is accepted; once it is false only a real digest is. The release step replaces the four
 /// digests in `atl.lock` and flips this to false in the same commit.
-const NEEDS_RELEASE_HASHES: bool = true;
+const NEEDS_RELEASE_HASHES: bool = false;
 /// The digest `atl.lock` holds until the release exists.
 const PLACEHOLDER_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 

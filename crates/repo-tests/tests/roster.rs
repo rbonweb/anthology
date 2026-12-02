@@ -836,9 +836,42 @@ mod roster_test {
             "Credentials you fetch or generate (browser, dashboard, CLI): save them as `KEY=value` lines in `~/.config/<project>/<service>.env`.",
             "Make the folder mode 700 and the file 600. Never put them in the repo, a commit, a log or your output; your report names only the path and the keys.",
             "Type commands plainly; never type `atl` yourself (it is added for you), except `atl bypass <cmd>` when a result is unusable.",
+            // Worktree agents were refused about 700 times for compound git commands, so the
+            // plain single-command rule names the shapes (session audit 2026-12-02, task B2).
+            "or `;` and `&&` chains where one simple command works",
+            "Run each git command alone, in your own worktree or working folder: never `cd <shared checkout> &&` and never `git -C <shared checkout>`.",
+            "Never write a script to /tmp to get past a guard block; split the command or report the block.",
+            // One host hook timeout froze nine agents for 51 minutes while they retried (B3).
+            "After one \"hook did not respond\" or tool timeout, stop retrying and report to the lead which call hung.",
+            // Some sessions have no Grep or Glob tool (B4).
+            "Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash.",
         ] {
             assert!(shell.contains(needle), "Shell lacks {needle:?}");
         }
+        assert!(
+            !shell.contains("or use the Grep and Glob tools"),
+            "Shell still sends agents to Grep and Glob unconditionally"
+        );
+    }
+
+    // Parallel worktrees that edit a shared note or MEMORY.md conflict on every merge, so each
+    // agent writes only its own notes (session audit 2026-12-02, task B5).
+    #[test]
+    fn test_every_agent_saves_notes_only_in_its_own_folder() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, memory)) = load_section(spec.name, "Memory", p) else {
+                    return;
+                };
+                expect_in(
+                    p,
+                    "Save only in your own notes folder; never edit another agent's note or MEMORY.md by hand.",
+                    &memory,
+                    "Memory",
+                );
+            },
+        );
     }
 
     // The owner wants US English everywhere, so every agent carries the same sentence and writes
@@ -988,20 +1021,23 @@ mod roster_test {
         );
     }
 
-    // The project map is only useful when it stays true, so each writer updates it in the same
-    // commit as the change that made it stale.
+    // The project map is only useful when it stays true, but parallel writers that each edit it
+    // conflict on every merge (session audit 2026-12-02: all timed lead merge conflicts). So a
+    // writer reports the exact map line and the lead applies it after merging.
     #[test]
-    fn test_writers_update_the_project_map_in_their_final_commit() {
+    fn test_writers_report_the_map_line_and_never_edit_the_map() {
         each_agent(
             |s| s.edits == "yes",
             |spec, p| {
                 let Some((_, _, rules)) = load_section(spec.name, "Do", p) else {
                     return;
                 };
+                expect_not_in(p, "in your final commit and keep it within", &rules, "Do");
                 for needle in [
-                    "Project map: when your change adds, removes or rewires a piece, update \
-                     `.claude/memory/reference-project-map.md` in your final commit",
-                    "within its size budget",
+                    "Project map: when your change adds, removes or rewires a piece, do not edit \
+                     `.claude/memory/reference-project-map.md`; put the exact map line to add or \
+                     change under Worth remembering in your report, and the lead applies it after \
+                     merging.",
                     "Read `.claude/memory/reference-project-map.md` in your working folder first. \
                      Call it missing only after that Read fails, and quote the error.",
                 ] {
@@ -1024,6 +1060,7 @@ mod roster_test {
             "2. Nothing left behind",
             "3. Cleanups done",
             "4. Map updated",
+            "the lead applies the line after merging",
             "`## Cleanup duties`",
             "same writer",
             "only pass",

@@ -251,9 +251,13 @@ test_rewrite "FOO=1 ATL_DISABLED=1 git status (no rewrite)" \
 
 echo ""
 echo "--- Redirect operators (#346) ---"
-test_rewrite "cargo test 2>&1 | head" \
+test_rewrite "cargo test 2>&1 | head (no rewrite: head picks lines by position)" \
   "cargo test 2>&1 | head" \
-  "atl cargo test 2>&1 | head"
+  ""
+
+test_rewrite "cargo test 2>&1 | cat" \
+  "cargo test 2>&1 | cat" \
+  "atl cargo test 2>&1 | cat"
 
 test_rewrite "cargo test 2>&1" \
   "cargo test 2>&1" \

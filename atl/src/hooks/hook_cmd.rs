@@ -1085,13 +1085,20 @@ mod tests {
 
     #[test]
     fn test_claude_pipeline_rewrites_producer_when_consumers_safe() {
-        let result = run_claude_allowing(&claude_input("git log | tail -5")).unwrap();
+        let result = run_claude_allowing(&claude_input("git log | cat")).unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
         let cmd = v
             .pointer("/hookSpecificOutput/updatedInput/command")
             .and_then(|c| c.as_str())
             .unwrap();
-        assert_eq!(cmd, "atl git log | tail -5");
+        assert_eq!(cmd, "atl git log | cat");
+    }
+
+    /// `tail` picks lines by position, so the producer must print its own lines:
+    /// the hook leaves `ls DIR | tail -5` exactly as typed.
+    #[test]
+    fn test_claude_pipeline_keeps_producer_raw_before_tail() {
+        assert!(run_claude_allowing(&claude_input("ls migrations/ | tail -5")).is_none());
     }
 
     #[test]

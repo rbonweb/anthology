@@ -64,33 +64,10 @@ type RosterRow = (
     &'static [&'static str],
     &'static [&'static str],
 );
-/// The always reads only: `website-clone` is a conditional line.
-const UI_KNOWLEDGE: [&str; 10] = [
-    "frontend-design",
-    "design-taste-frontend",
-    "ui-taste",
-    "landing-page",
-    "web-design-system",
-    "design-handoff",
-    "ds/design-systems",
-    "ds/interaction-design",
-    "ds/design-elevation",
-    "avoid-ai-design",
-];
+/// The always reads only: the taste, system, handoff and clone skills are conditional lines.
+const UI_KNOWLEDGE: [&str; 2] = ["frontend-design", "avoid-ai-design"];
 const EXPECTED_ROSTER: [RosterRow; 12] = [
-    (
-        "researcher",
-        "opus",
-        false,
-        &[],
-        &[
-            "competitive-brief",
-            "synthesize-research",
-            "research-synthesis",
-            "ds/ux-research",
-            "ds/journey-mapping",
-        ],
-    ),
+    ("researcher", "opus", false, &[], &["synthesize-research"]),
     (
         "architect",
         "opus",
@@ -120,13 +97,7 @@ const EXPECTED_ROSTER: [RosterRow; 12] = [
         &["code-review-checklist", "karpathy-guidelines"],
     ),
     ("scout", "haiku", false, &[], &[]),
-    (
-        "docs-writer",
-        "sonnet",
-        true,
-        &[],
-        &["documentation", "ds/ux-writing", "humanizer"],
-    ),
+    ("docs-writer", "sonnet", true, &[], &["documentation"]),
     ("ui-designer", "sonnet", true, &[], &UI_KNOWLEDGE),
     (
         "ui-reviewer",
@@ -141,35 +112,9 @@ const EXPECTED_ROSTER: [RosterRow; 12] = [
             "avoid-ai-design",
         ],
     ),
-    (
-        "product-planner",
-        "opus",
-        false,
-        &[],
-        &[
-            "write-spec",
-            "sprint-planning",
-            "roadmap-update",
-            "product-brainstorming",
-            "ds/ux-strategy",
-            "ds/design-ops",
-            "humanizer",
-        ],
-    ),
-    (
-        "marketer",
-        "sonnet",
-        false,
-        &[],
-        &["humanizer", "product-marketing"],
-    ),
-    (
-        "blog-writer",
-        "sonnet",
-        false,
-        &[],
-        &["humanizer", "blog-write", "blog-factcheck"],
-    ),
+    ("product-planner", "opus", false, &[], &["write-spec"]),
+    ("marketer", "sonnet", false, &[], &["product-marketing"]),
+    ("blog-writer", "sonnet", false, &[], &["blog-write"]),
 ];
 
 // ---- helpers ------------------------------------------------------------------------------
