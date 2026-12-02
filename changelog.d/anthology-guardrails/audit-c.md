@@ -1,0 +1,1 @@
+- Fix: a quoted text or interpreter script with many small brace groups (markdown written with `printf`, a Python heredoc full of dict literals) is no longer blocked as "too complex" (G0); the guard reads its brace groups one path component at a time and still finds a Chrome profile or memory path spelled through them.
