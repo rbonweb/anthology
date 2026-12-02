@@ -1,8 +1,9 @@
 // Automatic after-work check (post-release mods design §4). When a writing anthology agent
 // reports to the lead, string checks name what the report does not say, and the findings are
 // appended below the agent's own text, which is never rewritten or cut. No model call and no
-// spawned agent: the check reads the report, plus at most one `git status` (see dirtyFiles) and
-// one `anthology slop check` with the `git rev-parse` it needs (see slopGaps).
+// spawned agent: the check reads the report, plus at most one `git status` (see worktreeState),
+// one `git rev-parse` of the lead's HEAD (see leadHead) and one `anthology slop check` (see
+// slopGaps).
 //
 // A block is raised only by a real gap, so that a block is worth reading:
 //   - no commit (a sha next to commit or HEAD wording, a lettered sha, or the word "committed");
@@ -21,6 +22,9 @@
 // A report with no gap is delivered as written, with no block.
 // The commit and test gaps do not apply when every path the report edited is outside a git repo
 // (see editsOnlyOutsideRepo): a settings file in the home folder has nothing to commit or test.
+// They are news only when git does not answer them: an agent whose worktree is clean has nothing
+// left to commit, and one whose clean worktree is still at the lead's HEAD changed nothing, so it has
+// nothing to test either (a diagnosis, a review, a proposal). A notice costs the lead a turn.
 //
 // Off: ANTHOLOGY_AFTERWORK=0 turns this check off, ANTHOLOGY_MODS=0 turns every anthology mod off,
 // and ANTHOLOGY_SLOP_GATE=0 turns off its slop part (and the slop gate itself).
@@ -135,6 +139,10 @@ const CLEANED = new RegExp(
   'i',
 )
 
+// The two gaps the report's words raise, which git may show to be no news (see afterworkReport).
+const NO_COMMIT = 'no commit sha or "committed" in the report'
+const NO_TEST = 'nothing about what was tested'
+
 function without(text: string, res: readonly RegExp[]): string {
   return res.reduce((t, re) => t.replace(re, ' '), text)
 }
@@ -157,9 +165,9 @@ export function check(
   const reminders: string[] = []
   const commitText = without(text, [NOT_COMMITTED])
   if (!outsideRepo && !SHA.test(commitText) && !SHA_WORDED.test(commitText) && !COMMITTED.test(commitText)) {
-    gaps.push('no commit sha or "committed" in the report')
+    gaps.push(NO_COMMIT)
   }
-  if (!outsideRepo && !TESTED.test(without(text, NOT_TESTED))) gaps.push('nothing about what was tested')
+  if (!outsideRepo && !TESTED.test(without(text, NOT_TESTED))) gaps.push(NO_TEST)
   if (ATTRIBUTION.test(text)) {
     gaps.push('the report carries attribution lines (Co-Authored-By / Generated with); commits and PRs must not')
   }
@@ -196,15 +204,18 @@ async function agentFolder($: EngineInterface, agentId: string): Promise<string 
 }
 
 /**
- * What the agent's own worktree holds uncommitted, as a phrase, or undefined when there is nothing
- * or it is not known. The folder is `agentFolder`'s. One `git status`, no shell, killed after
- * GIT_TIMEOUT_MS. The pathspecs are taken from the repo top,
+ * The agent's own worktree as git sees it: `dirty`, what it holds uncommitted as a phrase (undefined
+ * when nothing), and `head`, its HEAD commit (undefined when not known, as before the first commit).
+ * Undefined as a whole when it is not known. The folder is `agentFolder`'s. One `git status
+ * --porcelain=v2 --branch`, no shell, killed after GIT_TIMEOUT_MS; it may refresh the index, since
+ * the worktree is the agent's own and a fresh worktree's racy index otherwise costs a full re-read
+ * on every report. The pathspecs are taken from the repo top,
  * so a subfolder cwd sees the whole tree, and leave out `.claude/agent-memory`, which agents are
  * told to leave for the lead. Output cut at the cap reads as "many". Any failure (no agent in the
  * list, a timeout, a git error, a non-zero exit) is undefined, so the text-only check stands.
  * Takes `$`, so it is a top-level function of this file.
  */
-async function dirtyFiles($: EngineInterface, agentId: string): Promise<string | undefined> {
+async function worktreeState($: EngineInterface, agentId: string): Promise<{ dirty?: string; head?: string } | undefined> {
   try {
     const dir = await agentFolder($, agentId)
     if (dir === undefined) return undefined
@@ -218,7 +229,7 @@ async function dirtyFiles($: EngineInterface, agentId: string): Promise<string |
       try {
         run = await $.process.run(
           [
-            bin, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain',
+            bin, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
             '--', ':(top)', ':(top,exclude).claude/agent-memory',
           ],
           { cwd: dir, timeoutMs: GIT_TIMEOUT_MS, env: { PATH: git.path } },
@@ -229,13 +240,40 @@ async function dirtyFiles($: EngineInterface, agentId: string): Promise<string |
       }
     }
     if (run === undefined || run.exitCode !== 0) return undefined
-    const n = run.stdout.split('\n').filter(l => l.trim() !== '').length
-    if (run.isStdoutTruncated) return 'many uncommitted changes in the agent\'s worktree (git status)'
-    if (n === 0) return undefined
-    return `${n} uncommitted change${n === 1 ? '' : 's'} in the agent's worktree (git status)`
+    // Header lines start `# ` (`# branch.oid <sha>`); every other line is one change.
+    const lines = run.stdout.split('\n').filter(l => l.trim() !== '')
+    const oid = lines.find(l => l.startsWith('# branch.oid '))?.slice('# branch.oid '.length).trim() ?? ''
+    const head = GIT_HEAD.test(oid) ? oid : undefined
+    const n = lines.filter(l => !l.startsWith('# ')).length
+    if (run.isStdoutTruncated) return { dirty: 'many uncommitted changes in the agent\'s worktree (git status)', head }
+    if (n === 0) return { head }
+    return { dirty: `${n} uncommitted change${n === 1 ? '' : 's'} in the agent's worktree (git status)`, head }
   } catch {
     return undefined
   }
+}
+
+/** The lead's HEAD, read at most once per report: the slop part and the commit check share it. */
+type LeadHead = { sha?: Promise<string | undefined> }
+
+/**
+ * The full sha of HEAD in the lead's folder (the session cwd), or undefined when there is no git,
+ * an error or anything but a full hex object name (so it can never read as an option). Rejects when
+ * git times out or cannot start; each caller catches.
+ */
+function leadHead($: EngineInterface, lead: LeadHead): Promise<string | undefined> {
+  lead.sha ??= (async () => {
+    const git = await onAbsolutePath($, 'git')
+    if (git.bins[0] === undefined) return undefined
+    const run = await $.process.run([git.bins[0], 'rev-parse', 'HEAD'], {
+      cwd: await $.session.cwd(),
+      timeoutMs: REV_TIMEOUT_MS,
+      env: { PATH: git.path },
+    })
+    const sha = run.stdout.trim()
+    return run.exitCode === 0 && GIT_HEAD.test(sha) ? sha : undefined
+  })()
+  return lead.sha
 }
 
 // The lines of `anthology slop check` (the CLI contract): one per unwaived finding, then one per
@@ -257,20 +295,13 @@ const GIT_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
  * timeout, and any exit code but 0 (nothing unwaived) and 1 (some). Takes `$`, so it is a top-level
  * function of this file.
  */
-async function slopGaps($: EngineInterface, agentId: string): Promise<string[]> {
+async function slopGaps($: EngineInterface, agentId: string, lead: LeadHead): Promise<string[]> {
   try {
     if ((await $.env.get('ANTHOLOGY_SLOP_GATE')) === '0') return []
     const dir = await agentFolder($, agentId)
     if (dir === undefined) return []
-    const git = await onAbsolutePath($, 'git')
-    if (git.bins[0] === undefined) return []
-    const head = await $.process.run([git.bins[0], 'rev-parse', 'HEAD'], {
-      cwd: await $.session.cwd(),
-      timeoutMs: REV_TIMEOUT_MS,
-      env: { PATH: git.path },
-    })
-    const sha = head.stdout.trim()
-    if (head.exitCode !== 0 || !GIT_HEAD.test(sha)) return []
+    const sha = await leadHead($, lead)
+    if (sha === undefined) return []
     const run = await runAnthology($, ['slop', 'check', '--root', dir, '--since', sha], '', SLOP_TIMEOUT_MS)
     if (run === undefined || (run.exitCode !== 0 && run.exitCode !== 1)) return []
     const tells: string[] = []
@@ -300,7 +331,7 @@ async function slopGaps($: EngineInterface, agentId: string): Promise<string[]> 
 /**
  * Whether the project map file is in the agent's own folder, asked only when the report names a
  * piece and claims the map is not there (nothing else needs the answer). The folder comes from
- * `$.agent.list()` as in dirtyFiles; it may be the session folder, which is then the agent's. An
+ * `$.agent.list()` as in worktreeState; it may be the session folder, which is then the agent's. An
  * agent working in a subfolder of its repo has the map above it, so the folders are walked upward
  * from the cwd, up to and including the first one that holds `.git` (a folder or, in a worktree, a
  * file); the map is there if any of them has it. Not known (no such agent, no folder, a failing
@@ -420,9 +451,18 @@ export async function afterworkReport($: EngineInterface, e: AgentReportInput, r
   if (result.gaps.length > 0 && (await editsOnlyOutsideRepo($, e.agentId, r.text))) {
     result = check(r.text, e.subagentType, mapExists, true)
   }
-  const { gaps, reminders } = result
-  const [dirty, slop] = await Promise.all([dirtyFiles($, e.agentId), slopGaps($, e.agentId)])
-  if (dirty !== undefined) gaps.push(dirty)
+  const { reminders } = result
+  let { gaps } = result
+  const lead: LeadHead = {}
+  const [tree, slop] = await Promise.all([worktreeState($, e.agentId), slopGaps($, e.agentId, lead)])
+  if (tree?.dirty !== undefined) {
+    gaps.push(tree.dirty)
+  } else if (tree?.head !== undefined && (gaps.includes(NO_COMMIT) || gaps.includes(NO_TEST))) {
+    // A clean worktree: nothing is left to commit. Still at the lead's HEAD: nothing changed, so
+    // nothing to test. Not known (no HEAD on either side): the words decide, as before.
+    const sha = await leadHead($, lead).catch(() => undefined)
+    if (sha !== undefined) gaps = gaps.filter(g => g !== NO_COMMIT && (g !== NO_TEST || tree.head !== sha))
+  }
   gaps.push(...slop)
   if (gaps.length === 0) return r
   const block = [

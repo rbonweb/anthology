@@ -610,6 +610,70 @@ test('a clean agent worktree adds nothing', async ($, on) => {
   expect((await $.agent.report(report(FULL))).text).toBe(FULL)
 })
 
+test('git status may refresh the index of the agent worktree, so a fresh worktree is not slow on every report', async ($, on) => {
+  const runs = engine(on, IN_WORKTREE())
+  await $.agent.report(report(FULL))
+  expect(runs).toHaveLength(1)
+  expect(runs[0]?.argv).toContain('status')
+  expect(runs[0]?.argv).not.toContain('--no-optional-locks')
+})
+
+// A notice only for news the lead must act on. The commit and tested gaps come from the report's
+// words; git tells whether they matter. `git status --branch` names the agent's HEAD
+// (`# branch.oid`), and the lead's HEAD is the one the slop part reads.
+const treeAt = (oid: string, changes = '') => (): ProcessRunResult => ({ ...CLEAN, stdout: `# branch.oid ${oid}\n# branch.head agent-1\n${changes}` })
+const OTHER = 'b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1'
+
+test('an agent that changed nothing (clean, still at the lead HEAD) gets no commit or tested gap', async ($, on) => {
+  engine(on, { ...IN_WORKTREE(), git: treeAt(HEAD) })
+  expect((await $.agent.report(report('Diagnosed it: the cache key drops the locale.'))).text).toBe(
+    'Diagnosed it: the cache key drops the locale.',
+  )
+})
+
+test('a clean worktree past the lead HEAD drops the commit gap and keeps the tested gap', async ($, on) => {
+  engine(on, { ...IN_WORKTREE(), git: treeAt(OTHER) })
+  const r = await $.agent.report(report('Wrote the guide page.'))
+  const block = r.text?.slice('Wrote the guide page.'.length) ?? ''
+  expect(block).toContain('what was tested')
+  expect(block).not.toContain('no commit')
+  expect(block.match(/^- /gm)).toHaveLength(1)
+})
+
+test('uncommitted changes keep the commit and tested gaps beside the dirty-files gap', async ($, on) => {
+  engine(on, { ...IN_WORKTREE(), git: treeAt(HEAD, '1 .M N... 100644 100644 100644 abc abc src/a.ts\n? notes.md\n') })
+  const r = await $.agent.report(report('Did the thing.'))
+  const block = r.text?.slice('Did the thing.'.length) ?? ''
+  expect(block).toContain('no commit')
+  expect(block).toContain('what was tested')
+  expect(block).toContain('2 uncommitted')
+})
+
+test('an unknown agent HEAD or lead HEAD keeps the commit and tested gaps', async ($, on) => {
+  const w: World = { ...IN_WORKTREE(), git: treeAt('(initial)') }
+  engine(on, w)
+  const gaps = async () => ((await $.agent.report(report('Did the thing.'))).text ?? '').slice('Did the thing.'.length).match(/^- /gm)?.length
+  expect(await gaps()).toBe(2)
+  w.git = treeAt(HEAD)
+  w.head = () => ({ ...CLEAN, exitCode: 128, stderr: 'fatal' })
+  expect(await gaps()).toBe(2)
+})
+
+test('attribution lines are flagged even when the agent changed nothing', async ($, on) => {
+  engine(on, { ...IN_WORKTREE(), git: treeAt(HEAD) })
+  const text = 'Diagnosed it.\nCo-Authored-By: Claude <noreply@anthropic.com>'
+  const r = await $.agent.report(report(text))
+  expect(r.text?.slice(text.length)).toContain('attribution')
+  expect(r.text?.slice(text.length).match(/^- /gm)).toHaveLength(1)
+})
+
+test('the lead HEAD is read once when the slop part and the commit check both need it', async ($, on) => {
+  const calls: Run[] = []
+  engine(on, { ...slopWorld([], 0, calls), git: treeAt(HEAD) })
+  expect((await $.agent.report(report('Diagnosed it.'))).text).toBe('Diagnosed it.')
+  expect(calls.filter(c => c.argv.includes('rev-parse'))).toHaveLength(1)
+})
+
 test('git is not run without a worktree of its own for the agent', async ($, on) => {
   const gone = engine(on, { agents: () => [] })
   await $.agent.report(report(FULL))
