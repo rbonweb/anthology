@@ -261,11 +261,14 @@ fn the_block_line_names_unquoted_parentheses_and_a_subscript_substitution() {
     ] {
         assert_eq!(hook(command).code, 0, "{command}");
     }
-    // a function definition, `$(`, `$((`, `((` and an array are not glob parentheses
+    // a function definition, `$(`, `$((`, `((`, an array, a subshell and code in a heredoc are not glob
+    // parentheses
     for command in [
         "f() { sh; }; echo x | f",
         "echo $(( 1 + 2 ))",
         "a=(1); unset 'a[`id`]'",
+        "cd x && (unset 'a[`id`]')",
+        "cat <<A | python3 - | sh\nprint(1)\nA",
     ] {
         assert!(!hook(command).stderr.contains(GLOB_PAREN_HINT), "{command}");
     }

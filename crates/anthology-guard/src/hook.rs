@@ -366,12 +366,14 @@ pub const SUBSCRIPT_HINT: &str = ". A `[` with a backtick or `$(` before its `]`
      single-quoted argument of grep, rg, jq or aws";
 
 /// `command` holds, outside quotes and not after a backslash, a `(` that is not the start of `$(`, `<(`,
-/// `>(`, `=(` or `((`, not an empty `()`, and that either follows a word character or `/` (a paren inside a
-/// word), or follows a blank after a word (a paren among a command's words). A hint only: it changes no
-/// verdict.
+/// `>(`, `=(` or `((`, not an empty `()`, and that either follows a `/` (a path component in parentheses,
+/// `src/routes/(site)`), or follows a blank after a word and comes before a `-` or `!` (find's grouping,
+/// `find / ( -path a -o -path b )`). Code in a heredoc or a quoted script (`print(1)`) does not count. A
+/// hint only: it changes no verdict.
 fn unquoted_glob_paren(command: &str) -> bool {
     let b = command.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-');
+    let blank = |c: &u8| matches!(c, b' ' | b'\t');
     let mut k = 0;
     while k < b.len() {
         match b[k] {
@@ -393,14 +395,18 @@ fn unquoted_glob_paren(command: &str) -> bool {
                 let before = b[..k].last().copied();
                 let opener = matches!(before, Some(b'$' | b'<' | b'>' | b'=' | b'('))
                     || matches!(next, Some(b')' | b'('));
-                let in_word = before.is_some_and(word);
-                let among = matches!(before, Some(b' ' | b'\t'))
+                let in_path = before == Some(b'/');
+                let among = before.as_ref().is_some_and(blank)
                     && b[..k]
                         .iter()
                         .rev()
-                        .find(|c| !matches!(c, b' ' | b'\t'))
-                        .is_some_and(|&c| word(c));
-                if !opener && (in_word || among) {
+                        .find(|c| !blank(c))
+                        .is_some_and(|&c| word(c))
+                    && b[k + 1..]
+                        .iter()
+                        .find(|c| !blank(c))
+                        .is_some_and(|c| matches!(c, b'-' | b'!'));
+                if !opener && (in_path || among) {
                     return true;
                 }
                 k += 1;
