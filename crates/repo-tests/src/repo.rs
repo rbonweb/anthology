@@ -273,7 +273,12 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             true,
             vec![],
             vec!["documentation"],
-            vec!["humanizer", "ds/ux-writing", "ux-microcopy", "dashboard-copy"],
+            vec![
+                "humanizer",
+                "ds/ux-writing",
+                "ux-microcopy",
+                "dashboard-copy",
+            ],
         ),
         spec(
             "ui-designer",
@@ -403,8 +408,8 @@ mod tests {
         assert_eq!(expected_roster().len(), 12);
         assert_eq!(stripped_knowledge().len(), 22);
         assert_eq!(expected_knowledge().len(), 57);
-        assert_eq!(roster_agent("ui-designer").knowledge.len(), 10);
-        assert_eq!(roster_agent("ui-designer").conditional.len(), 3);
+        assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
+        assert_eq!(roster_agent("ui-designer").conditional.len(), 11);
         assert!(knowledge_path("ds/x").ends_with("design-skills/skills/x/SKILL.md"));
     }
 
