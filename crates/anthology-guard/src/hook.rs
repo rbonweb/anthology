@@ -227,6 +227,12 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
     if command.is_some_and(lone_backtick_in_double_quotes) {
         add(LONE_BACKTICK_HINT);
     }
+    if command.is_some_and(unquoted_glob_paren) {
+        add(GLOB_PAREN_HINT);
+    }
+    if command.is_some_and(subscript_substitution) {
+        add(SUBSCRIPT_HINT);
+    }
     match cause {
         Some(Opaque::DynamicCommandWord) => add(PROGRAM_HINT),
         Some(Opaque::Eval | Opaque::ShellScriptFromExpansion) => add(QUOTED_SCRIPT_HINT),
@@ -344,6 +350,75 @@ fn lone_backtick_in_double_quotes(command: &str) -> bool {
         }
     }
     false
+}
+
+/// Audit C: added to the `(G0)` line when a `(` stands unquoted inside a word (`src/routes/(site)/x`) or
+/// among a command's words (`find / ( -path a -o -path b )`): zsh reads it as a glob group or glob
+/// qualifiers, which can run code, and bash as a syntax error.
+pub const GLOB_PAREN_HINT: &str = ". An unquoted `(` inside or among a command's words is a zsh glob \
+     group or qualifier: quote the word (`'src/(site)/x'`) or escape the parentheses (`\\(` and `\\)` for \
+     find)";
+
+/// Audit C: added to the `(G0)` line when a `[` has a backtick or `$(` after it before its `]`: the shell
+/// may read it as an array subscript, which runs the command inside.
+pub const SUBSCRIPT_HINT: &str = ". A `[` with a backtick or `$(` before its `]` can be an array \
+     subscript, which runs that command: run the command first in its own call, or keep such text to a \
+     single-quoted argument of grep, rg, jq or aws";
+
+/// `command` holds, outside quotes and not after a backslash, a `(` that is not the start of `$(`, `<(`,
+/// `>(`, `=(` or `((`, not an empty `()`, and that either follows a word character or `/` (a paren inside a
+/// word), or follows a blank after a word (a paren among a command's words). A hint only: it changes no
+/// verdict.
+fn unquoted_glob_paren(command: &str) -> bool {
+    let b = command.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-');
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 2,
+            b'\'' => {
+                k = (k + 1..b.len())
+                    .find(|&j| b[j] == b'\'')
+                    .map_or(b.len(), |j| j + 1);
+            }
+            b'"' => {
+                k += 1;
+                while k < b.len() && b[k] != b'"' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                k += 1;
+            }
+            b'(' => {
+                let next = b.get(k + 1).copied();
+                let before = b[..k].last().copied();
+                let opener = matches!(before, Some(b'$' | b'<' | b'>' | b'=' | b'('))
+                    || matches!(next, Some(b')' | b'('));
+                let in_word = before.is_some_and(word);
+                let among = matches!(before, Some(b' ' | b'\t'))
+                    && b[..k]
+                        .iter()
+                        .rev()
+                        .find(|c| !matches!(c, b' ' | b'\t'))
+                        .is_some_and(|&c| word(c));
+                if !opener && (in_word || among) {
+                    return true;
+                }
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    false
+}
+
+/// `command` holds a `[` followed, before the next `]`, by a backtick or `$(`. A text scan of the whole
+/// command, quotes included (a subscript is evaluated after quote removal). A hint only.
+fn subscript_substitution(command: &str) -> bool {
+    command.match_indices('[').any(|(at, _)| {
+        let rest = &command[at + 1..];
+        let inner = rest.find(']').map_or(rest, |end| &rest[..end]);
+        inner.contains('`') || inner.contains("$(")
+    })
 }
 
 /// Shared between the hook and its watchdog: set once the hook's result is final.

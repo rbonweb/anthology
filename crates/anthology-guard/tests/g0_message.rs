@@ -9,8 +9,8 @@ mod gd;
 use anthology_guard::host::{self, ATTENDED_VAR, ENTRYPOINT_VAR, MODE_VAR};
 use anthology_guard::{
     HookResult, LONE_BACKTICK_HINT, PROGRAM_HINT, QUOTED_SCRIPT_HINT, Rule, SOURCE_HINT,
-    STDIN_SHELL_HINT, TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, Verdict, check_explained, check_with,
-    decide, decide_for, decide_with,
+    STDIN_SHELL_HINT, SUBSCRIPT_HINT, TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, Verdict, check_explained,
+    check_with, decide, decide_for, decide_with,
 };
 use anthology_pycompat::json::{self, Map, PY_DEFAULT, Value};
 use anthology_shell::{Limits, Opaque};
@@ -279,11 +279,7 @@ fn a_cause_is_named_only_for_a_too_complex_verdict() {
     assert!(matches!(verdict, Verdict::Block(_)), "{verdict:?}");
     assert_eq!(cause, None);
     // too complex, with no entry and no stop to name
-    for command in [
-        "echo ${x@P}",
-        "a=(1); echo ${a[$(date)]}",
-        "f() { sh; }; echo x | f",
-    ] {
+    for command in ["echo ${x@P}", "f() { sh; }; echo x | f"] {
         assert_eq!(explained(command), (Verdict::TooComplex, None), "{command}");
         assert_eq!(
             plain(command).stderr,
@@ -291,6 +287,13 @@ fn a_cause_is_named_only_for_a_too_complex_verdict() {
             "{command}"
         );
     }
+    // the text shows a subscript with a substitution in it (audit C): its hint, and no cause
+    let command = "a=(1); echo ${a[$(date)]}";
+    assert_eq!(explained(command), (Verdict::TooComplex, None));
+    assert_eq!(
+        plain(command).stderr,
+        format!("{G0}{TOO_COMPLEX}{SUBSCRIPT_HINT}\n")
+    );
     // a stop at the work budget names nothing either
     let big = format!("docker run img{}", " fish -cX".repeat(4000));
     assert_eq!(explained(&big), (Verdict::TooComplex, None));

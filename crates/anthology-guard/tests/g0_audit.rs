@@ -16,13 +16,33 @@
 //!    sent to a literal file or descriptor (`2>&1 | head`, `> /tmp/o.txt`), or with a describe command among
 //!    the values (`-c "\d plans"`): an output redirect has no `<`, so it is no zsh numeric glob the lexer
 //!    misread, and a value that is one `\d` command and a plain name runs no shell, file or program.
+//! 4. What still blocks says why: an unquoted `(` in or among words (`src/routes/(site)/x`, find's
+//!    `( -path a -o -path b )`) and a `[` with a substitution before its `]` get a hint with the rewrite.
 
 #[path = "support/gd.rs"]
 mod gd;
 
-use anthology_guard::{Rule, Verdict, check};
+use anthology_guard::{
+    GLOB_PAREN_HINT, HookResult, Rule, SUBSCRIPT_HINT, TOO_COMPLEX, Verdict, check, decide,
+};
+use anthology_pycompat::json::{self, Map, PY_DEFAULT, Value};
 
-use gd::{HOME, bash};
+use gd::{HOME, bash, obj};
+
+/// The hook's answer to a Bash call of `command`.
+fn hook(command: &str) -> HookResult {
+    let mut m = Map::new();
+    m.insert("tool_name".into(), Value::Str("Bash".into()));
+    m.insert(
+        "tool_input".into(),
+        obj(&[("command", Value::Str(command.into()))]),
+    );
+    decide(
+        json::dumps(&Value::Object(m), &PY_DEFAULT).as_bytes(),
+        HOME,
+        false,
+    )
+}
 
 fn verdict(command: &str) -> Verdict {
     let (tool, input) = bash(command);
@@ -201,4 +221,52 @@ fn a_protected_path_among_many_brace_groups_still_blocks() {
     // a group that holds a `/` spans components: still too large to check
     let slashed = "{a/b,c}".repeat(13);
     assert_all(&[format!("echo '~/{slashed}/x'")], Verdict::TooComplex);
+}
+
+#[test]
+fn the_block_line_names_unquoted_parentheses_and_a_subscript_substitution() {
+    // 4. Shapes that stay blocked name the construct and the rewrite: an unquoted `(` in a path or among
+    // find's words (zsh reads a glob group or qualifiers), and a `[` with a substitution before its `]`
+    for (command, hint) in [
+        (
+            "ls src/routes/(site)/track src/routes/(site)",
+            GLOB_PAREN_HINT,
+        ),
+        (
+            "find app/(dashboard) app/(orbit) -name '*.tsx'",
+            GLOB_PAREN_HINT,
+        ),
+        (
+            "orb run -m lab -u root find / -xdev ( -path /proc -o -path /sys ) -prune -o -name ca.pem -print",
+            GLOB_PAREN_HINT,
+        ),
+        ("unset 'a[`id`]'", SUBSCRIPT_HINT),
+        (
+            "timeout 175 bash -c 'until [ \"$(grep -cE x run.log)\" -ge 17 ]; do sleep 5; done'",
+            SUBSCRIPT_HINT,
+        ),
+    ] {
+        let r = hook(command);
+        assert_eq!(r.code, 2, "{command}");
+        assert!(r.stderr.contains(TOO_COMPLEX), "{command}: {}", r.stderr);
+        assert_eq!(r.stderr.matches(hint).count(), 1, "{command}: {}", r.stderr);
+        assert_eq!(r.stderr.matches('\n').count(), 1, "{command}");
+    }
+    // the rewrites the hints name are allowed
+    for command in [
+        "ls 'src/routes/(site)/track' 'src/routes/(site)'",
+        "find app/\\(dashboard\\) -name '*.tsx'",
+        "find / -xdev \\( -path /proc -o -path /sys \\) -prune -o -name ca.pem -print",
+        "grep -cE x run.log",
+    ] {
+        assert_eq!(hook(command).code, 0, "{command}");
+    }
+    // a function definition, `$(`, `$((`, `((` and an array are not glob parentheses
+    for command in [
+        "f() { sh; }; echo x | f",
+        "echo $(( 1 + 2 ))",
+        "a=(1); unset 'a[`id`]'",
+    ] {
+        assert!(!hook(command).stderr.contains(GLOB_PAREN_HINT), "{command}");
+    }
 }
