@@ -740,6 +740,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.21] - 2026-12-02
+
+- Faster: `guard.sh` reads `lib.sh` once per tool call instead of trying it in a subshell first, and takes the platform from the `<ah>/bin/.target` stamp that session start writes instead of running uname twice. The lock, install and allow-token checks are unchanged.
+- Fix: a `lib.sh` that ends the shell while it loads (an `exit` in it) now blocks with the setup message; before, it could end the guard with exit 0.
+
 ### [0.2.20] - 2026-11-29
 
 - The pinned anthology binary moves to 0.2.11, which adds check-repo.
