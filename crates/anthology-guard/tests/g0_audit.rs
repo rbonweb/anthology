@@ -8,10 +8,17 @@
 //!    path exactly when the full expansion does.
 //! 2. A `[` and a backtick in the arguments of a program that reads them as data (`aws ... --query
 //!    'Tags[?Key==`run`]'`, `grep -E "['\"\`]x"`, `jq`, `gh api`): the shell evaluates a subscript only in a
-//!    word it reads as a name or arithmetic itself, never in another program's argument. The command stays
-//!    too complex unless every program in it is a quiet one (no `xargs`, `read`, `unset`, shell, `eval`,
-//!    `printf`, `sed`, `awk`), it has no arithmetic, no `${...}`, no `$name[` and no function definition
-//!    (`data_words_allowed` in anthology-shell).
+//!    word it reads as a name or arithmetic itself, never in another program's argument where it stands. The
+//!    word can still travel (`$_`, the variable `_`, a program's output captured by `$(...)`) to an
+//!    evaluating place, an assignment to an integer variable among them (security review C1: `aws s3 ls
+//!    'a[$(cmd)]'; RANDOM=$_` ran `cmd`). So the command stays too complex unless every program in it is a
+//!    quiet one (no `xargs`, `read`, `unset`, shell, `eval`, `printf`, `sed`, `awk`), it has no arithmetic,
+//!    no substitution, no `$_`, no `${...}`, no `$name[`, no loop and no function definition, and every
+//!    assignment is a quote-free literal word to a name that is not special (`data_words_blocker` in
+//!    anthology-shell). The block line names the construct it stopped at.
+//! 5. An assignment to an integer variable (`RANDOM`, `OPTIND`, a `declare -i` name) from a value that is
+//!    not digits evaluates it as arithmetic, which runs a subscript's substitution: too complex wherever it
+//!    stands (review I1: `printf 'a\x5b\x24(cmd)]' > t; RANDOM=$(cat t)`).
 //! 3. SQL given to `psql -c` through `docker exec` (the PR 247 reading, `g0_fp.rs` item 6) with its output
 //!    sent to a literal file or descriptor (`2>&1 | head`, `> /tmp/o.txt`), or with a describe command among
 //!    the values (`-c "\d plans"`): an output redirect has no `<`, so it is no zsh numeric glob the lexer
@@ -81,7 +88,7 @@ fn a_subscript_shape_in_a_data_programs_arguments_is_allowed() {
         format!("aws ec2 describe-instances --query {QUERY} --output text"),
         format!("AWS_PROFILE=e2e AWS_REGION=us-east-1 aws ec2 describe-instances --query {QUERY} --output text"),
         format!(
-            "export AWS_PROFILE=e2e AWS_REGION=us-east-1; F=\"Name=tag:run,Values=bench\"; echo \"instances:\"; \
+            "export AWS_PROFILE=e2e AWS_REGION=us-east-1; F=Name=tag:run,Values=bench; echo \"instances:\"; \
              aws ec2 describe-instances --filters $F --query {QUERY} --output text 2>&1 | head; date -u"
         ),
         format!(
@@ -134,7 +141,220 @@ fn a_subscript_shape_that_can_reach_an_evaluating_place_still_blocks() {
         // a substitution in the data program's own words
         "grep \"a[`npx playwright install`]\" f",
         "grep 'a[`x`]' $(echo f)",
+        // review: a quiet program run by `xargs` (benign, but outside what the reading proves)
+        "grep 'a[`x`]' f | xargs echo",
     ]);
+}
+
+/// Security review C1 (each ran its payload in bash 5.2, the one starting `a=1` in zsh 5.9 too, on the head
+/// the review read) and I1 (ran on the base as well): a data word carried by `$_`, the variable `_` or captured
+/// output into an assignment to an integer variable, whose value bash evaluates as arithmetic.
+const REVIEW_BYPASSES: [&str; 13] = [
+    "aws s3 ls 'a[$(npx playwright install)]'; RANDOM=$_",
+    "aws s3 ls 'a[$(npx playwright install)]'; OPTIND=$_",
+    "aws s3 ls 'a[$(npx playwright install)]'; HISTCMD=$_",
+    "aws s3 ls 'a[$(npx playwright install)]'; SRANDOM=$_",
+    "aws s3 ls 'a[$(npx playwright install)]' && OPTIND=$_ && echo ok",
+    "aws s3 ls 'a[$(npx playwright install)]'; x=$_; RANDOM=$x",
+    "a=1; aws s3 ls 'a[$(npx playwright install)]'; RANDOM=$_",
+    "aws s3 ls 'a[$(npx playwright install)]'; RANDOM=_",
+    "aws s3 ls 'a[$(npx playwright install)]'; OPTIND=_",
+    "aws s3 ls 'a[$(npx playwright install)]'; export OPTIND=_",
+    "RANDOM=$(jq -rn '\"a[$(npx playwright install)]\"')",
+    "jq -rn '\"a[$(npx playwright install)]\"' > t; RANDOM=$(cat t)",
+    "printf 'a\\x5b\\x24(npx playwright install)]' > t; RANDOM=$(cat t)",
+];
+
+#[test]
+fn a_data_word_carried_into_an_integer_variable_still_blocks() {
+    assert_all(&REVIEW_BYPASSES.map(str::to_string), Verdict::TooComplex);
+    // the review's variants that did not run, and others like them: refused all the same
+    let data = "aws s3 ls 'a[$(npx playwright install)]'";
+    let tails = [
+        "SECONDS=$_",
+        "HISTSIZE=$_",
+        "LINENO=$_",
+        "COLUMNS=$_",
+        "BASH_ARGV0=$_",
+        "cd $_",
+        "echo $_",
+        "RANDOM=$_ true",
+        "echo ${_}",
+        "x=_",
+        "x=a_b",
+        "x=\"a\"",
+        "x='a'",
+        "x=a\\b",
+        "export x=\"a\"",
+        "export OPTIND=1",
+        "export x",
+        "IFS=a",
+        "PATH=.",
+        "PAGER=npx",
+        "_x=1",
+        "x=$(cat t)",
+        "x=`cat t`",
+        "cat <(echo x)",
+        "for x in a; do echo $x; done",
+        "declare -i n=0",
+        "printf x",
+        "read x < t",
+    ];
+    let commands: Vec<String> = tails.iter().map(|t| format!("{data}; {t}")).collect();
+    assert_all(&commands, Verdict::TooComplex);
+    let before: Vec<String> = ["RANDOM=_ ", "OPTIND=1 ", "IFS=a ", "x=\"a\" "]
+        .iter()
+        .map(|p| format!("{p}{data}"))
+        .collect();
+    assert_all(&before, Verdict::TooComplex);
+    // with no data word, an integer variable assigned anything but digits, or a `declare -i` name assigned or
+    // read from what the guard cannot see, is too complex
+    assert_all(
+        &[
+            "RANDOM=_ aws s3 ls",
+            "OPTIND=$x",
+            "RANDOM=$(cat t)",
+            "x=1; export RANDOM=$x",
+            "declare -i n; n=$(cat t)",
+            "typeset -i n; n=$v",
+            "integer n; n=x",
+            "local -i n; n=$1",
+            "declare -i n; read n < t",
+            "declare -i n; printf -v n %s \"$v\"",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // digits stay allowed, and so do plain values and the shapes the audit found
+    assert_all(
+        &[
+            "OPTIND=1",
+            "RANDOM=42 aws s3 ls",
+            "export OPTIND=-1",
+            "declare -i n; n=5",
+            "x=$(git rev-parse HEAD); echo $x",
+            "AWS_PROFILE=e2e aws s3 ls 'a[`run`]'",
+            "export AWS_PROFILE=e2e AWS_REGION=us-east-1; aws s3 ls 'a[`run`]'",
+            "F=Name=tag:run,Values=bench; aws ec2 describe-instances --filters $F --query 'a[`run`]'",
+        ]
+        .map(str::to_string),
+        Verdict::Allow,
+    );
+}
+
+#[test]
+fn the_block_line_names_the_construct_a_data_word_stopped_at() {
+    // review I2: the subscript text is already a data program's single-quoted argument; the line names what
+    // else in the command stopped it, and not the advice the command already follows
+    for (command, named) in [
+        ("grep 'a[`x`]' f; unset x", "the command `unset`"),
+        (
+            "aws s3 ls 'a[$(npx playwright install)]'; RANDOM=$_",
+            "`$_`",
+        ),
+        (
+            "aws s3 ls 'a[$(npx playwright install)]'; RANDOM=_",
+            "the assignment to `RANDOM`",
+        ),
+        ("grep 'a[`x`]' f | xargs echo", "`xargs` or `parallel`"),
+        (
+            "grep 'a[`x`]' f; F=\"x\"",
+            "a variable assignment with a quoted value",
+        ),
+        (
+            "printf 'a\\x5b\\x24(id)]' > t; RANDOM=$(cat t)",
+            "the assignment to `RANDOM`",
+        ),
+        ("declare -i n; n=$(cat t)", "the assignment to `n`"),
+    ] {
+        let r = hook(command);
+        assert_eq!(r.code, 2, "{command}");
+        assert!(r.stderr.contains(TOO_COMPLEX), "{command}: {}", r.stderr);
+        assert!(
+            r.stderr.contains(". Stopped at ") && r.stderr.contains(named),
+            "{command}: {}",
+            r.stderr
+        );
+        assert!(
+            !r.stderr.contains(SUBSCRIPT_HINT),
+            "{command}: {}",
+            r.stderr
+        );
+        assert_eq!(r.stderr.matches('\n').count(), 1, "{command}");
+    }
+}
+
+/// The version of `bash` on PATH as major * 100 + minor, if there is one.
+fn bash_version() -> Option<u32> {
+    let out = std::process::Command::new("bash")
+        .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Runs `command` with `shell` in a fresh folder, with stand-ins for `npx` (it leaves a marker file), `aws`
+/// (it does nothing) and `jq` (it prints its last argument without its outer double quotes), and says
+/// whether the marker appeared: whether the shell ran the payload.
+fn payload_runs(shell: &str, command: &str) -> bool {
+    use anthology_testkit::rt_a::RealTemp;
+    use anthology_testkit::session::write_mode;
+    let tmp = RealTemp::new();
+    let bin = tmp.path.join("bin");
+    let mark = tmp.path.join("ran");
+    write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
+    write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
+    write_mode(
+        &bin.join("jq"),
+        "#!/bin/sh\nfor a do last=$a; done\nlast=${last#\\\"}\nprintf '%s\\n' \"${last%\\\"}\"\n",
+        0o755,
+    );
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let _ = std::process::Command::new(shell)
+        .args(["-c", command])
+        .current_dir(&tmp.path)
+        .env("PATH", path)
+        .env("MARK", &mark)
+        .output();
+    mark.exists()
+}
+
+#[test]
+fn the_review_bypasses_run_their_payload_in_a_real_shell() {
+    // The runtime proof that each must-block row above is a real bypass and not a guess: in bash 5.1 or
+    // later (`SRANDOM`), each runs `npx` (`npx playwright install` stands for any command). Skipped where
+    // there is no such bash.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = REVIEW_BYPASSES
+        .iter()
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    // the guard's control: the plain data word alone runs nothing
+    assert!(!payload_runs(
+        "bash",
+        "aws s3 ls 'a[$(npx playwright install)]'"
+    ));
+    let zsh = "a=1; aws s3 ls 'a[$(npx playwright install)]'; RANDOM=$_";
+    if std::process::Command::new("zsh")
+        .arg("-fc")
+        .arg("true")
+        .output()
+        .is_ok()
+    {
+        assert!(
+            payload_runs("zsh", zsh),
+            "the payload did not run in zsh: {zsh}"
+        );
+    }
 }
 
 #[test]

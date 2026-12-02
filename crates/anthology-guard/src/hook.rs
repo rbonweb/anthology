@@ -25,9 +25,7 @@ use std::time::{Duration, Instant};
 use anthology_pycompat::json::{self, Value};
 use anthology_shell::{Limits, Opaque, PathVars};
 
-use crate::check::{
-    TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_explained_with,
-};
+use crate::check::{TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_named};
 use crate::path_vars::HostPathVars;
 
 /// The shim's allow token (GC-17), written with one `\n` on an allow in `--shim` mode only.
@@ -191,13 +189,13 @@ pub fn decide_with_vars(
         }
         let null = Value::Null;
         let tool_input = map.get("tool_input").unwrap_or(&null);
-        let (verdict, cause) = check_explained_with(tool_name, tool_input, home, limits, vars);
+        let (verdict, cause, stop) = check_named(tool_name, tool_input, home, limits, vars);
         let command = tool_input
             .as_object()
             .and_then(|o| o.get("command"))
             .and_then(Value::as_str)
             .filter(|_| verdict == Verdict::TooComplex);
-        (verdict, hints_for(command, cause))
+        (verdict, hints_for(command, cause, stop.as_deref()))
     }));
     match verdict {
         Ok((v, hints)) => match block_line_for(v, embedded) {
@@ -213,8 +211,11 @@ pub fn decide_with_vars(
 
 /// The hints for a `(G0)` line: what the text of `command` shows (a double-quoted script with an
 /// expansion, a lone backtick) and what anthology-shell marked (`cause`, [`crate::check_explained`]). Each hint
-/// comes at most once, however many ways it was found. Hints only: they change no verdict.
-fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
+/// comes at most once, however many ways it was found. `stop` (anthology-shell's `Analysis.named_stop`) is
+/// the construct the analysis stopped at, named first ([`stop_hint`]); the subscript hint is then left out,
+/// since its advice (keep the text to a data program's argument) is already followed. Hints only: they
+/// change no verdict.
+fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -> String {
     let mut hints: Vec<&str> = Vec::new();
     let mut add = |hint: &'static str| {
         if !hints.contains(&hint) {
@@ -230,7 +231,7 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
     if command.is_some_and(unquoted_glob_paren) {
         add(GLOB_PAREN_HINT);
     }
-    if command.is_some_and(subscript_substitution) {
+    if stop.is_none() && command.is_some_and(subscript_substitution) {
         add(SUBSCRIPT_HINT);
     }
     match cause {
@@ -240,7 +241,20 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
         Some(Opaque::StdinShellUnreadable) => add(STDIN_SHELL_HINT),
         _ => {}
     }
-    hints.concat()
+    match stop {
+        Some(stop) => format!("{}{}", stop_hint(stop), hints.concat()),
+        None => hints.concat(),
+    }
+}
+
+/// Audit C (review I2): the hint naming the construct the analysis stopped at (`stop`, "the command `unset`",
+/// "the assignment to `RANDOM`").
+pub fn stop_hint(stop: &str) -> String {
+    format!(
+        ". Stopped at {stop}: it can carry text from a command's arguments or output into a place the \
+         shell evaluates, where a `[...]` subscript runs a command. Run it in its own call, or give it a \
+         literal value"
+    )
 }
 
 /// Added to the `(G0)` line when the program (or a command) is only known at run time: it comes from a
@@ -420,10 +434,11 @@ fn unquoted_glob_paren(command: &str) -> bool {
 /// `command` holds a `[` followed, before the next `]`, by a backtick or `$(`. A text scan of the whole
 /// command, quotes included (a subscript is evaluated after quote removal). A hint only.
 fn subscript_substitution(command: &str) -> bool {
-    command.match_indices('[').any(|(at, _)| {
-        let rest = &command[at + 1..];
-        let inner = rest.find(']').map_or(rest, |end| &rest[..end]);
-        inner.contains('`') || inner.contains("$(")
+    // every `[` between two `]` reaches the same `]`, and the first one's text holds the others': one pass
+    command.split(']').any(|piece| {
+        piece
+            .split_once('[')
+            .is_some_and(|(_, inner)| inner.contains('`') || inner.contains("$("))
     })
 }
 
@@ -652,19 +667,33 @@ mod tests {
         let quoted = r#"sh -c "echo $x""#;
         for cause in [Opaque::Eval, Opaque::ShellScriptFromExpansion] {
             // the text and the cause both call for it: one copy; the cause alone: one copy
-            assert_eq!(hints_for(Some(quoted), Some(cause)), QUOTED_SCRIPT_HINT);
-            assert_eq!(hints_for(Some("bash x"), Some(cause)), QUOTED_SCRIPT_HINT);
+            assert_eq!(
+                hints_for(Some(quoted), Some(cause), None),
+                QUOTED_SCRIPT_HINT
+            );
+            assert_eq!(
+                hints_for(Some("bash x"), Some(cause), None),
+                QUOTED_SCRIPT_HINT
+            );
         }
-        assert_eq!(hints_for(Some(quoted), None), QUOTED_SCRIPT_HINT);
+        assert_eq!(hints_for(Some(quoted), None, None), QUOTED_SCRIPT_HINT);
         assert_eq!(
-            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord)),
+            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord), None),
             format!("{QUOTED_SCRIPT_HINT}{PROGRAM_HINT}")
         );
-        assert_eq!(hints_for(None, Some(Opaque::Source)), SOURCE_HINT);
+        assert_eq!(hints_for(None, Some(Opaque::Source), None), SOURCE_HINT);
         assert_eq!(
-            hints_for(None, Some(Opaque::StdinShellUnreadable)),
+            hints_for(None, Some(Opaque::StdinShellUnreadable), None),
             STDIN_SHELL_HINT
         );
+        // a named stop comes first and replaces the subscript hint
+        let data = "grep 'a[`x`]' f; unset x";
+        assert_eq!(hints_for(Some(data), None, None), SUBSCRIPT_HINT);
+        assert_eq!(
+            hints_for(Some(data), None, Some("the command `unset`")),
+            stop_hint("the command `unset`")
+        );
+        assert!(stop_hint("the command `unset`").starts_with(". Stopped at the command `unset`:"));
         // the other reasons name nothing, and no command and no cause names nothing
         for cause in [
             Opaque::DepthCap,
@@ -673,9 +702,9 @@ mod tests {
             Opaque::Unbalanced,
             Opaque::RegexLimit,
         ] {
-            assert_eq!(hints_for(Some("ls"), Some(cause)), "");
+            assert_eq!(hints_for(Some("ls"), Some(cause), None), "");
         }
-        assert_eq!(hints_for(None, None), "");
+        assert_eq!(hints_for(None, None, None), "");
     }
 
     #[test]
