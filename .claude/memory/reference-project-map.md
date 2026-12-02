@@ -37,9 +37,9 @@ Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, 
 - `vendor/`: `sources.json` (pins), `patches/`, `snapshots/`. `evals/` runners export `ANTHOLOGY_HOST_MODE=full`. `changelog.d/<plugin>/*.md`: `release-edit` reads and deletes them.
 
 ## Flows
-- Session start: `hooks/session-start.sh` -> `bin/anthology` shim -> `lib.sh` checks the binary against `anthology.lock` (downloads it if missing) -> guide, ATL install, check-repo hint, a warning for the official `superpowers` (`doctor.rs`).
+- Session start: `hooks/session-start.sh` -> `bin/anthology` shim -> `lib.sh` checks the binary against `anthology.lock` (downloads it if missing) and writes the `<ah>/bin/.target` platform stamp that hook calls read instead of uname -> guide, ATL install, check-repo hint, a warning for the official `superpowers` (`doctor.rs`).
 - Bash call, in order; all are `onFailure: block`, timeout 60:
-  1. `bin/atl-hook`;
+  1. `bin/atl-hook` (`ATL_PERM_CLASSIFY` is the installed binary, never the shim);
   2. `hooks/no-attribution.sh`;
   3. `hooks/commit-privacy.sh` -> `anthology privacy hook` (fails open; only exit 10 blocks);
   4. guardrails `guard.sh` -> `anthology guard`. A missing binary is fetched by a detached `bootstrap.sh fetch`.

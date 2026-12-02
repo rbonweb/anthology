@@ -38,7 +38,25 @@ export PATH
 state=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/anthology/state.json
 atl_path=
 if [ -f "$state" ] && [ -r "$state" ]; then
-  atl_path=$(sed -n 's/^ *"atl_path": *"\([^"]*\)",\{0,1\} *$/\1/p' "$state" 2>/dev/null | head -n 1)
+  # The first line that is `"atl_path": "<path>"` with an optional comma, read by the shell (a sed
+  # and a head here cost about 4 ms on every Bash call). The same lines as
+  # `sed -n 's/^ *"atl_path": *"\([^"]*\)",\{0,1\} *$/\1/p' | head -n 1`: leading and trailing
+  # spaces, the key, spaces, the quoted value with no quote in it, then at most one comma.
+  while IFS= read -r line || [ -n "$line" ]; do
+    while :; do case $line in ' '*) line=${line# } ;; *) break ;; esac; done
+    case $line in '"atl_path":'*) ;; *) continue ;; esac
+    line=${line#'"atl_path":'}
+    while :; do case $line in ' '*) line=${line# } ;; *) break ;; esac; done
+    case $line in '"'*) ;; *) continue ;; esac
+    line=${line#'"'}
+    while :; do case $line in *' ') line=${line% } ;; *) break ;; esac; done
+    line=${line%,}
+    case $line in *'"') ;; *) continue ;; esac
+    line=${line%'"'}
+    case $line in *'"'*) continue ;; esac
+    atl_path=$line
+    break
+  done <"$state"
 fi
 case $atl_path in
   *\\*|*\"*) exit 0 ;;
@@ -58,13 +76,51 @@ ATL_TEE_DIR=$atl_data/tee
 export ATL_DB_PATH ATL_RECALL_DB ATL_TEE_DIR
 ATL_SUPPRESS_HOOK_WARNING=1
 export ATL_SUPPRESS_HOOK_WARNING
-# Where atl finds the read-only proof: the anthology shim beside this one (an inherited value is
-# replaced). atl runs it with ANTHOLOGY_NO_INSTALL, so it never downloads; when the binary is not
-# installed it exits 127 and atl takes no proof, which keeps its ask. Only a path of the shape
-# `<dir>/atl-hook` names a sibling.
+# Where atl finds the read-only proof: the anthology binary this plugin's anthology.lock pins,
+# `<ah>/bin/<version>/anthology`, run directly. The bin/anthology shim beside this file found the
+# same binary but cost about 20 ms more on every Bash call. It is named only when it is installed
+# as the shims' anth_installed and the mods' installedAnthology (hooks/mods/util.ts) see it: <ah>
+# is absolute ($CLAUDE_CONFIG_DIR/anthology, else $HOME/.claude/anthology), the version is the
+# lock's second line in the release layout and starts with a digit and holds no `/`, the bin and
+# version folders are real folders, the binary an executable, non-empty regular file and .sha256
+# a non-empty regular file. Otherwise the variable is removed (an inherited value never stays)
+# and atl takes no proof, which keeps its ask, as the shim's exit 127 did. atl runs it with
+# ANTHOLOGY_NO_INSTALL and the caller's PATH. Only a path of the shape `<root>/bin/atl-hook`
+# names a plugin root.
+unset ATL_PERM_CLASSIFY
 case $0 in
-  /*/atl-hook) ATL_PERM_CLASSIFY=${0%/atl-hook}/anthology; export ATL_PERM_CLASSIFY ;;
-  *) unset ATL_PERM_CLASSIFY ;;
+  /*/bin/atl-hook)
+    lock=${0%/bin/atl-hook}/anthology.lock
+    ah=
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+      ah=$CLAUDE_CONFIG_DIR/anthology
+    elif [ -n "${HOME:-}" ]; then
+      ah=$HOME/.claude/anthology
+    fi
+    version=
+    case $ah in
+      /*)
+        if [ -f "$lock" ] && [ -r "$lock" ]; then
+          { IFS= read -r version && IFS= read -r version; } <"$lock" || version=
+        fi ;;
+    esac
+    case $version in
+      '  "version": "'[0123456789]*'",')
+        version=${version#'  "version": "'}
+        version=${version%'",'} ;;
+      *) version= ;;
+    esac
+    case $version in
+      *[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-]*) version= ;;
+    esac
+    vdir=$ah/bin/$version
+    if [ -n "$version" ] &&
+       [ -d "$ah/bin" ] && [ ! -h "$ah/bin" ] && [ -d "$vdir" ] && [ ! -h "$vdir" ] &&
+       [ -f "$vdir/anthology" ] && [ ! -h "$vdir/anthology" ] && [ -x "$vdir/anthology" ] &&
+       [ -s "$vdir/anthology" ] && [ -f "$vdir/.sha256" ] && [ -s "$vdir/.sha256" ]; then
+      ATL_PERM_CLASSIFY=$vdir/anthology
+      export ATL_PERM_CLASSIFY
+    fi ;;
 esac
 # A hook "ask" prompts in every permission mode, bypass and auto included, and atl asks for
 # many commands it leaves as typed (`node --version; bun --version`). So an ask is dropped:
@@ -90,9 +146,30 @@ mention='(^|[^a-z_]|[nrtbf])(atl|rtk)' # legacy rtk name kept on purpose
 input=$(cat)
 out=$(printf '%s' "$input" | "$atl_path" hook claude)
 rc=$?
-if [ "$rc" -eq 0 ] &&
-   printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"ask"' &&
-   ! printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"'; then
+# Every ruling below needs exit 0 and an answer: anything else goes out as atl gave it.
+if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+  [ -z "$out" ] || printf '%s\n' "$out"
+  exit "$rc"
+fi
+# decision WORDS: the answer holds a `"permissionDecision"` key whose value is one of WORDS (an
+# ERE alternation), the test grep made here before. It can only match where that key is spelled
+# out, so an answer without it (a plain rewrite) is decided by the shell: each grep costs about
+# 2 ms on every Bash call.
+decision() {
+  case $out in
+    *'"permissionDecision"'*)
+      printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"('"$1"')"' ;;
+    *) return 1 ;;
+  esac
+}
+# updated: the answer holds an `"updatedInput"` key (a rewrite), as grep -Eq '"updatedInput"' found.
+updated() {
+  case $out in
+    *'"updatedInput"'*) return 0 ;;
+  esac
+  return 1
+}
+if decision ask && ! decision deny; then
   # A hook ask prompts even in bypass mode, where the user chose not to be asked, so atl's ask is
   # dropped there and the command runs as typed. Claude Code sets permission_mode in the hook
   # input, before tool_input; the model cannot. Only the part before the first `"tool_input"` is
@@ -128,13 +205,11 @@ fi
 # event name, the decision and the one `permissionDecisionReason` key (a fixed reason when there is
 # not exactly one, so a key of that name inside the tool input cannot be taken for it). Cost if
 # wrong: none; an auto-mode call runs as typed.
-if [ "$rc" -eq 0 ] &&
-   printf '%s' "$out" | grep -Eq '"updatedInput"' &&
-   ! printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"'; then
+if updated && ! decision deny; then
   top=${input%%'"tool_input"'*}
   case $top in
     *'"permission_mode":"auto"'*|*'"permission_mode": "auto"'*)
-      printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"ask"' || exit 0
+      decision ask || exit 0
       reason=$(printf '%s' "$out" | tr -d '\n\r' |
         LC_ALL=C grep -Eo '"permissionDecisionReason"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"')
       case $reason in
@@ -150,9 +225,9 @@ fi
 # here; dropping a rewrite leaves the typed command to the user's own rules, as without atl. A line
 # that holds `atl read` among other commands loses its whole rewrite. Cost if wrong: about 3% more
 # tokens on file reads.
-case $rc:$out in
-  0:*'atl read'*)
-    if ! printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"(ask|deny)"' &&
+case $out in
+  *'atl read'*)
+    if ! decision 'ask|deny' &&
        printf '%s' "$out" | LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
          LC_ALL=C grep -Eq '(:[[:space:]]*"|[;&|(][[:space:]]*|\\n)atl read( |"|$)'; then
       exit 0
@@ -181,31 +256,65 @@ esac
 # A deny or an ask is never dropped here (the guard above skips them). Cost if wrong: where the
 # hook's PATH is poorer than the Bash tool's, a search program only the Bash tool can see loses its
 # rewrite, a few percent of tokens; the command still runs.
-if [ "$rc" -eq 0 ] &&
-   printf '%s' "$out" | grep -Eq '"updatedInput"' &&
-   ! printf '%s' "$out" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"(ask|deny)"'; then
-  rest=$(printf '%s' "${input#*'"tool_input"'}" | tr -d '\n\r' |
-    LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' | head -n 1 |
-    LC_ALL=C sed -E 's/^"command"[[:space:]]*:[[:space:]]*"//; s/"$//')
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-    rest=$(printf '%s' "$rest" | LC_ALL=C sed -E 's/^( |\\[nt])*//')
-    next=$(printf '%s' "$rest" |
-      LC_ALL=C sed -nE 's#^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.,:/+@%-]*( |\\[nt])(.*)$#\2#p')
-    [ -n "$next" ] || break
-    rest=$next
-  done
-  word=$(printf '%s' "$rest" |
-    LC_ALL=C sed -nE 's/^(rg|grep|ag|find|fd)([ ;&|<>]|\\[nt]|$).*/\1/p')
-  if [ -n "$word" ] && ! command -v "$word" >/dev/null 2>&1; then
-    exit 0
-  fi
-  progs=$(printf '%s' "$out" | tr -d '\n\r' |
-    LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
-    LC_ALL=C grep -Eo '(:[[:space:]]*"|[ ;&|(]|\\n)atl (rg|grep|ag|find|fd)( |"|\\|$)' |
-    LC_ALL=C sed -E 's/^.*atl ([a-z]+).*$/\1/')
-  for prog in $progs; do
-    command -v "$prog" >/dev/null 2>&1 || exit 0
-  done
+# Each test is skipped where it cannot fire: test 1 when the typed command after `"tool_input"`
+# holds none of the five names, test 2 when the answer holds no `atl <name>`. A name can only be
+# read where it is spelled out, or where removing a newline or carriage return joins it, so an
+# input or answer with any control character takes the full test. The `NAME=value` words and the
+# first word are read by the shell, as the sed commands that did it before read them; only a
+# leading run of blanks still goes through sed, which strips a long run in one pass.
+if updated && ! decision 'ask|deny'; then
+  case ${input#*'"tool_input"'} in
+    *[[:cntrl:]]* | *rg* | *grep* | *ag* | *find* | *fd*)
+      rest=$(printf '%s' "${input#*'"tool_input"'}" | tr -d '\n\r' |
+        LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' | head -n 1 |
+        LC_ALL=C sed -E 's/^"command"[[:space:]]*:[[:space:]]*"//; s/"$//')
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+        # Leading blanks: spaces and the two-character escapes \n and \t.
+        case $rest in
+          ' '* | '\n'* | '\t'*) rest=$(printf '%s' "$rest" | LC_ALL=C sed -E 's/^( |\\[nt])*//') ;;
+        esac
+        # A leading `NAME=value` word and one blank after it: `next` is what follows them.
+        # NAME is [A-Za-z_][A-Za-z0-9_]*, value [A-Za-z0-9_.,:/+@%-]*, spelled out letter by
+        # letter so no locale widens them.
+        next=
+        name=${rest%%=*}
+        case $name in
+          "$rest" | '' | [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]* | \
+          *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) ;;
+          *)
+            after=${rest#*=}
+            value=${after%%[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.,:/+@%-]*}
+            after=${after#"$value"}
+            case $after in
+              ' '*) next=${after#?} ;;
+              '\n'* | '\t'*) next=${after#??} ;;
+            esac ;;
+        esac
+        [ -n "$next" ] || break
+        rest=$next
+      done
+      word=
+      for name in rg grep ag find fd; do
+        case $rest in
+          "$name" | "$name"[\ \;\&\|\<\>]* | "$name"'\n'* | "$name"'\t'*)
+            word=$name
+            break ;;
+        esac
+      done
+      if [ -n "$word" ] && ! command -v "$word" >/dev/null 2>&1; then
+        exit 0
+      fi ;;
+  esac
+  case $out in
+    *[[:cntrl:]]* | *'atl rg'* | *'atl grep'* | *'atl ag'* | *'atl find'* | *'atl fd'*)
+      progs=$(printf '%s' "$out" | tr -d '\n\r' |
+        LC_ALL=C grep -Eo '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
+        LC_ALL=C grep -Eo '(:[[:space:]]*"|[ ;&|(]|\\n)atl (rg|grep|ag|find|fd)( |"|\\|$)' |
+        LC_ALL=C sed -E 's/^.*atl ([a-z]+).*$/\1/')
+      for prog in $progs; do
+        command -v "$prog" >/dev/null 2>&1 || exit 0
+      done ;;
+  esac
 fi
 [ -z "$out" ] || printf '%s\n' "$out"
 exit "$rc"
