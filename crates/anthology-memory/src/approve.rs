@@ -206,10 +206,7 @@ pub fn union_rule_in_head(root: &Path, env: &Env, git: &dyn Git) -> Option<bool>
         _ => return Some(false),
     };
     let files: Vec<&str> = listed.lines().collect();
-    let indexes: Vec<(&str, &str)> = files
-        .iter()
-        .filter_map(|f| index_dir_and_rule(f))
-        .collect();
+    let indexes: Vec<(&str, &str)> = files.iter().filter_map(|f| index_dir_and_rule(f)).collect();
     if indexes.is_empty() {
         return Some(false);
     }
