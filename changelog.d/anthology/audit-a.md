@@ -1,7 +1,0 @@
-- Fix: the lead no longer goes silent. It posts one line before ending a turn while agents or jobs run, and the 10-minute check sends no message when nothing changed.
-- Fix: the lead never asks AskUserQuestion while agents run. It picks a default, records a Ruling and asks in the next report, because an open dialog froze every agent's file tools.
-- Fix: when the owner already approved an action that a safety check refused, the lead hands the owner the one command right away and keeps working instead of waiting.
-- Fix: the lead sets its shell to the target repo before dispatching a worktree agent, and names the repo in the brief when it works across repos.
-- Fix: banned names default to one `user-banned-names--<repo>.md` note per project; a list for every repo only on the owner's request.
-- Add: run `scripts/dev.sh lock check-fresh` before cutting a bin tag.
-- The routing guide drops its Docker cleanup detail, the repo-notes location, "Worth remembering" and credentials lines to stay within 4100 characters; the agent prompts carry the Docker and memory rules.
