@@ -378,6 +378,81 @@ impl<'a> Paths<'a> {
         })
     }
 
+    /// Strict: the brace expansions of `piece` that [`expand_braces_fully`] found too many to
+    /// list, read one path component at a time, or `None` when that reading does not apply.
+    ///
+    /// It applies when no brace holds a `/` or a backslash, so every group lies inside one
+    /// component and the expansions are the product of each component's own expansions. A
+    /// protected sequence is matched one component at a time ([`Paths::contains_sequence`]),
+    /// so a component's value matters only through whether it can match a protected component
+    /// or the home: a value that holds no protected component's text, no home component's
+    /// text, is not empty, `.` or `..`, and holds no glob, `~`, `$`, backslash or `%` matches
+    /// nothing, wherever it stands, just as every other such value does. Each component's
+    /// values are expanded on their own, every such value is replaced by one stand-in, and
+    /// the product of what is left is listed. That list names a protected path exactly when
+    /// the full expansion does; it is `None` past [`BRACE_MAX_RESULTS`] as well. A document or
+    /// a script with many small groups (`servers-{dark,light}-{1440,1280}.png` lines in one
+    /// word) is then read in full instead of being too large to check.
+    fn expand_by_component(&self, piece: &str) -> Option<Vec<String>> {
+        let mut depth = 0usize;
+        for c in piece.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                '/' | '\\' if depth > 0 => return None,
+                _ => {}
+            }
+        }
+        let mut needles: Vec<String> = self
+            .profile
+            .iter()
+            .chain(&self.memory)
+            .flat_map(|(sequence, _)| sequence.iter().map(|c| pystr::lower(c)))
+            .collect();
+        let homes = [Some(&self.home_comps), self.standin.as_ref().map(|(_, c)| c)];
+        for comps in homes.into_iter().flatten() {
+            needles.extend(comps.as_ref().ok()?.iter().map(|c| pystr::lower(c)));
+        }
+        needles.retain(|n| !n.is_empty());
+        let matters = |value: &str| {
+            let lowered = pystr::lower(value);
+            matches!(value, "" | "." | "..")
+                || value.contains(['*', '?', '[', ']', '~', '$', '\\', '%'])
+                || needles.iter().any(|n| lowered.contains(n.as_str()))
+        };
+        const STAND_IN: &str = "x";
+        let mut product = vec![String::new()];
+        for (k, component) in piece.split('/').enumerate() {
+            let mut values: Vec<String> = Vec::new();
+            for value in expand_braces_fully(component)? {
+                let value = if matters(&value) {
+                    value
+                } else {
+                    STAND_IN.to_string()
+                };
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+            }
+            let longest = values.iter().map(String::len).max().unwrap_or(0);
+            let widest = product.iter().map(String::len).max().unwrap_or(0) + 1 + longest;
+            let count = product.len().saturating_mul(values.len());
+            if count > BRACE_MAX_RESULTS || count.saturating_mul(widest) > BRACE_MAX_BYTES {
+                return None;
+            }
+            product = product
+                .iter()
+                .flat_map(|head| {
+                    values.iter().map(move |v| match k {
+                        0 => v.clone(),
+                        _ => format!("{head}/{v}"),
+                    })
+                })
+                .collect();
+        }
+        Some(product)
+    }
+
     /// Whether a strict check can skip `candidate` ([`Paths::long_word_may_hit`]).
     fn skip_long(
         &self,
@@ -458,7 +533,9 @@ impl<'a> Paths<'a> {
                 } else if self.strict {
                     let mut all = expand_braces(&piece);
                     if !self.one_component(&piece, cwd) {
-                        match expand_braces_fully(&piece) {
+                        match expand_braces_fully(&piece)
+                            .or_else(|| self.expand_by_component(&piece))
+                        {
                             Some(full) => all.extend(full),
                             None if cap_blocks => self.capped.set(true),
                             // not dropped: each group is one `*`, which matches what any
