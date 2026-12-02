@@ -525,8 +525,9 @@ const REDIRECT_SHAPES: &[&str] = &[
     r#"docker exec c<1-> flock psql -c "BODY""#,
     r#"docker exec -u u<1-5> c psql -c "BODY""#,
     r#"docker exec -e PGUSER=u<1-5> c psql -c "BODY""#,
-    r#"docker exec c psql -c "BODY" > /dev/null"#,
-    r#"docker exec c psql -c "BODY" 2>&1"#,
+    // audit C: output to a literal file or descriptor (`> /dev/null`, `2>&1`) has no `<`: `g0_audit.rs`
+    r#"docker exec c psql -c "BODY" > $out"#,
+    r#"docker exec c psql -c "BODY" >| /dev/null"#,
     r#"docker exec c psql -c "BODY" < /dev/null"#,
     r#"docker exec c psql -c "BODY" <<< x"#,
 ];

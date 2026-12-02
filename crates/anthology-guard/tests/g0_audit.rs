@@ -12,6 +12,10 @@
 //!    too complex unless every program in it is a quiet one (no `xargs`, `read`, `unset`, shell, `eval`,
 //!    `printf`, `sed`, `awk`), it has no arithmetic, no `${...}`, no `$name[` and no function definition
 //!    (`data_words_allowed` in anthology-shell).
+//! 3. SQL given to `psql -c` through `docker exec` (the PR 247 reading, `g0_fp.rs` item 6) with its output
+//!    sent to a literal file or descriptor (`2>&1 | head`, `> /tmp/o.txt`), or with a describe command among
+//!    the values (`-c "\d plans"`): an output redirect has no `<`, so it is no zsh numeric glob the lexer
+//!    misread, and a value that is one `\d` command and a plain name runs no shell, file or program.
 
 #[path = "support/gd.rs"]
 mod gd;
@@ -111,6 +115,48 @@ fn a_subscript_shape_that_can_reach_an_evaluating_place_still_blocks() {
         "grep \"a[`npx playwright install`]\" f",
         "grep 'a[`x`]' $(echo f)",
     ]);
+}
+
+#[test]
+fn psql_sql_with_its_output_redirected_or_a_describe_command_is_data() {
+    let shapes = [
+        r#"docker exec db psql -U postgres -d app -c "select count(*) from t;" -c "select slug from plans order by slug" 2>&1 | head -30"#,
+        r#"docker exec db psql -U t -d app -tA -c "select count(*) from drizzle.__drizzle_migrations" > /tmp/o1.txt"#,
+        r#"docker exec db psql -U t -d app -tA -c "select count(*) from t" >> /tmp/o1.txt 2>&1"#,
+        r#"docker exec db psql -U kp -d kp -Atc "insert into orgs (id, kind) select 'a','b', id from orgs where kind='master' returning id" 2>&1 | tail -3"#,
+        r#"docker exec db psql -U postgres -d app -c "select count(*) from nest_plans;" -c "\d nest_plans""#,
+        r#"docker exec db psql -U postgres -d app -c "\d+ public.plans" -c "select count(*) from t""#,
+        r#"docker exec db psql -c "\dt" -c "select count(*) from t""#,
+    ];
+    assert_all(&shapes.map(str::to_string), Verdict::Allow);
+}
+
+#[test]
+fn psql_values_and_redirects_the_reading_does_not_own_still_block() {
+    // a backslash command other than one plain describe keeps the script reading (G4 for the marker)
+    for value in [
+        r"\d t \! agent-browser open x",
+        r"\d; \! agent-browser open x",
+        r"\dt \o |agent-browser open x",
+        r"\! agent-browser open x",
+        r"\d $(agent-browser open x)",
+    ] {
+        let command = format!(r#"docker exec c psql -c "select count(*) from t" -c '{value}'"#);
+        assert_ne!(verdict(&command), Verdict::Allow, "{command}");
+    }
+    // an input redirect, a clobber or a target that is not literal keeps the old reading
+    assert_all(
+        &[
+            r#"docker exec c psql -c "select count(*) from t" < /dev/null"#,
+            r#"docker exec c psql -c "select count(*) from t" <<< x"#,
+            r#"docker exec c psql -c "select count(*) from t" > $out"#,
+            r#"docker exec c psql -c "select count(*) from t" >| out"#,
+            r#"docker exec c psql -c "select count(*) from t" &> out"#,
+            r#"docker exec c<1-5> flock psql -c "select count(*) from t" 2>&1"#,
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
 }
 
 /// `n` path components of two two-way brace groups each: 4^n expansions (7 of them pass the 4096 cap).

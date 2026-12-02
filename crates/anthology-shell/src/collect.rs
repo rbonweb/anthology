@@ -1010,6 +1010,13 @@ fn subscript_opens(b: &[u8], j: usize, any_name: bool) -> bool {
         || (matches!(p, b'@' | b'#' | b'-' | b'!') && j >= 2 && b[j - 2] == b'$')
 }
 
+/// G0-FP (audit C): `r` sends output to a literal file or descriptor (`> out.txt`, `>> log`, `2>&1`): `>`,
+/// `>>` or `>&` and a target of plain literal characters. No input redirect (`<`, a here-string, a heredoc),
+/// so it is not a zsh numeric glob (`c<1-5>`) the lexer misread, and no `>|` or `&>` form.
+fn output_redirect(r: &Redirect) -> bool {
+    matches!(r.op.as_str(), ">" | ">>" | ">&") && literal_call_word(&r.target)
+}
+
 /// `runs_written_file`: `r` writes a file named by its target. `>&N`, `>&N-` and `>&-` (`2>&1`) duplicate or
 /// close a descriptor instead (G0-FP).
 fn writes_file(r: &Redirect) -> bool {
@@ -2768,12 +2775,14 @@ impl<'a> Ctx<'a> {
         let args: Vec<String> = cmd.get(1..).map(<[String]>::to_vec).unwrap_or_default();
         // the command's words are the literal text written: no word held a parameter, a substitution, an
         // unquoted glob or a brace, the program and its arguments are the last words as they stand, and
-        // nothing adds arguments at run time (`xargs`), and no redirect or here-string anywhere in the segment:
-        // the lexer takes zsh's numeric glob `c<1-5>` for two redirects and drops the words they swallow; and no
-        // unquoted paren anywhere in the text: it ends the segment, but zsh reads `(-o|-x)` as one word's glob
+        // nothing adds arguments at run time (`xargs`), and no input redirect or here-string anywhere in the
+        // segment: the lexer takes zsh's numeric glob `c<1-5>` for two redirects and drops the words they
+        // swallow (audit C: output to a literal file or descriptor, `2>&1` or `> out.txt`, has no `<`, so it is
+        // no numeric glob); and no unquoted paren anywhere in the text: it ends the segment, but zsh reads
+        // `(-o|-x)` as one word's glob
         let literal_command = !had_holders
             && !self.parens
-            && redirs.is_empty()
+            && redirs.iter().all(output_redirect)
             && self.group_texts(group).is_empty()
             && !subst
             && !arith
