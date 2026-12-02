@@ -595,6 +595,8 @@ fn ordinary_commands_stay_allowed() {
             "alias ll",
             "unalias ll",
             "hash -r",
+            // a count in arithmetic: `wc -l < f` prints only digits (audit C R2, lead ruling Q1)
+            "n=$(wc -l < f); echo $((n * 2))",
             // a program under a standard directory, read with the prefix in place
             r#""$HOME/.cargo/bin/cargo" build"#,
             r#""$HOME"/.cargo/bin/cargo build"#,

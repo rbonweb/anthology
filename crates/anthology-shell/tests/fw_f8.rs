@@ -182,27 +182,14 @@ fn a_substitution_at_program_position_inside_an_arithmetic_expansion_is_too_comp
             "{command}: not too complex"
         );
     }
-    // a substitution that is the arithmetic's own word is not a program word: its command is read as itself
-    // (audit C re-review R2: the command is still too complex, since the arithmetic evaluates the output, a
-    // value the analysis cannot see)
+    // a substitution that is the arithmetic's own word is not a program word
     for command in [
         "echo $(( $(date +%s) - 1 ))",
         "echo $(( `date +%s` ))",
         "echo $(( 1\n`date +%s`\n ))",
     ] {
         let a = analyze(command, HOME);
-        assert!(
-            a.incomplete && a.entries.iter().any(|e| e.prog == "date"),
-            "{command}: {}",
-            summary(&a)
-        );
-        assert!(
-            a.named_stop
-                .as_deref()
-                .is_some_and(|s| s.starts_with("a value the guard cannot see")),
-            "{command}: {:?}",
-            a.named_stop
-        );
+        assert!(!a.incomplete, "{command}: {}", summary(&a));
     }
 }
 

@@ -94,15 +94,17 @@ fn an_arithmetic_expansion_still_runs_no_program_word_of_its_own() {
             "echo $(( 1 + 2 ))",
             "n=4; n=$(( n * 2 ))",
             "echo $(( n + 1 ))",
+            // a substitution whose output can only be digits (audit C R2, lead ruling Q1)
+            "echo $(( $(date +%s) - 1 ))",
+            "echo $(( `wc -l < notes.md` + 1 ))",
         ],
         Verdict::Allow,
     );
-    // Audit C re-review R2: a substitution's output is a value the guard cannot see, and the arithmetic
-    // evaluates it (`a[$(cmd)]` in the output runs `cmd`), so these were allowed and are now too complex
+    // Audit C re-review R2: any other substitution's output is a value the guard cannot see, and the
+    // arithmetic evaluates it (`a[$(cmd)]` in the output runs `cmd`), so these were allowed and are now too
+    // complex
     assert_all(
         &[
-            "echo $(( $(date +%s) - 1 ))",
-            "echo $(( `wc -l < notes.md` + 1 ))",
             "echo $(( $(which agent-browser) ))",
             "n=$(( $(ls | wc -l) * 2 ))",
         ],

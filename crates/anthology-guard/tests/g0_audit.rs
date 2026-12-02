@@ -310,6 +310,10 @@ fn payload_runs(shell: &str, command: &str) -> bool {
         "",
         0o644,
     );
+    // lead ruling Q1's look-alikes: a payload with no blank (it survives word splitting in a `for` list), as
+    // a file `u`, as a file name, and in the variables `V` (the payload) and `S` (a `seq` format printing it)
+    write_mode(&tmp.path.join("u"), "a[$(npx)]\n", 0o644);
+    write_mode(&tmp.path.join("a[$(npx)]"), "", 0o644);
     write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
     write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
     write_mode(
@@ -323,6 +327,8 @@ fn payload_runs(shell: &str, command: &str) -> bool {
         .current_dir(&tmp.path)
         .env("PATH", path)
         .env("MARK", &mark)
+        .env("V", "a[$(npx)]")
+        .env("S", "-fa[$(npx)]%.0f")
         .output();
     mark.exists()
 }
@@ -508,8 +514,6 @@ fn an_unseen_value_where_the_shell_evaluates_it_still_blocks() {
             "echo $(( $(cat t) ))",
             "x=$(cat t); typeset -Z \"$x\" y",
             "x=$(cat t); [[ $x -gt 0 ]] && echo y",
-            // the known limit DECISIONS.md kept before (moved from param_expansion.rs's allowed list)
-            "n=$(wc -l < f); echo $((n * 2))",
             "for f in *; do (( f )); done",
             "select f in *; do (( f )); done",
             "a=(*); (( a ))",
@@ -564,6 +568,98 @@ fn the_r2_bypasses_run_their_payload_in_a_real_shell() {
         "bash",
         "cd g; for f in *; do echo \"$f\"; done"
     ));
+}
+
+/// Lead ruling Q1 on #404: counting and timing shapes whose substitutions can only print digits, and (Q2) a
+/// subscript-shaped argument of an external program beside an unseen value. Each must pass.
+const SEEN_DIGITS: [&str; 9] = [
+    "n=$(wc -l < f); echo $((n * 2))",
+    "start=$(date +%s); sleep 1; echo $(( $(date +%s) - start ))",
+    "for i in $(seq 3); do echo $((i * 2)); done",
+    "for i in $(seq 2 2 8); do echo $((i / 2)); done",
+    "echo $(( $(nproc) * 2 ))",
+    "u=$(id -u); (( u == 0 )) && echo root",
+    "x=$(cat t); pip install 'x[all]'",
+    "grep -n 'err[a-z]' $(git ls-files)",
+    "x=$(cat t); /usr/local/bin/tool 'a[x]'",
+];
+
+/// Lead ruling Q1's look-alikes, each with the `for` loop or arithmetic that would evaluate its output: a
+/// variable in the producer's words, a second command, a pipe, and (Q2) a subscript in a position the shell
+/// evaluates. In the proof `V` holds `a[$(npx)]`, `S` a `seq` format printing it, and `u` the same text.
+const DIGITS_LOOK_ALIKES: [&str; 7] = [
+    "for i in $(date +$V); do (( i )); done",
+    "for i in $(wc -l $V); do (( i )); done",
+    "for i in $(seq $S 1); do (( i )); done",
+    "for i in $(date +%s; cat u); do (( i )); done",
+    "for i in $(wc -l < t | cat u); do (( i )); done",
+    "x=$(cat t); declare 'a[x]=1'",
+    "x=$(cat t); arr[\"x\"]=1",
+];
+
+#[test]
+fn digits_from_a_counting_command_are_seen_and_their_look_alikes_are_not() {
+    assert_all(&SEEN_DIGITS.map(str::to_string), Verdict::Allow);
+    assert_all(&DIGITS_LOOK_ALIKES.map(str::to_string), Verdict::TooComplex);
+    // more look-alikes: other formats and options, a file name printed, a glob, a quote, a function that takes
+    // the producer's name, `$(...)` inside the producer
+    assert_all(
+        &[
+            "x=$(date -u +%s); (( x ))",
+            "x=$(date +%s%N); (( x ))",
+            "x=$(date '+%s'); (( x ))",
+            "x=$(wc -l f); (( x ))",
+            "x=$(wc -l < *.md); (( x ))",
+            "x=$(wc -m < f); (( x ))",
+            "x=$(wc -l < f 2>&1); (( x ))",
+            "x=$(seq 1.5); (( x ))",
+            "x=$(seq -f %g 3); (( x ))",
+            "x=$(nproc --all); (( x ))",
+            "x=$(id -un); (( x ))",
+            "x=$(id -u $USER); (( x ))",
+            "date() { cat t; }; x=$(date +%s); (( x ))",
+            "function nproc { cat t; }; echo $(( $(nproc) ))",
+            "x=$(date +%s $(cat t)); (( x ))",
+            "x=`cat t`; y=$(date +%s); (( x + y ))",
+            "x=$(cat t); pip install \"${a[x]}\"",
+            "x=$(cat t); grep \"$a[x]\" f",
+            "x=$(cat t); grep -e \"${s:x}\" f",
+            "x=$(cat t); print 'a[x]'",
+            "x=$(cat t); zstyle ':x' y 'a[x]'",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+}
+
+#[test]
+fn the_digits_look_alikes_run_their_payload_in_a_real_shell() {
+    // The runtime proof for lead ruling Q1/Q2: each look-alike runs `npx` in bash, and none of the allowed
+    // shapes does. Skipped where there is no bash 5.1 or later.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = DIGITS_LOOK_ALIKES
+        .iter()
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    let ran: Vec<&str> = SEEN_DIGITS
+        .iter()
+        .copied()
+        .filter(|c| payload_runs("bash", c))
+        .collect();
+    assert!(
+        ran.is_empty(),
+        "an allowed shape ran the payload:\n{}",
+        ran.join("\n")
+    );
 }
 
 #[test]

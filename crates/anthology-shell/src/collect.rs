@@ -1020,6 +1020,16 @@ fn input_targets<'a>(prog: &str, args: &'a [String]) -> Vec<(usize, &'a str)> {
 
 /// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
 /// like one (which then only keeps the command too complex).
+/// Audit C R2: `command` may define a function or builtin (`f()`, `f ( )`, or the words `function`,
+/// `autoload` or `enable` anywhere), which could take the name of a program a `numeric_substitution` runs
+/// (`date() { cat t; }`). A plain substring match, so it over-blocks.
+pub(crate) fn defines_any_function(command: &str) -> bool {
+    ["function", "autoload", "enable"]
+        .iter()
+        .any(|w| command.contains(w))
+        || defines_function(command)
+}
+
 fn defines_function(command: &str) -> bool {
     command.match_indices('(').any(|(at, _)| {
         command[at + 1..]
@@ -1841,6 +1851,8 @@ pub(crate) struct Ctx<'a> {
     launchers: HashSet<usize>,
     /// The segment `add_one` is about to add came from a `$((...))` (`Segment::arith`).
     arith: bool,
+    /// The same segment's `Segment::unseen_subst`.
+    seg_unseen_subst: bool,
     /// The commands `add_one` adds come from a segment with an unquoted `{` (`Segment::braces`); scoped to
     /// one `collect` call.
     braces: bool,
@@ -1903,9 +1915,11 @@ pub(crate) struct Ctx<'a> {
     /// G0-FP (audit C): a segment's only subscript shapes were in the arguments of a `DATA_PROGRAMS`
     /// program (`Closed::DataWords`); too complex unless the whole command keeps to `data_words_blocker`.
     pub(crate) data_words: bool,
-    /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`); re-review R2: its
-    /// output is a value the analysis cannot see, wherever it lands (`unseen_values`).
+    /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`).
     pub(crate) substituted: bool,
+    /// Re-review R2: some segment held one whose output the analysis cannot see (not a
+    /// `numeric_substitution`), a value that can reach a place the shell evaluates.
+    pub(crate) unseen_substituted: bool,
     /// Re-review R2: a glob gave values to a `for` or `select` loop, `set`, `getopts` or an array.
     pub(crate) glob_values: bool,
     /// Review I1: a command made names integer variables (`declares_integer`).
@@ -1941,6 +1955,7 @@ impl<'a> Ctx<'a> {
             stdin_runs: HashMap::new(),
             launchers: HashSet::new(),
             arith: false,
+            seg_unseen_subst: false,
             braces: false,
             quoted_braces: false,
             holders: Vec::new(),
@@ -1966,6 +1981,7 @@ impl<'a> Ctx<'a> {
             arith_texts: Vec::new(),
             data_words: false,
             substituted: false,
+            unseen_substituted: false,
             glob_values: false,
             integer_declared: false,
             nonliteral_assignment: None,
@@ -2333,6 +2349,7 @@ impl<'a> Ctx<'a> {
         for ((seg, seg_holders), subst) in lexed.segments.into_iter().zip(holders).zip(held) {
             let group = ids.get(&seg.group).copied().unwrap_or(GroupId(u32::MAX));
             self.arith = seg.arith;
+            self.seg_unseen_subst = seg.unseen_subst;
             self.braces = seg.braces;
             self.quoted_braces = seg.quoted_braces;
             self.holders = seg_holders;
@@ -3064,6 +3081,7 @@ impl<'a> Ctx<'a> {
         from_text: &[Opaque],
     ) -> Option<usize> {
         let arith = std::mem::take(&mut self.arith);
+        self.unseen_substituted |= std::mem::take(&mut self.seg_unseen_subst);
         let holders = std::mem::take(&mut self.holders);
         let had_holders = !holders.is_empty();
         let subst = std::mem::take(&mut self.subst);
@@ -4287,8 +4305,155 @@ pub(crate) fn evaluates_values(entries: &[Entry], arith: bool) -> bool {
             }
             _ => false,
         };
-        program || e.raw.iter().any(|w| evaluating_word(w))
+        // audit C re-review R2, lead ruling Q2: an argument of a program the shell does not evaluate names in
+        // counts only for its expansions (`grep 'err[a-z]'` and `pip install 'x[all]'` do not count, `"$a[x]"`
+        // and `${a[x]}` do); every other word (assignments, wrapper words, and the words of any program not
+        // classified, a builtin or zsh module command among them) counts whole
+        let plain_args = non_evaluating_program(e);
+        let first_arg = e.raw.len().saturating_sub(e.args.len());
+        program
+            || e.raw.iter().enumerate().any(|(k, w)| {
+                if plain_args && k >= first_arg {
+                    expansion_evaluates(w)
+                } else {
+                    evaluating_word(w)
+                }
+            })
     })
+}
+
+/// Audit C re-review R2, lead ruling Q2: programs that never read an argument as a shell name or arithmetic
+/// (external programs, and the builtins `echo`, `cd`, `pwd`, `true`, `false`), so a subscript-shaped
+/// argument (`'x[all]'`) is text to them. A program given by a path is external too. Anything not listed
+/// counts as evaluating: no list of zsh builtins is kept.
+const NON_EVALUATING_PROGRAMS: &[&str] = &[
+    "echo",
+    "cd",
+    "pwd",
+    "true",
+    "false",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "pip",
+    "pip3",
+    "pipx",
+    "uv",
+    "uvx",
+    "python",
+    "python3",
+    "node",
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "bun",
+    "deno",
+    "git",
+    "gh",
+    "cargo",
+    "rustc",
+    "rustup",
+    "go",
+    "make",
+    "cmake",
+    "docker",
+    "kubectl",
+    "helm",
+    "aws",
+    "gcloud",
+    "terraform",
+    "jq",
+    "yq",
+    "sed",
+    "awk",
+    "find",
+    "fd",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "cut",
+    "sort",
+    "uniq",
+    "wc",
+    "tr",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "tar",
+    "zip",
+    "unzip",
+    "gzip",
+    "mkdir",
+    "rm",
+    "cp",
+    "mv",
+    "touch",
+    "chmod",
+    "ln",
+    "du",
+    "df",
+    "diff",
+    "date",
+    "sleep",
+    "psql",
+    "sqlite3",
+    "pytest",
+    "tsc",
+    "eslint",
+    "prettier",
+    "ruff",
+    "black",
+    "mypy",
+    "brew",
+    "playwright",
+    "xargs",
+    "tee",
+    "basename",
+    "dirname",
+    "realpath",
+    "file",
+    "less",
+    "more",
+];
+
+/// `e` runs a `NON_EVALUATING_PROGRAMS` program by its bare name, or any program by a path (no builtin has
+/// a `/` in its name).
+fn non_evaluating_program(e: &Entry) -> bool {
+    !e.prog.is_empty()
+        && (e.prog_path.contains('/')
+            || (e.prog_path == e.prog && NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str())))
+}
+
+/// Audit C re-review R2: `word` holds an expansion that evaluates a name: a `${...}` that `evaluating_word`
+/// flags (a subscript naming a variable, `${!x}`, an offset naming one), or zsh's `$name[...]` subscript
+/// naming one. Literal text around the expansions does not count.
+fn expansion_evaluates(word: &str) -> bool {
+    let b = word.as_bytes();
+    (0..b.len())
+        .filter(|&k| b[k] == b'$')
+        .any(|k| match b.get(k + 1) {
+            Some(b'{') => {
+                let end = param_close(b, k).map_or(b.len(), |close| close + 1);
+                evaluating_word(&word[k..end])
+            }
+            Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
+                let mut j = k + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                b.get(j) == Some(&b'[') && {
+                    let end = word[j..].find(']').map_or(b.len(), |close| j + close + 1);
+                    evaluating_word(&word[k + 1..end])
+                }
+            }
+            _ => false,
+        })
 }
 
 /// PE-4: a word that evaluates names: a subscript after a name character holding a `$`, a backtick, a
