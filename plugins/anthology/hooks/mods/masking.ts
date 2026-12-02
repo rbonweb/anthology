@@ -11,8 +11,17 @@
 import type { EngineInterface, On } from 'claude-code'
 import { modsOff, runAnthology } from './util.ts'
 
-/** The likely start of a secret, one alternative per pattern the masker knows (G6). */
-const PREFILTER = /AKIA|ASIA|gh[pousr]_|github_pat_|sk-|xox[baprs]-|PRIVATE KEY-----|password|api[_-]?key/i
+/**
+ * The likely start of a secret, one alternative per pattern the masker knows (G6, in
+ * crates/anthology-guard/src/secrets.rs), each anchored as that pattern is, so the masker starts
+ * only where it could act: never for `task-`, `disk-` or `risk-`, a lowercase `akia` or a bare
+ * `password`. Each alternative matches wherever its G6 pattern does. The case-sensitive patterns
+ * stay case-sensitive here; the two credential words are case-insensitive in G6 and here (`iu`). A
+ * non-ASCII fold the two regex engines may differ on never yields a masked span anyway: see
+ * `credential_span` in mask.rs.
+ */
+const PREFILTER = /(?:AKIA|ASIA)[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]|github_pat_|\bsk-[A-Za-z0-9_-]{16}|\bxox[baprs]-|PRIVATE KEY-----/
+const PREFILTER_CREDENTIAL = /(?:password|api[_-]?key)\\?["']?\s*[:=]/iu
 /** A result longer than this is left as it is: the masker's input is capped well above it. */
 const MAX_CHARS = 1_000_000
 const MASK_TIMEOUT_MS = 3000
@@ -21,7 +30,7 @@ type Block = { type: string; [field: string]: unknown }
 
 /** The masked text, or undefined when there is nothing to change (no likely match, or the masker did not answer). */
 async function maskText($: EngineInterface, text: string): Promise<string | undefined> {
-  if (text.length > MAX_CHARS || !PREFILTER.test(text)) return undefined
+  if (text.length > MAX_CHARS || !(PREFILTER.test(text) || PREFILTER_CREDENTIAL.test(text))) return undefined
   try {
     const run = await runAnthology($, ['guard', 'mask'], text, MASK_TIMEOUT_MS)
     if (run === undefined || run.exitCode !== 0 || run.isStdoutTruncated) return undefined

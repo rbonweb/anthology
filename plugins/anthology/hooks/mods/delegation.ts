@@ -173,7 +173,8 @@ function inside(path: string, dir: string): boolean {
  * The lead's own notes: under Claude's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) the
  * auto-memory folder `projects/<project>/memory/`, `plans/` and Anthology's personal memory
  * `anthology/personal-memory/`; the `autoMemoryDirectory` setting when set; and in the project the
- * repo memory `.claude/memory/`, `.superpowers/` and `docs/superpowers/plans/`.
+ * repo memory `.claude/memory/`, `.superpowers/`, and the lead's own plan and spec docs:
+ * `docs/superpowers/plans/`, `docs/superpowers/specs/` and `PLAN.md` at the root.
  */
 async function isLeadNote($: EngineInterface, file: string): Promise<boolean> {
   const path = await resolvePath($, file)
@@ -188,10 +189,12 @@ async function isLeadNote($: EngineInterface, file: string): Promise<boolean> {
     claude && `${claude}/anthology/personal-memory`,
     root && `${root}/.superpowers`,
     root && `${root}/docs/superpowers/plans`,
+    root && `${root}/docs/superpowers/specs`,
     root && `${root}/.claude/memory`,
     typeof custom === 'string' ? await resolvePath($, custom) : undefined,
   ]
   if (dirs.some(dir => dir !== undefined && inside(path, dir))) return true
+  if (root !== undefined && path === `${root === '/' ? '' : root}/PLAN.md`) return true
   if (claude !== undefined && inside(path, `${claude}/projects`)) {
     // projects/<project>/memory/<file>
     const [project, memory, ...rest] = path.slice(`${claude}/projects/`.length).split('/')
