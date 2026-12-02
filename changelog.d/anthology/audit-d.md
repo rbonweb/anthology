@@ -1,0 +1,4 @@
+- Faster: the Bash hooks take about half the time per call. `bin/atl-hook` hands atl the installed anthology binary for its read-only proof instead of the `bin/anthology` shim, reads `state.json` with the shell, and starts no grep, sed or tr for an empty answer or a plain rewrite outside the search family.
+- Faster: `no-attribution.sh` allows a command that holds neither attribution phrase without starting tr or grep.
+- Faster: `slop-gate.sh`, `commit-privacy.sh`, `session-start.sh` and the `bin/anthology` and `bin/anthology-mem` wrappers read `lib.sh` once per call, and take the platform from the `<ah>/bin/.target` stamp that session start writes instead of running uname twice.
+- Fix: a `lib.sh` that ends the shell while it loads no longer ends a hook with its own exit status; the wrapper exits 127 and the edit and commit hooks allow, as for any other broken library.

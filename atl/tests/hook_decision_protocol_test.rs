@@ -435,14 +435,15 @@ mod decision_consistency {
         // The user allows everything, so the hook rewrites (ATL never widens
         // permissions: with no allow rule and no proof it leaves a command alone).
         let sb = Sandbox::with_rules(&[], &[], &["*"]);
-        let cases: [(&str, Option<&str>); 9] = [
+        let cases: [(&str, Option<&str>); 10] = [
             ("git status", Some("atl git status")),
             (
                 "git status && cargo test",
                 Some("atl git status && atl cargo test"),
             ),
             ("git status 2>&1", Some("atl git status 2>&1")),
-            ("git log | head", Some("atl git log | head")),
+            ("git log | cat", Some("atl git log | cat")),
+            ("git log | head", None),
             ("htop", None),
             ("git status $(rm -rf /tmp/x)", None),
             ("git status `rm -rf /tmp/x`", None),
