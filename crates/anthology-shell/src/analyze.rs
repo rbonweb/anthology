@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use crate::collect::{
-    Ctx, calls_only_direct, evaluates_values, prefixes_allowed, sets_positionals, unseen_values,
-    with_path_regexes,
+    Ctx, calls_only_direct, data_words_allowed, evaluates_values, prefixes_allowed,
+    sets_positionals, unseen_values, with_path_regexes,
 };
 use crate::lexer::{Group, GroupId, Reading, Redirect, Work};
 use crate::limits::{Limits, extra_limit, work_limit};
@@ -114,7 +114,16 @@ fn run(
             || (!ctx.prefix_names.is_empty()
                 && !prefixes_allowed(command, &ctx.entries, &ctx.prefix_names))
             || (unseen_values(&ctx.entries)
-                && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty()));
+                && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty()))
+            // G0-FP (audit C): a subscript shape in a data program's arguments, in a command that could carry
+            // it to a place the shell evaluates
+            || (ctx.data_words
+                && !data_words_allowed(
+                    command,
+                    &ctx.entries,
+                    &ctx.alternates,
+                    !ctx.arith_texts.is_empty(),
+                ));
         let analysis = Analysis {
             entries: ctx.entries,
             groups: ctx.groups,

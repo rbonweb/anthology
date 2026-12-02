@@ -521,19 +521,159 @@ const COMMAND_ENV: &[&str] = &[
 /// Fail closed (controller ruling): words whose bash expansion the analysis does not model. `braces`: the
 /// segment had an unquoted `{`; `quoted_braces`: one of its words held a quoted or escaped `{`, `}` or `,`;
 /// `hidden_name`: the segment held a `$(...)` or a backtick, or is arithmetic text, or the text is not
-/// `plain_text`, so a `[` may follow a name the words do not show (`subscript_runs`).
-fn fail_closed(tokens: &[String], braces: bool, quoted_braces: bool, hidden_name: bool) -> bool {
+/// `plain_text`, so a `[` may follow a name the words do not show (`subscript_runs`). `data_at`: the index of
+/// the program word when it is one of `DATA_PROGRAMS` (`data_program_at`); a subscript shape in a word after it
+/// is `Closed::DataWords`, not `Closed::Shut`.
+fn fail_closed(
+    tokens: &[String],
+    braces: bool,
+    quoted_braces: bool,
+    hidden_name: bool,
+    data_at: Option<usize>,
+) -> Closed {
     if braces && mixed_braces(tokens, quoted_braces) {
-        return true;
+        return Closed::Shut;
+    }
+    if tokens.iter().any(|t| {
+        braces
+            && t.contains('{')
+            && (letter_sequence(t) || brace_item_space(t) || sequence_nested_comma(t))
+    }) {
+        return Closed::Shut;
     }
     // an array literal, `a=( [k]=v )`, has subscripts whatever precedes the `[`; so has a word that held a
     // substitution, which the lexer took out of the word (`$(f)[...]` is `[...]`)
     let any_name = hidden_name || tokens.iter().any(|t| t.contains("=("));
-    tokens.iter().any(|t| {
-        (braces
-            && t.contains('{')
-            && (letter_sequence(t) || brace_item_space(t) || sequence_nested_comma(t)))
-            || subscript_runs(t, any_name)
+    let shell_words = data_at.map_or(tokens.len(), |k| (k + 1).min(tokens.len()));
+    if tokens[..shell_words]
+        .iter()
+        .any(|t| subscript_runs(t, any_name))
+    {
+        Closed::Shut
+    } else if tokens[shell_words..]
+        .iter()
+        .any(|t| subscript_runs(t, any_name))
+    {
+        Closed::DataWords
+    } else {
+        Closed::Open
+    }
+}
+
+/// What `fail_closed` found in a segment's words.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum Closed {
+    /// Nothing the analysis does not model.
+    Open,
+    /// A subscript shape only in the arguments of a `DATA_PROGRAMS` program: too complex unless the whole
+    /// command keeps to `data_words_allowed` (`Ctx::data_words`).
+    DataWords,
+    /// Too complex.
+    Shut,
+}
+
+/// G0-FP (audit C): programs that take their arguments as data and never as shell names or code: an AWS
+/// `--query` (`Tags[?Key==\`run\`]`), a jq filter, a search pattern (`grep -E "['\"\`]x"`) and a `gh api` path
+/// and `--jq` filter hold `[` and backticks as plain text. bash and zsh evaluate a subscript (and run the
+/// substitution in it) only in a word the shell itself reads as a name or an arithmetic expression (`unset`,
+/// `declare`, `let`, `read`, `printf -v`, `[[ -v`, `(( ))`, an assignment); a word handed to another program
+/// as an argument is never read that way. `gh` counts only for `gh api`: other `gh` commands run aliases and
+/// extensions.
+const DATA_PROGRAMS: &[&str] = &["aws", "jq", "grep", "egrep", "fgrep", "rg"];
+
+/// The index of the program word of `tokens` when it is a `DATA_PROGRAMS` program written as a bare literal
+/// name, after nothing but `NAME=value` assignments, and no word up to it came from an expansion, a glob or a
+/// substitution (`holders`): so the shell runs that program, not one a value or an output names
+/// (`$(printf 'unset a[...] ;')aws`). A wrapper (`env`, `timeout`, `command`, `builtin`) before it is not
+/// read through.
+fn data_program_at(tokens: &[String], holders: &[Holder]) -> Option<usize> {
+    let k = tokens.iter().position(|t| !is_assignment(t))?;
+    if holders.iter().any(|h| h.index <= k) {
+        return None;
+    }
+    let data = DATA_PROGRAMS.contains(&tokens[k].as_str())
+        || (tokens[k] == "gh" && tokens.get(k + 1).is_some_and(|w| w == "api"));
+    data.then_some(k)
+}
+
+/// The programs a command may run when a `DATA_PROGRAMS` argument holds a subscript shape
+/// (`data_words_allowed`): each prints, searches or reads data and reads no word, no line of its input and no
+/// value as a shell name, arithmetic or a command. Not `printf` (zsh evaluates a `%d` argument as arithmetic),
+/// not `sed` (`e` runs its pattern space) or `awk` (`system`), not `xargs`, `read`, a shell, `eval`, `[`,
+/// `test` or any builtin that sets or reads a name.
+const QUIET_PROGRAMS: &[&str] = &[
+    "aws", "jq", "grep", "egrep", "fgrep", "rg", "echo", "cat", "ls", "cd", "head", "tail", "cut",
+    "sort", "uniq", "wc", "tr", "date", "curl", "true", "sleep",
+];
+
+/// G0-FP (audit C): a command whose only subscript shapes are in the arguments of `DATA_PROGRAMS` programs
+/// (`Ctx::data_words`) is complete when nothing in it can carry such a word into a place the shell evaluates:
+/// every entry (and alternate reading) runs a `QUIET_PROGRAMS` program by its bare name (`gh` only as `gh
+/// api`), an `export` of literal `NAME=value` words, or only sets literal-named variables; no arithmetic
+/// (`arith`); no `${...}` (operators, defaults and subscripts that evaluate a value); no `$name[` (a zsh
+/// subscript); and no function definition (`f()`, `function f`), which could give a data program's name to
+/// code that evaluates its arguments. An allowlist: any other program keeps the command too complex.
+pub(crate) fn data_words_allowed(
+    command: &str,
+    entries: &[Entry],
+    alternates: &[Entry],
+    arith: bool,
+) -> bool {
+    let quiet = |e: &Entry| {
+        let prog = e.prog.as_str();
+        if prog.is_empty() {
+            return e.raw.iter().all(|w| is_assignment(w));
+        }
+        e.prog_path == e.prog
+            && match prog {
+                "gh" => e.args.first().is_some_and(|a| a == "api"),
+                "export" => e
+                    .args
+                    .iter()
+                    .all(|a| is_assignment(a) && literal_call_word(a)),
+                _ => QUIET_PROGRAMS.contains(&prog),
+            }
+    };
+    !arith
+        && !command.contains("${")
+        && !command.contains("function")
+        && !defines_function(command)
+        && !param_subscript(command)
+        && entries.iter().chain(alternates).all(quiet)
+}
+
+/// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
+/// like one (which then only keeps the command too complex).
+fn defines_function(command: &str) -> bool {
+    command.match_indices('(').any(|(at, _)| {
+        command[at + 1..]
+            .trim_start_matches([' ', '\t', '\n'])
+            .starts_with(')')
+    })
+}
+
+/// `command` holds a `$` and a name or a special parameter followed by `[` (`$a[1]`, `$@[x]`): zsh reads a
+/// subscript there and evaluates it as arithmetic.
+fn param_subscript(command: &str) -> bool {
+    let b = command.as_bytes();
+    b.iter().enumerate().any(|(at, &c)| {
+        if c != b'$' {
+            return false;
+        }
+        let mut j = at + 1;
+        match b.get(j) {
+            Some(n) if n.is_ascii_alphabetic() || *n == b'_' => {
+                while b
+                    .get(j)
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || *n == b'_')
+                {
+                    j += 1;
+                }
+            }
+            Some(n) if n.is_ascii_digit() || b"@*#?$!-".contains(n) => j += 1,
+            _ => return false,
+        }
+        b.get(j) == Some(&b'[')
     })
 }
 
@@ -1377,6 +1517,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) prefix_names: HashSet<&'static str>,
     /// PE-4: the text of every arithmetic context lexed (`LexInfo::arith_texts`).
     pub(crate) arith_texts: Vec<String>,
+    /// G0-FP (audit C): a segment's only subscript shapes were in the arguments of a `DATA_PROGRAMS`
+    /// program (`Closed::DataWords`); too complex unless the whole command keeps to `data_words_allowed`.
+    pub(crate) data_words: bool,
     /// Carve-out (d): the host variables the caller vouches for (`analyze_with_vars`); `None` for atl.
     pub(crate) path_vars: Option<&'a dyn PathVars>,
     /// Carve-out (d): the host variables read through, by name (`read_path_vars`); the analysis stands
@@ -1424,6 +1567,7 @@ impl<'a> Ctx<'a> {
             function_calls: Vec::new(),
             prefix_names: HashSet::new(),
             arith_texts: Vec::new(),
+            data_words: false,
             path_vars: None,
             path_var_used: BTreeMap::new(),
         }
@@ -2526,14 +2670,26 @@ impl<'a> Ctx<'a> {
         if !self.spend(1 + 2 * size) {
             return None;
         }
-        if fail_closed(
+        // G0-FP (audit C): a segment with no substitution may run a data program whose arguments the shell
+        // never evaluates
+        let data_at = if subst || arith {
+            None
+        } else {
+            data_program_at(&tokens, &holders)
+        };
+        match fail_closed(
             &tokens,
             self.braces,
             self.quoted_braces,
             subst || arith || !self.plain,
+            data_at,
         ) {
-            self.halt();
-            return None;
+            Closed::Shut => {
+                self.halt();
+                return None;
+            }
+            Closed::DataWords => self.data_words = true,
+            Closed::Open => {}
         }
         // carve-out (d): a `"$NAME"` word of a host variable, read as the file it names
         let (tokens, holders, path_reads) = match self.path_vars {

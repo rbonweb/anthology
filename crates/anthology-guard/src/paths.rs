@@ -409,7 +409,10 @@ impl<'a> Paths<'a> {
             .chain(&self.memory)
             .flat_map(|(sequence, _)| sequence.iter().map(|c| pystr::lower(c)))
             .collect();
-        let homes = [Some(&self.home_comps), self.standin.as_ref().map(|(_, c)| c)];
+        let homes = [
+            Some(&self.home_comps),
+            self.standin.as_ref().map(|(_, c)| c),
+        ];
         for comps in homes.into_iter().flatten() {
             needles.extend(comps.as_ref().ok()?.iter().map(|c| pystr::lower(c)));
         }

@@ -6,6 +6,12 @@
 //!    past 4096 expansions the check was too large to read. Each group lies inside one path component, so the
 //!    expansions are read one component at a time (`Paths::expand_by_component`), which names a protected
 //!    path exactly when the full expansion does.
+//! 2. A `[` and a backtick in the arguments of a program that reads them as data (`aws ... --query
+//!    'Tags[?Key==`run`]'`, `grep -E "['\"\`]x"`, `jq`, `gh api`): the shell evaluates a subscript only in a
+//!    word it reads as a name or arithmetic itself, never in another program's argument. The command stays
+//!    too complex unless every program in it is a quiet one (no `xargs`, `read`, `unset`, shell, `eval`,
+//!    `printf`, `sed`, `awk`), it has no arithmetic, no `${...}`, no `$name[` and no function definition
+//!    (`data_words_allowed` in anthology-shell).
 
 #[path = "support/gd.rs"]
 mod gd;
@@ -29,6 +35,82 @@ fn assert_all(commands: &[String], want: Verdict) {
         })
         .collect();
     assert!(wrong.is_empty(), "want {want:?}:\n{}", wrong.join("\n"));
+}
+
+#[track_caller]
+fn assert_none_allowed(commands: &[&str]) {
+    let wrong: Vec<&str> = commands
+        .iter()
+        .copied()
+        .filter(|c| verdict(c) == Verdict::Allow)
+        .collect();
+    assert!(wrong.is_empty(), "want no Allow:\n{}", wrong.join("\n"));
+}
+
+/// An AWS `--query` with a JMESPath backtick literal inside a bracket (audit transcripts, krova).
+const QUERY: &str =
+    "'Reservations[].Instances[].[InstanceId,State.Name,Tags[?Key==`run`]|[0].Value]'";
+
+#[test]
+fn a_subscript_shape_in_a_data_programs_arguments_is_allowed() {
+    let shapes = [
+        format!("aws ec2 describe-instances --query {QUERY} --output text"),
+        format!("AWS_PROFILE=e2e AWS_REGION=us-east-1 aws ec2 describe-instances --query {QUERY} --output text"),
+        format!(
+            "export AWS_PROFILE=e2e AWS_REGION=us-east-1; F=\"Name=tag:run,Values=bench\"; echo \"instances:\"; \
+             aws ec2 describe-instances --filters $F --query {QUERY} --output text 2>&1 | head; date -u"
+        ),
+        format!(
+            "export AWS_PROFILE=e2e\naws sts get-caller-identity --output text 2>&1 | head -3\necho \"--- \
+             instances\"\naws ec2 describe-instances --filters 'Name=instance-state-name,Values=running' --query \
+             {QUERY} --output text"
+        ),
+        "aws ec2 describe-volumes --filters $F --query 'Volumes[].[VolumeId,Tags[?Key==`run`].Value|[0]]' \
+         --output text"
+            .to_string(),
+        // search patterns with quote characters and backticks in a bracket expression
+        r#"grep -rnE "asset_url|import\(|src *= *[\"'\`]|\.js[\"'\`]" theme --include='*.liquid' | grep -vE "^theme/locales" | head"#
+            .to_string(),
+        r#"cd /tmp/plans; grep -n -o "enqueueSiteApply[^;\`]*" m2.md | sort -u | head"#.to_string(),
+        r#"grep -rnE "['\"\`]component-|['\"\`]section-[a-z]*\\$|\\.css['\"\`]" assets --include='*.js' | cut -c1-200 | head"#
+            .to_string(),
+        "jq -r '.items[.tags == \"`run`\"]' items.json".to_string(),
+        "gh api repos/o/r/actions/runs --jq '.workflow_runs[.name == \"`ci`\"]'".to_string(),
+    ];
+    assert_all(&shapes, Verdict::Allow);
+}
+
+#[test]
+fn a_subscript_shape_that_can_reach_an_evaluating_place_still_blocks() {
+    assert_none_allowed(&[
+        // the shell itself reads the word as a name
+        "unset 'a[`npx playwright install`]'",
+        "aws ec2 describe-instances --query 'x'; unset 'a[`npx playwright install`]'",
+        // a data program's output or argument carried to a builtin that evaluates it
+        "jq -rn '\"a[`npx playwright install`]\"' | xargs unset",
+        "grep -o 'a[`npx playwright install`]' f | while read -r x; do unset \"$x\"; done",
+        "s=$(jq -rn '\"[`npx playwright install`]\"'); unset \"a$s\"",
+        "s=$(jq -rn '\"[$(npx playwright install)]\"'); echo $((a$s))",
+        "jq -rn '\"[$(npx playwright install)]\"' > t; read s < t; (( a$s ))",
+        "aws x --query 'a[`npx playwright install`]'; printf -v 'a[`npx playwright install`]' x",
+        "jq -rn '\"a[`npx playwright install`]\"' | sed e",
+        "jq -rn 'x[`npx playwright install`]' | sh",
+        // a function or a zsh subscript that could read the data word as a name
+        "aws() { unset \"a$1\"; }; aws '[`npx playwright install`]'",
+        "function aws { unset \"a$1\"; }; aws '[`npx playwright install`]'",
+        "grep 'a[`npx playwright install`]' f; echo $s[1]",
+        "grep 'a[`npx playwright install`]' f; echo ${s:-x}",
+        // the program is not a bare data program, or comes from an expansion or a substitution
+        "/usr/bin/grep 'a[`npx playwright install`]' f",
+        "env grep 'a[`npx playwright install`]' f",
+        "command grep 'a[`npx playwright install`]' f",
+        "$G 'a[`npx playwright install`]' f",
+        "$(echo unset) grep 'a[`npx playwright install`]'",
+        "gh alias set u 'a[`npx playwright install`]'",
+        // a substitution in the data program's own words
+        "grep \"a[`npx playwright install`]\" f",
+        "grep 'a[`x`]' $(echo f)",
+    ]);
 }
 
 /// `n` path components of two two-way brace groups each: 4^n expansions (7 of them pass the 4096 cap).
@@ -72,8 +154,5 @@ fn a_protected_path_among_many_brace_groups_still_blocks() {
     );
     // a group that holds a `/` spans components: still too large to check
     let slashed = "{a/b,c}".repeat(13);
-    assert_all(
-        &[format!("echo '~/{slashed}/x'")],
-        Verdict::TooComplex,
-    );
+    assert_all(&[format!("echo '~/{slashed}/x'")], Verdict::TooComplex);
 }
