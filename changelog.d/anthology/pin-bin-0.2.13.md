@@ -1,0 +1,1 @@
+- Pins anthology-bin 0.2.13 (guard false-alarm and security fixes).
