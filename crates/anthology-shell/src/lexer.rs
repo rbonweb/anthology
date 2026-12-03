@@ -61,43 +61,11 @@ pub struct Segment {
     /// Rust-only (G0-FP): a `(` ended it, as in `f()` or `f ()`, so a one-word segment may define a function
     /// (collect.rs `defined_names`). The lenient split, which cannot tell, sets it on every segment.
     pub(crate) defines: bool,
-    /// Audit C re-review R2: a word of it held a `$(` or a backtick whose output the analysis cannot see,
-    /// one that is not a `numeric_substitution` (the lenient split sets it when a word holds either).
+    /// Audit C re-review R2: a word of it held a `$(` or a backtick, whose output the analysis cannot see
+    /// (the lenient split sets it when a word holds either as text). Every substitution counts: re-review 3
+    /// reverted the digits-only exception (lead ruling Q1), since a function, a trap, an alias or a zsh
+    /// expansion could always take the name of the program that was to print only digits.
     pub(crate) unseen_subst: bool,
-}
-
-/// Audit C re-review R2, lead ruling Q1: a substitution body whose output can only be digits (and blanks),
-/// matched on its exact words with nothing else in the body: `date +%s`; `wc` with `-l`, `-c` or `-w` reading
-/// one redirected literal file (`wc -l < f`, so no file name is printed); `seq` with one to three literal
-/// integers; `nproc`; `id -u` and `id -g`. No variable, glob, quote, escape, second command, pipe or other
-/// redirect may appear: the body may hold only letters, digits, blanks and `+ % < . / _ -`. A function of
-/// the same name defined in the command is the caller's to rule out (`Ctx::defines_any`).
-pub(crate) fn numeric_substitution(body: &str) -> bool {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || " \t+%<./_-".contains(c);
-    if !body.chars().all(allowed) {
-        return false;
-    }
-    let words: Vec<&str> = body.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
-    let integer = |w: &str| {
-        let digits = w.strip_prefix('-').unwrap_or(w);
-        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-    };
-    let file = |w: &str| {
-        !w.is_empty()
-            && !w.starts_with('-')
-            && w.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-    };
-    let count_option = |w: &str| matches!(w, "-l" | "-c" | "-w");
-    match words.as_slice() {
-        ["date", "+%s"] | ["nproc"] | ["id", "-u"] | ["id", "-g"] => true,
-        ["wc", option, "<", target] => count_option(option) && file(target),
-        ["wc", option, redirect] => {
-            count_option(option) && redirect.strip_prefix('<').is_some_and(file)
-        }
-        ["seq", args @ ..] => (1..=3).contains(&args.len()) && args.iter().all(|a| integer(a)),
-        _ => false,
-    }
 }
 
 /// A pipeline's literal stdin text (heredoc bodies, here-strings).
@@ -456,8 +424,6 @@ struct Lexer<'t, 'a> {
     quoted_braces: bool,
     /// SH-F3: a word of the segment being built held a `$(` or a backtick (not `<(`/`>(`, not `$((`).
     held: bool,
-    /// Audit C R2: one of those was not a `numeric_substitution` (`Segment::unseen_subst`).
-    unseen_held: bool,
     /// A `|` came with no command before it in its pipeline: the next segment is `Segment::after_compound`.
     compound: bool,
     /// Elements of the `name=( ... )` being lexed.
@@ -529,7 +495,6 @@ impl<'t, 'a> Lexer<'t, 'a> {
             marks: 0,
             quoted_braces: false,
             held: false,
-            unseen_held: false,
             compound: false,
             array: None,
             array_word: String::new(),
@@ -575,7 +540,6 @@ impl<'t, 'a> Lexer<'t, 'a> {
         // SH-F3 `held`: a word of the segment holds a `$(` or a backtick, whatever its role (a token, a redirect
         // target, a here-string, an array element)
         self.held |= !subs.is_empty();
-        self.unseen_held |= subs.iter().any(|body| !numeric_substitution(body));
         if !self.has_word {
             return;
         }
@@ -666,7 +630,6 @@ impl<'t, 'a> Lexer<'t, 'a> {
         }
         // SH-F3: the segment held a `$(` or a backtick (`end_word` derives it from the words' substitutions)
         let held = std::mem::take(&mut self.held);
-        let unseen_subst = std::mem::take(&mut self.unseen_held);
         if (!self.tokens.is_empty() || !self.redirs.is_empty()) && self.charge_segment() {
             let group = self.group();
             let segment = Segment {
@@ -678,7 +641,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 after_compound: std::mem::take(&mut self.compound),
                 quoted_braces,
                 defines: false,
-                unseen_subst,
+                unseen_subst: held,
             };
             self.out.push((segment, holders, held));
         }
@@ -1056,7 +1019,6 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 // the segment ends here, inside the arithmetic: its words run no program (F-8). The words still
                 // held their substitutions (F-3)
                 self.held |= !self.subs.is_empty();
-                self.unseen_held |= self.subs.iter().any(|body| !numeric_substitution(body));
                 self.holders.clear();
                 self.subs.clear();
                 self.param = false;

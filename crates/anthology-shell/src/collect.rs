@@ -1020,75 +1020,6 @@ fn input_targets<'a>(prog: &str, args: &'a [String]) -> Vec<(usize, &'a str)> {
 
 /// `command` holds `(` followed by blanks and `)`: a function definition (`f()`, `f ( )`), or text that looks
 /// like one (which then only keeps the command too complex).
-/// Re-review 2 (I4), lead ruling: programs that can change what a producer name runs (a function, alias,
-/// hash, builtin or module, an evaluated or sourced script, a wrapper that picks builtin or file), or which
-/// directory a relative search path names (`cd`, `pushd`, `popd`).
-const REBINDERS: &[&str] = &[
-    "eval",
-    "source",
-    ".",
-    "alias",
-    "unalias",
-    "hash",
-    "enable",
-    "builtin",
-    "command",
-    "exec",
-    "autoload",
-    "functions",
-    "zmodload",
-    "cd",
-    "pushd",
-    "popd",
-];
-
-/// Re-review 2 (I4): programs that create or change files, one of which could be named like a producer and
-/// found on a search path holding `.`: file copiers and fetchers, archive and patch tools, `git`, and the
-/// interpreters whose code the analysis does not read.
-const FILE_WRITERS: &[&str] = &[
-    "cp", "mv", "ln", "install", "tee", "touch", "chmod", "dd", "tar", "unzip", "gunzip", "curl",
-    "wget", "rsync", "scp", "patch", "git", "python", "python3", "node", "perl", "ruby", "php",
-    "deno", "bun",
-];
-
-/// Re-review 2 (I4), lead ruling: the command may rebind a `numeric_substitution` producer's name, so the
-/// digits exception is off and every substitution is unseen. True when, anywhere in the command (or an
-/// alternate reading): a word names `PATH` or zsh's `path` (an assignment, `export PATH`, `read path`, a
-/// `${PATH:=…}`), a word before a program or the program itself is one of `REBINDERS` or `FILE_WRITERS`, a
-/// redirect writes a file other than `/dev/null`, or the text may define a function. Order is not read: a
-/// rebinding after the substitution counts too.
-pub(crate) fn producer_rebound(command: &str, entries: &[Entry], alternates: &[Entry]) -> bool {
-    let path_word = |w: &String| {
-        let w = w.to_ascii_lowercase();
-        w == "path"
-            || ["path=", "path+=", "path[", "path:=", "path::="]
-                .iter()
-                .any(|p| w.contains(p))
-    };
-    defines_any_function(command)
-        || entries.iter().chain(alternates).any(|e| {
-            let first_arg = e.raw.len().saturating_sub(e.args.len());
-            e.raw.iter().any(path_word)
-                || e.raw[..first_arg].iter().any(|w| {
-                    let name = prog_name(w);
-                    REBINDERS.contains(&name.as_str()) || FILE_WRITERS.contains(&name.as_str())
-                })
-                || e.redirs
-                    .iter()
-                    .any(|r| (writes_file(r) || r.op == "<>") && r.target != "/dev/null")
-        })
-}
-
-/// Audit C R2: `command` may define a function or builtin (`f()`, `f ( )`, or the words `function`,
-/// `autoload` or `enable` anywhere), which could take the name of a program a `numeric_substitution` runs
-/// (`date() { cat t; }`). A plain substring match, so it over-blocks.
-pub(crate) fn defines_any_function(command: &str) -> bool {
-    ["function", "autoload", "enable"]
-        .iter()
-        .any(|w| command.contains(w))
-        || defines_function(command)
-}
-
 fn defines_function(command: &str) -> bool {
     command.match_indices('(').any(|(at, _)| {
         command[at + 1..]
@@ -1976,8 +1907,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) data_words: bool,
     /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`).
     pub(crate) substituted: bool,
-    /// Re-review R2: some segment held one whose output the analysis cannot see (not a
-    /// `numeric_substitution`), a value that can reach a place the shell evaluates.
+    /// Re-review R2: some segment held one (`Segment::unseen_subst`, which the lenient split also sets from
+    /// `$(` or backtick text), a value the analysis cannot see that can reach a place the shell evaluates.
     pub(crate) unseen_substituted: bool,
     /// Re-review R2: a glob gave values to a `for` or `select` loop, `set`, `getopts` or an array.
     pub(crate) glob_values: bool,

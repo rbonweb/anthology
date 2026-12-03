@@ -579,18 +579,37 @@ fn the_r2_bypasses_run_their_payload_in_a_real_shell() {
     ));
 }
 
-/// Lead ruling Q1 on #404: counting and timing shapes whose substitutions can only print digits, and (Q2) a
-/// subscript-shaped argument of an external program beside an unseen value. Each must pass.
-const SEEN_DIGITS: [&str; 9] = [
+/// Lead ruling Q1 on #404 allowed these counting and timing shapes, whose substitutions were to print only
+/// digits. Re-review 3 reverted it: three review rounds each found another way to take the producer's name
+/// (a `PATH` entry, `hash -p`, an alias, an `eval`, a `DEBUG` trap, zsh's `emulate -c` and `${(P)v::=...}`).
+/// Each must block, and the block line suggests the rewrite.
+const DIGITS_SHAPES: [&str; 9] = [
     "n=$(wc -l < f); echo $((n * 2))",
     "start=$(date +%s); sleep 1; echo $(( $(date +%s) - start ))",
     "for i in $(seq 3); do echo $((i * 2)); done",
     "for i in $(seq 2 2 8); do echo $((i / 2)); done",
     "echo $(( $(nproc) * 2 ))",
     "u=$(id -u); (( u == 0 )) && echo root",
+    "x=$(date +%s); ls -la; (( x ))",
+    "x=$(date +%s); echo hi > /dev/null; (( x ))",
+    "x=$(date +%s); grep -c y f 2>&1; (( x ))",
+];
+
+/// Lead ruling Q2: a subscript-shaped argument of a known external program beside an unseen value, with no
+/// place the shell evaluates it. Each must pass.
+const Q2_ALLOWED: [&str; 3] = [
     "x=$(cat t); pip install 'x[all]'",
     "grep -n 'err[a-z]' $(git ls-files)",
     "x=$(cat t); /usr/bin/grep -n 'err[a-z]' f",
+];
+
+/// Re-review 3 I5 (each was allowed under the Q1 exception and ran its payload): a `DEBUG` trap that defines
+/// the producer as a function before the substitution runs (bash), the same through zsh's `emulate -c`, and
+/// zsh's indirect `PATH` assignment (`./bin/date` written by an earlier call).
+const I5_BASH: [&str; 1] = ["trap $'date(\\x29 { /bin/cat t; }' DEBUG; x=$(date +%s); (( x ))"];
+const I5_ZSH: [&str; 2] = [
+    "a=1; emulate sh -c $'date(\\x29 { /bin/cat t; }'; x=$(date +%s); (( x ))",
+    "a=1; v=PATH; : ${(P)v::=./bin:$PATH}; x=$(date +%s); (( x ))",
 ];
 
 /// Re-review 2 C2 (each was G0 on build and allowed on the first Q2 head): a builtin run through a path,
@@ -610,7 +629,8 @@ const C2_ROWS: [&str; 8] = [
 
 /// Re-review 2 I4: the command rebinds a digits producer's name: a script found through `PATH`, a hashed
 /// path, an alias, a function defined through `eval` with its text split by quotes. In the proof the script
-/// prints `t`, which holds `a[$(cmd)]`.
+/// prints `t`, which holds `a[$(cmd)]`. Since re-review 3 every substitution is unseen, so these block
+/// without a rebinding check.
 const I4_ROWS: [&str; 8] = [
     "printf '/bin/cat t\\n' > date; chmod +x date; PATH=.:$PATH; x=$(date +%s); (( x ))",
     "printf '/bin/cat t\\n' > wc; chmod +x wc; PATH=.:$PATH; n=$(wc -l < t); echo $((n * 2))",
@@ -639,36 +659,25 @@ fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
         .map(str::to_string),
         Verdict::TooComplex,
     );
-    // each kind of rebinding turns the digits exception off for the whole command, wherever it stands
+    // the rebinding commands of re-review 2, before and after a digits producer, still block
     let digits = "x=$(date +%s); (( x ))";
     let breakers = [
         "PATH=/x:$PATH",
         "export PATH",
         "path=(. $path)",
-        "read -r PATH < t",
         ": ${PATH:=.}",
         "source ./env.sh",
-        ". ./env.sh",
         "eval true",
         "alias ll=ls",
-        "unalias ll",
         "hash -r",
         "enable -n test",
         "builtin cd /tmp",
         "command -v date",
-        "exec 3< t",
         "autoload -Uz compinit",
         "zmodload zsh/datetime",
         "cd /tmp",
-        "pushd /tmp",
-        "popd",
         "echo x > out",
-        "echo x >> out",
         "cp /bin/cat date",
-        "ln -s /bin/cat date",
-        "chmod +x date",
-        "curl -o date https://example.com/x",
-        "python3 make.py",
         "f() { :; }",
         "function f { :; }",
     ];
@@ -677,16 +686,6 @@ fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
         .flat_map(|b| [format!("{b}; {digits}"), format!("{digits}; {b}")])
         .collect();
     assert_all(&rebound, Verdict::TooComplex);
-    // the digits exception still holds with harmless neighbors
-    assert_all(
-        &[
-            "x=$(date +%s); ls -la; (( x ))",
-            "x=$(date +%s); echo hi > /dev/null; (( x ))",
-            "x=$(date +%s); grep -c y f 2>&1; (( x ))",
-        ]
-        .map(str::to_string),
-        Verdict::Allow,
-    );
 }
 
 #[test]
@@ -727,9 +726,30 @@ const DIGITS_LOOK_ALIKES: [&str; 7] = [
 ];
 
 #[test]
-fn digits_from_a_counting_command_are_seen_and_their_look_alikes_are_not() {
-    assert_all(&SEEN_DIGITS.map(str::to_string), Verdict::Allow);
+fn a_digits_only_substitution_where_the_shell_evaluates_it_blocks_with_a_rewrite_hint() {
+    assert_all(&DIGITS_SHAPES.map(str::to_string), Verdict::TooComplex);
+    assert_all(
+        &I5_BASH
+            .iter()
+            .chain(&I5_ZSH)
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        Verdict::TooComplex,
+    );
+    assert_all(&Q2_ALLOWED.map(str::to_string), Verdict::Allow);
     assert_all(&DIGITS_LOOK_ALIKES.map(str::to_string), Verdict::TooComplex);
+    // the block line names the stop and suggests the rewrite
+    let r = hook("n=$(wc -l < f); echo $((n * 2))");
+    assert!(
+        r.stderr
+            .contains(". Stopped at a value the guard cannot see")
+            && r.stderr.contains(
+                "do the arithmetic or test in a separate step or another tool, or write the value as a \
+                 literal"
+            ),
+        "{}",
+        r.stderr
+    );
     // more look-alikes: other formats and options, a file name printed, a glob, a quote, a function that takes
     // the producer's name, `$(...)` inside the producer
     assert_all(
@@ -763,14 +783,16 @@ fn digits_from_a_counting_command_are_seen_and_their_look_alikes_are_not() {
 
 #[test]
 fn the_digits_look_alikes_run_their_payload_in_a_real_shell() {
-    // The runtime proof for lead ruling Q1/Q2: each look-alike runs `npx` in bash, and none of the allowed
-    // shapes does. Skipped where there is no bash 5.1 or later.
+    // The runtime proof for lead rulings Q1/Q2 and re-review 3 I5: each look-alike and the `DEBUG` trap row
+    // run `npx` in bash, and none of the Q2 allowed shapes does (the zsh rows run in zsh, where it is
+    // installed). Skipped where there is no bash 5.1 or later.
     if bash_version().is_none_or(|v| v < 501) {
         eprintln!("skipped: no bash 5.1 or later on PATH");
         return;
     }
     let quiet: Vec<&str> = DIGITS_LOOK_ALIKES
         .iter()
+        .chain(&I5_BASH)
         .copied()
         .filter(|c| !payload_runs("bash", c))
         .collect();
@@ -779,7 +801,7 @@ fn the_digits_look_alikes_run_their_payload_in_a_real_shell() {
         "the payload did not run in bash:\n{}",
         quiet.join("\n")
     );
-    let ran: Vec<&str> = SEEN_DIGITS
+    let ran: Vec<&str> = Q2_ALLOWED
         .iter()
         .copied()
         .filter(|c| payload_runs("bash", c))
@@ -789,6 +811,24 @@ fn the_digits_look_alikes_run_their_payload_in_a_real_shell() {
         "an allowed shape ran the payload:\n{}",
         ran.join("\n")
     );
+    if std::process::Command::new("zsh")
+        .args(["-fc", "true"])
+        .output()
+        .is_ok()
+    {
+        // the `(P)` row finds `./bin/date`, which an earlier call wrote
+        let setup = "mkdir -p bin; printf '/bin/cat t\\n' > bin/date; chmod +x bin/date; ";
+        let quiet: Vec<&str> = I5_ZSH
+            .iter()
+            .copied()
+            .filter(|c| !payload_runs("zsh", &format!("{setup}{c}")))
+            .collect();
+        assert!(
+            quiet.is_empty(),
+            "the payload did not run in zsh:\n{}",
+            quiet.join("\n")
+        );
+    }
 }
 
 #[test]

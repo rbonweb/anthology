@@ -12,12 +12,18 @@ use std::collections::BTreeMap;
 
 use crate::collect::{
     Ctx, calls_only_direct, data_words_blocker, evaluates_values, prefixes_allowed,
-    producer_rebound, sets_positionals, unseen_values, with_path_regexes,
+    sets_positionals, unseen_values, with_path_regexes,
 };
 use crate::lexer::{Group, GroupId, Reading, Redirect, Work};
 use crate::limits::{Limits, extra_limit, work_limit};
 use crate::opaque::Opaque;
 use crate::path_vars::{PathValue, PathVars, path_vars_allowed};
+
+/// Re-review R2: `Analysis::named_stop` for a substitution's output or a glob's file names used where the
+/// shell evaluates values. The guard matches it to give the rewrite advice on its block line.
+pub const UNSEEN_VALUE_STOP: &str = "a value the guard cannot see (a command's output or a glob's file \
+     names) used where the shell evaluates it (arithmetic, a `[[` comparison or `-v` test, a subscript or \
+     `${!...}`)";
 
 /// A flattened command ready for the per-rule predicates (`_Entry`, field for field, plus `opaque`).
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -131,20 +137,15 @@ fn run(
         };
         // Re-review R2: a substitution's output and the file names a glob gives are values the analysis cannot
         // see too, wherever they land (`x=$(cat t); (( x ))`, `(( x = $(cat t) ))`, `for f in *; do (( f ));
-        // done`). No tracking of which name holds what (a literal value can name another variable: `y=x`)
-        // A substitution whose output can only be digits (`$(date +%s)`, `$(wc -l < f)`, lead ruling Q1) is
-        // seen, unless the command could rebind the producer's name (re-review 2 I4: a search path, a
-        // function, an alias or hash, an evaluated script, a new file, a directory change)
-        let unseen_other = ctx.unseen_substituted
-            || ctx.glob_values
-            || (ctx.substituted && producer_rebound(command, &ctx.entries, &ctx.alternates));
+        // done`). No tracking of which name holds what (a literal value can name another variable: `y=x`).
+        // Every substitution counts, even one meant to print only digits (`$(date +%s)`): re-review 3 reverted
+        // that exception (lead ruling Q1), since a function, a trap, an alias, a search path or a zsh
+        // expansion can take the producer's name
+        let unseen_other = ctx.substituted || ctx.unseen_substituted || ctx.glob_values;
         let unseen = unseen_other || unseen_values(&ctx.entries);
         let evaluated = unseen && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty());
-        let unseen_stop = (evaluated && !unseen_values(&ctx.entries)).then(|| {
-            "a value the guard cannot see (a command's output or a glob's file names) used where the \
-             shell evaluates it (arithmetic, a `[[` comparison or `-v` test, a subscript or `${!...}`)"
-                .to_string()
-        });
+        let unseen_stop =
+            (evaluated && !unseen_values(&ctx.entries)).then(|| UNSEEN_VALUE_STOP.to_string());
         let unproven = ctx.unproven
             || (ctx.positional && sets_positionals(&ctx.entries))
             || !calls_only_direct(&ctx.entries, &ctx.alternates, &ctx.function_calls)
