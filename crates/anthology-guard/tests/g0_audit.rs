@@ -602,9 +602,10 @@ const C2_ROWS: [&str; 8] = [
     "x=$(cat t); export x; /usr/bin/read 'a[x]' < t",
     "echo 'a[x]' > n; export x=$(cat t); xargs /usr/bin/read < n",
     "export x=$(cat t); /bin/read 'a[x]' < t",
-    "export x=$(cat t); /usr/bin/getopts a 'a[x]'",
+    // getopts given an option to read, so it assigns its name
+    "export x=$(cat t); /usr/bin/getopts a 'a[x]' -a",
     "export x=$(cat t); ./read 'a[x]' < t",
-    "export x=$(cat t); ./getopts a 'a[x]'",
+    "export x=$(cat t); ./getopts a 'a[x]' -a",
 ];
 
 /// Re-review 2 I4: the command rebinds a digits producer's name: a script found through `PATH`, a hashed
@@ -691,13 +692,16 @@ fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
 #[test]
 fn the_c2_and_i4_rows_run_their_payload_in_a_real_shell() {
     // The runtime proof for re-review 2: each row runs `npx` in bash 5.1 or later. The `/usr/bin` and `/bin`
-    // wrappers do not exist on the build host, so those rows run through the same wrappers at `./`.
+    // wrappers do not exist on the build host, so those rows run through the same wrappers at `./`. The
+    // `getopts` rows are blocked for safety only: bash 5.2 refuses `a[x]` as a getopts name ("not a valid
+    // identifier"), so they have no runtime proof here.
     if bash_version().is_none_or(|v| v < 501) {
         eprintln!("skipped: no bash 5.1 or later on PATH");
         return;
     }
     let quiet: Vec<String> = C2_ROWS
         .iter()
+        .filter(|c| !c.contains("getopts"))
         .map(|c| c.replace("/usr/bin/", "./").replace("/bin/", "./"))
         .chain(I4_ROWS.iter().map(|c| c.to_string()))
         .filter(|c| !payload_runs("bash", c))
