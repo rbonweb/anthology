@@ -111,7 +111,22 @@ pub fn check_explained_with(
     limits: &Limits,
     vars: Option<&dyn PathVars>,
 ) -> (Verdict, Option<Opaque>) {
-    if *limits == Limits::default() {
+    let (verdict, cause, _) = check_named(tool_name, tool_input, home, limits, vars);
+    (verdict, cause)
+}
+
+/// [`check_explained_with`], and for a [`Verdict::TooComplex`] the construct anthology-shell named as the
+/// reason it stopped (`Analysis.named_stop`: "the command `unset`", "the assignment to `RANDOM`"), when it
+/// named one. Text for the block line only: the verdict is the one [`check_with`] gives.
+pub fn check_named(
+    tool_name: &Value,
+    tool_input: &Value,
+    home: &str,
+    limits: &Limits,
+    vars: Option<&dyn PathVars>,
+) -> (Verdict, Option<Opaque>, Option<String>) {
+    let mut stop = None;
+    let (verdict, cause) = if *limits == Limits::default() {
         run(
             tool_name,
             tool_input,
@@ -120,6 +135,7 @@ pub fn check_explained_with(
             &DEFAULT_REGEXES,
             true,
             vars,
+            &mut stop,
         )
     } else {
         run(
@@ -130,8 +146,10 @@ pub fn check_explained_with(
             &Regexes::new(limits),
             true,
             vars,
+            &mut stop,
         )
-    }
+    };
+    (verdict, cause, stop)
 }
 
 /// [`check`] with the owner-directed D-8 parts left out: the FW-I readings of G1's own tables
@@ -150,6 +168,7 @@ pub fn check_without_d8(tool_name: &Value, tool_input: &Value, home: &str) -> Ve
         &DEFAULT_REGEXES,
         false,
         None,
+        &mut None,
     )
     .0
 }
@@ -174,6 +193,7 @@ impl Outcome {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     tool_name: &Value,
     tool_input: &Value,
@@ -182,6 +202,7 @@ fn run(
     regexes: &Regexes,
     fw: bool,
     vars: Option<&dyn PathVars>,
+    stop: &mut Option<String>,
 ) -> (Verdict, Option<Opaque>) {
     let name = tool_name.as_str().unwrap_or("");
     let empty = Value::Object(Default::default());
@@ -259,6 +280,9 @@ fn run(
         (Verdict::Incomplete, None)
     } else if analysis.incomplete || capped {
         let cause = analysis.incomplete.then(|| cause_of(&analysis)).flatten();
+        if analysis.incomplete {
+            *stop = analysis.named_stop.clone();
+        }
         (Verdict::TooComplex, cause)
     } else {
         (Verdict::Allow, None)

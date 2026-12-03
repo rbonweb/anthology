@@ -133,6 +133,8 @@ pub(crate) fn lenient_segments(text: &str, sh: &mut Shared) -> Result<Vec<Segmen
                 cost[k] = cost[k + 1].saturating_add(WORD + tokens[k].len());
             }
             sh.work.charge_extra(cost[0])?;
+            // audit C R2: which substitutions run is unknown, so any `$(` or backtick text counts as unseen
+            let unseen_subst = tokens.iter().any(|t| t.contains("$(") || t.contains('`'));
             out.push(Segment {
                 tokens: tokens.clone(),
                 redirs: Vec::new(),
@@ -142,6 +144,7 @@ pub(crate) fn lenient_segments(text: &str, sh: &mut Shared) -> Result<Vec<Segmen
                 after_compound: false,
                 quoted_braces: true, // quoting is unknown: no brace reading is trusted
                 defines: true,       // nor whether a `(` follows
+                unseen_subst,
             });
             let starts = script_starts_in(&tokens, &mut sh.work.extra).ok_or(TooComplex)?;
             for (start, first) in starts {
@@ -161,6 +164,7 @@ pub(crate) fn lenient_segments(text: &str, sh: &mut Shared) -> Result<Vec<Segmen
                     after_compound: false,
                     quoted_braces: true, // quoting is unknown: no brace reading is trusted
                     defines: true,
+                    unseen_subst,
                 });
             }
         }

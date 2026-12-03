@@ -525,8 +525,9 @@ const REDIRECT_SHAPES: &[&str] = &[
     r#"docker exec c<1-> flock psql -c "BODY""#,
     r#"docker exec -u u<1-5> c psql -c "BODY""#,
     r#"docker exec -e PGUSER=u<1-5> c psql -c "BODY""#,
-    r#"docker exec c psql -c "BODY" > /dev/null"#,
-    r#"docker exec c psql -c "BODY" 2>&1"#,
+    // audit C: output to a literal file or descriptor (`> /dev/null`, `2>&1`) has no `<`: `g0_audit.rs`
+    r#"docker exec c psql -c "BODY" > $out"#,
+    r#"docker exec c psql -c "BODY" >| /dev/null"#,
     r#"docker exec c psql -c "BODY" < /dev/null"#,
     r#"docker exec c psql -c "BODY" <<< x"#,
 ];
@@ -748,20 +749,29 @@ fn an_expansion_in_a_search_pattern_with_quote_characters_is_still_too_complex()
         &[
             r#"grep -E "[\"'\`][^\"'\`]*($(id)|x)" dir"#,
             r#"grep -E "[\"'\`][^\"'\`]*(`id`|x)" dir"#,
-            r#"grep -E "[\"'\`][^\"'\`]*($x|y)" dir"#,
             r#"grep -E "[\"'\`][^\"'\`]*(${x}|y)" dir"#,
-            r#"grep -E "[\"'\`][^\"'\`]*(\\\\$x|y)" dir"#,
-            r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" "$d""#,
             r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" $(echo d)"#,
             r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" `echo d`"#,
-            r#"grep -E '[`"][^`"]*($x|y)' dir"#,
-            r#"grep -E '[`"][^`"]*(\$|y)' dir"#,
-            r#"grep -E '[`"][^`"]*(\\$\{|y)' dir"#, // a dollar, a backslash and a newline: the lines join and `$1` is read
+            // a dollar, a backslash and a newline: the lines join and `$1` is read
             "set -- '[`id`]'; unset \"a$\\\n1\"",
             r#"set -- '[`id`]'; unset "a$1""#,
             r#"set -- '[`id`]'; grep -E "[\"'\`][^\"'\`]*(\\$|y)" d; unset "a$1""#,
         ],
         Verdict::TooComplex,
+    );
+    // audit C: a plain parameter in a search pattern, or a pattern in single quotes, is grep's data. The shell
+    // expands `$x` once and never reads the pattern as a name, and nothing else in these commands evaluates
+    // a word (`g0_audit.rs`); a substitution or a `${...}` above keeps the command too complex
+    assert_all(
+        &[
+            r#"grep -E "[\"'\`][^\"'\`]*($x|y)" dir"#,
+            r#"grep -E "[\"'\`][^\"'\`]*(\\\\$x|y)" dir"#,
+            r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" "$d""#,
+            r#"grep -E '[`"][^`"]*($x|y)' dir"#,
+            r#"grep -E '[`"][^`"]*(\$|y)' dir"#,
+            r#"grep -E '[`"][^`"]*(\\$\{|y)' dir"#,
+        ],
+        Verdict::Allow,
     );
 }
 
@@ -786,11 +796,9 @@ fn an_escaped_dollar_handed_to_a_nested_text_of_the_same_shell_is_still_too_comp
         format!(r#"for X in "{payload}"; do trap "unset \"a\$X\"" EXIT; done"#),
         format!(r#"for X in "{payload}"; do source <(echo "unset \"a\$X\""); done"#),
         r#"for X in '[`npx playwright install`]'; do trap "unset \"a\$X\"" EXIT; done"#.to_string(),
-        // a text with one command that is not a search reads its escaped dollars as before
-        r#"echo x; grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" dir"#.to_string(),
-        r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" dir; echo x"#.to_string(),
+        // a text with one command that is not a search, or not quiet (`g0_audit.rs`), reads its escaped dollars
+        // as before; so does a grep named by a path
         r#"grep -E "[\"'\`][^\"'\`]*(\$\{|x)" dir | tee out"#.to_string(),
-        r#"FOO=1 grep -E "[\"'\`][^\"'\`]*(\$\{|x)" dir"#.to_string(),
         r#"/usr/bin/grep -E "[\"'\`][^\"'\`]*(\$\{|x)" dir"#.to_string(),
         // a search before the sink does not make the text a search
         format!(r#"grep -E "x\$" d; for X in "{payload}"; do trap "[[ a\$X -eq 0 ]]" EXIT; done"#),
@@ -808,4 +816,14 @@ fn an_escaped_dollar_handed_to_a_nested_text_of_the_same_shell_is_still_too_comp
         })
         .collect();
     assert!(wrong.is_empty(), "want TooComplex:\n{}", wrong.join("\n"));
+    // audit C: beside `echo` or behind an assignment, the pattern is still grep's data, and nothing in the
+    // command evaluates a word
+    assert_all(
+        &[
+            r#"echo x; grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" dir"#,
+            r#"grep -E "[\"'\`][^\"'\`]*(\\$\{|x)" dir; echo x"#,
+            r#"FOO=1 grep -E "[\"'\`][^\"'\`]*(\$\{|x)" dir"#,
+        ],
+        Verdict::Allow,
+    );
 }

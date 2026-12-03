@@ -23,11 +23,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anthology_pycompat::json::{self, Value};
-use anthology_shell::{Limits, Opaque, PathVars};
+use anthology_shell::{Limits, Opaque, PathVars, UNSEEN_VALUE_STOP};
 
-use crate::check::{
-    TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_explained_with,
-};
+use crate::check::{TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_named};
 use crate::path_vars::HostPathVars;
 
 /// The shim's allow token (GC-17), written with one `\n` on an allow in `--shim` mode only.
@@ -191,13 +189,13 @@ pub fn decide_with_vars(
         }
         let null = Value::Null;
         let tool_input = map.get("tool_input").unwrap_or(&null);
-        let (verdict, cause) = check_explained_with(tool_name, tool_input, home, limits, vars);
+        let (verdict, cause, stop) = check_named(tool_name, tool_input, home, limits, vars);
         let command = tool_input
             .as_object()
             .and_then(|o| o.get("command"))
             .and_then(Value::as_str)
             .filter(|_| verdict == Verdict::TooComplex);
-        (verdict, hints_for(command, cause))
+        (verdict, hints_for(command, cause, stop.as_deref()))
     }));
     match verdict {
         Ok((v, hints)) => match block_line_for(v, embedded) {
@@ -213,8 +211,11 @@ pub fn decide_with_vars(
 
 /// The hints for a `(G0)` line: what the text of `command` shows (a double-quoted script with an
 /// expansion, a lone backtick) and what anthology-shell marked (`cause`, [`crate::check_explained`]). Each hint
-/// comes at most once, however many ways it was found. Hints only: they change no verdict.
-fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
+/// comes at most once, however many ways it was found. `stop` (anthology-shell's `Analysis.named_stop`) is
+/// the construct the analysis stopped at, named first ([`stop_hint`]); the subscript hint is then left out,
+/// since its advice (keep the text to a data program's argument) is already followed. Hints only: they
+/// change no verdict.
+fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -> String {
     let mut hints: Vec<&str> = Vec::new();
     let mut add = |hint: &'static str| {
         if !hints.contains(&hint) {
@@ -227,6 +228,12 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
     if command.is_some_and(lone_backtick_in_double_quotes) {
         add(LONE_BACKTICK_HINT);
     }
+    if command.is_some_and(unquoted_glob_paren) {
+        add(GLOB_PAREN_HINT);
+    }
+    if stop.is_none() && command.is_some_and(subscript_substitution) {
+        add(SUBSCRIPT_HINT);
+    }
     match cause {
         Some(Opaque::DynamicCommandWord) => add(PROGRAM_HINT),
         Some(Opaque::Eval | Opaque::ShellScriptFromExpansion) => add(QUOTED_SCRIPT_HINT),
@@ -234,8 +241,30 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>) -> String {
         Some(Opaque::StdinShellUnreadable) => add(STDIN_SHELL_HINT),
         _ => {}
     }
-    hints.concat()
+    match stop {
+        Some(stop) => format!("{}{}", stop_hint(stop), hints.concat()),
+        None => hints.concat(),
+    }
 }
+
+/// Audit C (review I2): the hint naming the construct the analysis stopped at (`stop`, "the command `unset`",
+/// "the assignment to `RANDOM`").
+pub fn stop_hint(stop: &str) -> String {
+    if stop == UNSEEN_VALUE_STOP {
+        return format!(". Stopped at {stop}{UNSEEN_VALUE_HINT}");
+    }
+    format!(
+        ". Stopped at {stop}: it can carry text from a command's arguments or output into a place the \
+         shell evaluates, where a `[...]` subscript runs a command. Run it in its own call, or give it a \
+         literal value"
+    )
+}
+
+/// Audit C re-review 3: what follows [`UNSEEN_VALUE_STOP`] on the `(G0)` line, a rewrite that keeps the
+/// value out of the place the shell evaluates.
+pub const UNSEEN_VALUE_HINT: &str = ": a command's output or a file name such as `a[$(cmd)]` runs `cmd` \
+     there. Rewrite it: get the value in one call, then do the arithmetic or test in a separate step or \
+     another tool, or write the value as a literal (`echo $(( 42 * 2 ))`)";
 
 /// Added to the `(G0)` line when the program (or a command) is only known at run time: it comes from a
 /// variable, a glob, or another command's output (`xargs`, a substitution).
@@ -344,6 +373,82 @@ fn lone_backtick_in_double_quotes(command: &str) -> bool {
         }
     }
     false
+}
+
+/// Audit C: added to the `(G0)` line when a `(` stands unquoted inside a word (`src/routes/(site)/x`) or
+/// among a command's words (`find / ( -path a -o -path b )`): zsh reads it as a glob group or glob
+/// qualifiers, which can run code, and bash as a syntax error.
+pub const GLOB_PAREN_HINT: &str = ". An unquoted `(` inside or among a command's words is a zsh glob \
+     group or qualifier: quote the word (`'src/(site)/x'`) or escape the parentheses (`\\(` and `\\)` for \
+     find)";
+
+/// Audit C: added to the `(G0)` line when a `[` has a backtick or `$(` after it before its `]`: the shell
+/// may read it as an array subscript, which runs the command inside.
+pub const SUBSCRIPT_HINT: &str = ". A `[` with a backtick or `$(` before its `]` can be an array \
+     subscript, which runs that command: run the command first in its own call, or keep such text to a \
+     single-quoted argument of grep, rg, jq or aws";
+
+/// `command` holds, outside quotes and not after a backslash, a `(` that is not the start of `$(`, `<(`,
+/// `>(`, `=(` or `((`, not an empty `()`, and that either follows a `/` (a path component in parentheses,
+/// `src/routes/(site)`), or follows a blank after a word and comes before a `-` or `!` (find's grouping,
+/// `find / ( -path a -o -path b )`). Code in a heredoc or a quoted script (`print(1)`) does not count. A
+/// hint only: it changes no verdict.
+fn unquoted_glob_paren(command: &str) -> bool {
+    let b = command.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-');
+    let blank = |c: &u8| matches!(c, b' ' | b'\t');
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 2,
+            b'\'' => {
+                k = (k + 1..b.len())
+                    .find(|&j| b[j] == b'\'')
+                    .map_or(b.len(), |j| j + 1);
+            }
+            b'"' => {
+                k += 1;
+                while k < b.len() && b[k] != b'"' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                k += 1;
+            }
+            b'(' => {
+                let next = b.get(k + 1).copied();
+                let before = b[..k].last().copied();
+                let opener = matches!(before, Some(b'$' | b'<' | b'>' | b'=' | b'('))
+                    || matches!(next, Some(b')' | b'('));
+                let in_path = before == Some(b'/');
+                let among = before.as_ref().is_some_and(blank)
+                    && b[..k]
+                        .iter()
+                        .rev()
+                        .find(|c| !blank(c))
+                        .is_some_and(|&c| word(c))
+                    && b[k + 1..]
+                        .iter()
+                        .find(|c| !blank(c))
+                        .is_some_and(|c| matches!(c, b'-' | b'!'));
+                if !opener && (in_path || among) {
+                    return true;
+                }
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    false
+}
+
+/// `command` holds a `[` followed, before the next `]`, by a backtick or `$(`. A text scan of the whole
+/// command, quotes included (a subscript is evaluated after quote removal). A hint only.
+fn subscript_substitution(command: &str) -> bool {
+    // every `[` between two `]` reaches the same `]`, and the first one's text holds the others': one pass
+    command.split(']').any(|piece| {
+        piece
+            .split_once('[')
+            .is_some_and(|(_, inner)| inner.contains('`') || inner.contains("$("))
+    })
 }
 
 /// Shared between the hook and its watchdog: set once the hook's result is final.
@@ -571,18 +676,37 @@ mod tests {
         let quoted = r#"sh -c "echo $x""#;
         for cause in [Opaque::Eval, Opaque::ShellScriptFromExpansion] {
             // the text and the cause both call for it: one copy; the cause alone: one copy
-            assert_eq!(hints_for(Some(quoted), Some(cause)), QUOTED_SCRIPT_HINT);
-            assert_eq!(hints_for(Some("bash x"), Some(cause)), QUOTED_SCRIPT_HINT);
+            assert_eq!(
+                hints_for(Some(quoted), Some(cause), None),
+                QUOTED_SCRIPT_HINT
+            );
+            assert_eq!(
+                hints_for(Some("bash x"), Some(cause), None),
+                QUOTED_SCRIPT_HINT
+            );
         }
-        assert_eq!(hints_for(Some(quoted), None), QUOTED_SCRIPT_HINT);
+        assert_eq!(hints_for(Some(quoted), None, None), QUOTED_SCRIPT_HINT);
         assert_eq!(
-            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord)),
+            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord), None),
             format!("{QUOTED_SCRIPT_HINT}{PROGRAM_HINT}")
         );
-        assert_eq!(hints_for(None, Some(Opaque::Source)), SOURCE_HINT);
+        assert_eq!(hints_for(None, Some(Opaque::Source), None), SOURCE_HINT);
         assert_eq!(
-            hints_for(None, Some(Opaque::StdinShellUnreadable)),
+            hints_for(None, Some(Opaque::StdinShellUnreadable), None),
             STDIN_SHELL_HINT
+        );
+        // a named stop comes first and replaces the subscript hint
+        let data = "grep 'a[`x`]' f; unset x";
+        assert_eq!(hints_for(Some(data), None, None), SUBSCRIPT_HINT);
+        assert_eq!(
+            hints_for(Some(data), None, Some("the command `unset`")),
+            stop_hint("the command `unset`")
+        );
+        assert!(stop_hint("the command `unset`").starts_with(". Stopped at the command `unset`:"));
+        // an unseen value gets the rewrite advice in place of the generic tail
+        assert_eq!(
+            stop_hint(UNSEEN_VALUE_STOP),
+            format!(". Stopped at {UNSEEN_VALUE_STOP}{UNSEEN_VALUE_HINT}")
         );
         // the other reasons name nothing, and no command and no cause names nothing
         for cause in [
@@ -592,9 +716,9 @@ mod tests {
             Opaque::Unbalanced,
             Opaque::RegexLimit,
         ] {
-            assert_eq!(hints_for(Some("ls"), Some(cause)), "");
+            assert_eq!(hints_for(Some("ls"), Some(cause), None), "");
         }
-        assert_eq!(hints_for(None, None), "");
+        assert_eq!(hints_for(None, None, None), "");
     }
 
     #[test]
