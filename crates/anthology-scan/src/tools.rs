@@ -187,14 +187,15 @@ fn tool_env(
     env
 }
 
-/// What a missing tool would add to the report.
+/// What a missing tool would add to the report, as a noun phrase: the report line reads
+/// "it would add {text}".
 fn adds(tool: &str) -> &'static str {
     match tool {
         OSV => {
-            "would match lockfile packages against known-malicious and vulnerable versions, offline"
+            "offline matching of lockfile packages against known-malicious and vulnerable versions"
         }
-        GITLEAKS => "would look for planted or leaked secrets",
-        _ => "would check GitHub Actions workflows for risky patterns",
+        GITLEAKS => "a search for planted or leaked secrets",
+        _ => "checks of GitHub Actions workflows for risky patterns",
     }
 }
 
@@ -1102,6 +1103,8 @@ mod tests {
             match r.status {
                 ToolStatus::Missing(what) => {
                     assert!(!what.is_empty() && !what.contains('\n'), "{}", r.name);
+                    // The report line reads "it would add {what}", so `what` is a noun phrase.
+                    assert!(!what.contains("would"), "{}: {what}", r.name);
                     texts.push(what);
                 }
                 ref other => panic!("{}: {other:?}", r.name),
