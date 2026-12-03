@@ -10,6 +10,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.3] - 2026-12-03
+
+- Pins anthology-bin 0.2.13 (guard false-alarm and security fixes).
+
 ### [0.6.2] - 2026-12-02
 
 - Fix: the lead no longer goes silent. It posts one line before ending a turn while agents or jobs run, and the 10-minute check sends no message when nothing changed.
