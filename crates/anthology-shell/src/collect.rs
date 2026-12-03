@@ -1841,6 +1841,8 @@ pub(crate) struct Ctx<'a> {
     launchers: HashSet<usize>,
     /// The segment `add_one` is about to add came from a `$((...))` (`Segment::arith`).
     arith: bool,
+    /// The same segment's `Segment::unseen_subst`.
+    seg_unseen_subst: bool,
     /// The commands `add_one` adds come from a segment with an unquoted `{` (`Segment::braces`); scoped to
     /// one `collect` call.
     braces: bool,
@@ -1905,6 +1907,11 @@ pub(crate) struct Ctx<'a> {
     pub(crate) data_words: bool,
     /// Audit C: some segment held a `$(...)` or backtick substitution (`data_words_blocker`).
     pub(crate) substituted: bool,
+    /// Re-review R2: some segment held one (`Segment::unseen_subst`, which the lenient split also sets from
+    /// `$(` or backtick text), a value the analysis cannot see that can reach a place the shell evaluates.
+    pub(crate) unseen_substituted: bool,
+    /// Re-review R2: a glob gave values to a `for` or `select` loop, `set`, `getopts` or an array.
+    pub(crate) glob_values: bool,
     /// Review I1: a command made names integer variables (`declares_integer`).
     pub(crate) integer_declared: bool,
     /// Review I1: the first assignment whose value is not digits and signs only, or came from an expansion, or
@@ -1938,6 +1945,7 @@ impl<'a> Ctx<'a> {
             stdin_runs: HashMap::new(),
             launchers: HashSet::new(),
             arith: false,
+            seg_unseen_subst: false,
             braces: false,
             quoted_braces: false,
             holders: Vec::new(),
@@ -1963,6 +1971,8 @@ impl<'a> Ctx<'a> {
             arith_texts: Vec::new(),
             data_words: false,
             substituted: false,
+            unseen_substituted: false,
+            glob_values: false,
             integer_declared: false,
             nonliteral_assignment: None,
             integer_stop: None,
@@ -2329,6 +2339,7 @@ impl<'a> Ctx<'a> {
         for ((seg, seg_holders), subst) in lexed.segments.into_iter().zip(holders).zip(held) {
             let group = ids.get(&seg.group).copied().unwrap_or(GroupId(u32::MAX));
             self.arith = seg.arith;
+            self.seg_unseen_subst = seg.unseen_subst;
             self.braces = seg.braces;
             self.quoted_braces = seg.quoted_braces;
             self.holders = seg_holders;
@@ -3060,6 +3071,7 @@ impl<'a> Ctx<'a> {
         from_text: &[Opaque],
     ) -> Option<usize> {
         let arith = std::mem::take(&mut self.arith);
+        self.unseen_substituted |= std::mem::take(&mut self.seg_unseen_subst);
         let holders = std::mem::take(&mut self.holders);
         let had_holders = !holders.is_empty();
         let subst = std::mem::take(&mut self.subst);
@@ -3209,6 +3221,16 @@ impl<'a> Ctx<'a> {
             self.data_words = true;
         }
         self.substituted |= subst;
+        // Re-review R2: file names a glob gives a loop, the positional parameters or an array are values the
+        // analysis cannot see (a file can be named `a[$(cmd)]`)
+        // (an array's words are kept as written in its token, so any glob character there counts)
+        self.glob_values |= (holders.iter().any(|h| h.glob)
+            && matches!(prog.as_str(), "for" | "select" | "set" | "getopts"))
+            || tokens.iter().any(|t| {
+                is_assignment(t)
+                    && t.split_once("=(")
+                        .is_some_and(|(_, words)| words.contains(['*', '?', '[']))
+            });
         // Review C1 and I1: an assignment to an integer variable evaluates its value as arithmetic, where a
         // subscript runs its substitution (`RANDOM=$(cat t)`, `OPTIND=$_`, `RANDOM=_`): such a value must be
         // digits and signs written in the text. The assignments are the words before the program and the
@@ -4273,23 +4295,192 @@ pub(crate) fn evaluates_values(entries: &[Entry], arith: bool) -> bool {
             }
             _ => false,
         };
-        program || e.raw.iter().any(|w| evaluating_word(w))
+        // audit C re-review R2, lead ruling Q2: an argument of a program the shell does not evaluate names in
+        // counts only for its expansions (`grep 'err[a-z]'` and `pip install 'x[all]'` do not count, `"$a[x]"`
+        // and `${a[x]}` do); every other word (assignments, wrapper words, and the words of any program not
+        // classified, a builtin or zsh module command among them) counts whole
+        let plain_args = non_evaluating_program(e);
+        let first_arg = e.raw.len().saturating_sub(e.args.len());
+        // re-review 2: a program `xargs` or `parallel` feeds, unless a listed external one, gets words the
+        // analysis cannot see (`xargs /usr/bin/read < names`)
+        let fed_names = fed_at_run_time(e) && !NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str());
+        program
+            || fed_names
+            || e.raw.iter().enumerate().any(|(k, w)| {
+                if plain_args && k >= first_arg {
+                    expansion_evaluates(w)
+                } else {
+                    evaluating_word(w)
+                }
+            })
     })
+}
+
+/// Audit C re-review R2, lead ruling Q2: external programs that never read an argument as a shell name or
+/// arithmetic, so a subscript-shaped argument (`'x[all]'`) is text to them. Re-review 2 (C2): no name here is
+/// a bash or zsh builtin, a zsh module builtin (`zsh/files` makes `rm`, `mv`, `ln`, `mkdir` and `chmod`
+/// builtins) or a program that runs its arguments (`xargs`), because macOS and Fedora ship builtins as
+/// `/usr/bin` scripts (`/usr/bin/read` runs `builtin read "$@"`). Anything not listed counts as evaluating,
+/// whatever its path: no list of zsh builtins is kept.
+const NON_EVALUATING_PROGRAMS: &[&str] = &[
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "pip",
+    "pip3",
+    "pipx",
+    "uv",
+    "uvx",
+    "python",
+    "python3",
+    "node",
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "bun",
+    "deno",
+    "git",
+    "gh",
+    "cargo",
+    "rustc",
+    "rustup",
+    "go",
+    "make",
+    "cmake",
+    "docker",
+    "kubectl",
+    "helm",
+    "aws",
+    "gcloud",
+    "terraform",
+    "jq",
+    "yq",
+    "sed",
+    "awk",
+    "find",
+    "fd",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "cut",
+    "sort",
+    "uniq",
+    "wc",
+    "tr",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "tar",
+    "zip",
+    "unzip",
+    "gzip",
+    "cp",
+    "touch",
+    "du",
+    "df",
+    "diff",
+    "date",
+    "sleep",
+    "psql",
+    "sqlite3",
+    "pytest",
+    "tsc",
+    "eslint",
+    "prettier",
+    "ruff",
+    "black",
+    "mypy",
+    "brew",
+    "playwright",
+    "tee",
+    "basename",
+    "dirname",
+    "realpath",
+    "file",
+    "less",
+    "more",
+];
+
+/// `e` runs a `NON_EVALUATING_PROGRAMS` program, classified by its basename however it is written (a path
+/// is no proof of an external program, re-review 2 C2), with its arguments in the command: not ones
+/// `xargs` or `parallel` add at run time, which the analysis cannot see.
+fn non_evaluating_program(e: &Entry) -> bool {
+    !e.prog.is_empty() && !fed_at_run_time(e) && NON_EVALUATING_PROGRAMS.contains(&e.prog.as_str())
+}
+
+/// `e`'s program is run by `xargs` or `parallel` (a word before it), which add arguments from their input.
+fn fed_at_run_time(e: &Entry) -> bool {
+    let first_arg = e.raw.len().saturating_sub(e.args.len());
+    e.raw[..first_arg.saturating_sub(1)]
+        .iter()
+        .any(|w| matches!(prog_name(w).as_str(), "xargs" | "parallel"))
+}
+
+/// Audit C re-review R2: the `${` (or `$`) one word may hold for `evaluating_word` and `expansion_evaluates`
+/// to read each to its close; past it the word counts as evaluating (fail closed), so the reading stays
+/// linear in the word's length.
+const EXPANSIONS_READ: usize = 256;
+
+/// Audit C re-review R2: `word` holds an expansion that evaluates a name: a `${...}` that `evaluating_word`
+/// flags (a subscript naming a variable, `${!x}`, an offset naming one), or zsh's `$name[...]` subscript
+/// naming one. Literal text around the expansions does not count.
+fn expansion_evaluates(word: &str) -> bool {
+    let b = word.as_bytes();
+    // each `$` below scans to its close: past the bound the word counts as evaluating, unread
+    if word.matches('$').count() > EXPANSIONS_READ {
+        return true;
+    }
+    (0..b.len())
+        .filter(|&k| b[k] == b'$')
+        .any(|k| match b.get(k + 1) {
+            Some(b'{') => {
+                let end = param_close(b, k).map_or(b.len(), |close| close + 1);
+                evaluating_word(&word[k..end])
+            }
+            Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
+                let mut j = k + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                b.get(j) == Some(&b'[') && {
+                    let end = word[j..].find(']').map_or(b.len(), |close| j + close + 1);
+                    evaluating_word(&word[k + 1..end])
+                }
+            }
+            _ => false,
+        })
 }
 
 /// PE-4: a word that evaluates names: a subscript after a name character holding a `$`, a backtick, a
 /// letter or `_` (`a[$s]`, `${a[s]}`; not `${a[@]}`, `a[0]`), an indirect `${!x}`, or a `${x:...}` offset
 /// holding one (`${x:$s}`, `${x:s}`; not `${x:-y}`, `${x:=y}`).
+/// Linear (audit C R2, where it runs on every command with a substitution): the subscript scan runs once
+/// from the end, and a word with more than `EXPANSIONS_READ` `${` counts as evaluating without a look.
 fn evaluating_word(word: &str) -> bool {
     let b = word.as_bytes();
     let names = |c: &u8| *c == b'$' || *c == b'`' || *c == b'_' || c.is_ascii_alphabetic();
-    let subscript = (1..b.len()).any(|j| {
-        b[j] == b'['
-            && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_')
-            && b[j + 1..].iter().take_while(|&&c| c != b']').any(names)
-    });
+    // a name character between this position and the next `]`
+    let mut named_ahead = false;
+    let mut subscript = false;
+    for j in (1..b.len()).rev() {
+        match b[j] {
+            b']' => named_ahead = false,
+            b'[' if named_ahead && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_') => {
+                subscript = true;
+                break;
+            }
+            c => named_ahead |= names(&c),
+        }
+    }
     subscript
         || word.contains("${!")
+        || word.matches("${").count() > EXPANSIONS_READ
         || (0..b.len()).any(|k| {
             b[k] == b'$'
                 && b.get(k + 1) == Some(&b'{')

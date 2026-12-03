@@ -19,6 +19,12 @@ use crate::limits::{Limits, extra_limit, work_limit};
 use crate::opaque::Opaque;
 use crate::path_vars::{PathValue, PathVars, path_vars_allowed};
 
+/// Re-review R2: `Analysis::named_stop` for a substitution's output or a glob's file names used where the
+/// shell evaluates values. The guard matches it to give the rewrite advice on its block line.
+pub const UNSEEN_VALUE_STOP: &str = "a value the guard cannot see (a command's output or a glob's file \
+     names) used where the shell evaluates it (arithmetic, a `[[` comparison or `-v` test, a subscript or \
+     `${!...}`)";
+
 /// A flattened command ready for the per-rule predicates (`_Entry`, field for field, plus `opaque`).
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Entry {
@@ -64,7 +70,9 @@ pub struct Analysis {
     /// Audit C: the construct that kept the command too complex, named for the guard's block line, when it
     /// is one of two: something that could carry a subscript shape from a data program's arguments to a place
     /// the shell evaluates (`aws s3 ls 'a[...]'; unset x` names "the command `unset`"), or an assignment to
-    /// an integer variable from a value that is not digits (`RANDOM=$(cat t)`). `incomplete` is then set.
+    /// an integer variable from a value that is not digits (`RANDOM=$(cat t)`), or (re-review R2) a
+    /// substitution's output or a glob's file names where the shell evaluates values (`x=$(cat t); (( x ))`).
+    /// `incomplete` is then set.
     /// Additive, like `halt_cause`.
     pub named_stop: Option<String>,
 }
@@ -127,13 +135,23 @@ fn run(
         } else {
             None
         };
+        // Re-review R2: a substitution's output and the file names a glob gives are values the analysis cannot
+        // see too, wherever they land (`x=$(cat t); (( x ))`, `(( x = $(cat t) ))`, `for f in *; do (( f ));
+        // done`). No tracking of which name holds what (a literal value can name another variable: `y=x`).
+        // Every substitution counts, even one meant to print only digits (`$(date +%s)`): re-review 3 reverted
+        // that exception (lead ruling Q1), since a function, a trap, an alias, a search path or a zsh
+        // expansion can take the producer's name
+        let unseen_other = ctx.substituted || ctx.unseen_substituted || ctx.glob_values;
+        let unseen = unseen_other || unseen_values(&ctx.entries);
+        let evaluated = unseen && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty());
+        let unseen_stop =
+            (evaluated && !unseen_values(&ctx.entries)).then(|| UNSEEN_VALUE_STOP.to_string());
         let unproven = ctx.unproven
             || (ctx.positional && sets_positionals(&ctx.entries))
             || !calls_only_direct(&ctx.entries, &ctx.alternates, &ctx.function_calls)
             || (!ctx.prefix_names.is_empty()
                 && !prefixes_allowed(command, &ctx.entries, &ctx.prefix_names))
-            || (unseen_values(&ctx.entries)
-                && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty()))
+            || evaluated
             || data_words_stop.is_some()
             // review I1: a name made an integer, and an assignment whose value is not digits and signs (or a
             // name set from input)
@@ -141,7 +159,7 @@ fn run(
         let integer_stop = ctx
             .integer_stop
             .or_else(|| ctx.nonliteral_assignment.filter(|_| ctx.integer_declared));
-        let named_stop = data_words_stop.or(integer_stop);
+        let named_stop = data_words_stop.or(integer_stop).or(unseen_stop);
         let analysis = Analysis {
             entries: ctx.entries,
             groups: ctx.groups,

@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anthology_pycompat::json::{self, Value};
-use anthology_shell::{Limits, Opaque, PathVars};
+use anthology_shell::{Limits, Opaque, PathVars, UNSEEN_VALUE_STOP};
 
 use crate::check::{TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_named};
 use crate::path_vars::HostPathVars;
@@ -250,12 +250,21 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -
 /// Audit C (review I2): the hint naming the construct the analysis stopped at (`stop`, "the command `unset`",
 /// "the assignment to `RANDOM`").
 pub fn stop_hint(stop: &str) -> String {
+    if stop == UNSEEN_VALUE_STOP {
+        return format!(". Stopped at {stop}{UNSEEN_VALUE_HINT}");
+    }
     format!(
         ". Stopped at {stop}: it can carry text from a command's arguments or output into a place the \
          shell evaluates, where a `[...]` subscript runs a command. Run it in its own call, or give it a \
          literal value"
     )
 }
+
+/// Audit C re-review 3: what follows [`UNSEEN_VALUE_STOP`] on the `(G0)` line, a rewrite that keeps the
+/// value out of the place the shell evaluates.
+pub const UNSEEN_VALUE_HINT: &str = ": a command's output or a file name such as `a[$(cmd)]` runs `cmd` \
+     there. Rewrite it: get the value in one call, then do the arithmetic or test in a separate step or \
+     another tool, or write the value as a literal (`echo $(( 42 * 2 ))`)";
 
 /// Added to the `(G0)` line when the program (or a command) is only known at run time: it comes from a
 /// variable, a glob, or another command's output (`xargs`, a substitution).
@@ -694,6 +703,11 @@ mod tests {
             stop_hint("the command `unset`")
         );
         assert!(stop_hint("the command `unset`").starts_with(". Stopped at the command `unset`:"));
+        // an unseen value gets the rewrite advice in place of the generic tail
+        assert_eq!(
+            stop_hint(UNSEEN_VALUE_STOP),
+            format!(". Stopped at {UNSEEN_VALUE_STOP}{UNSEEN_VALUE_HINT}")
+        );
         // the other reasons name nothing, and no command and no cause names nothing
         for cause in [
             Opaque::DepthCap,

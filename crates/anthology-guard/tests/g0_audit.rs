@@ -304,6 +304,25 @@ fn payload_runs(shell: &str, command: &str) -> bool {
     let bin = tmp.path.join("bin");
     let mark = tmp.path.join("ran");
     write_mode(&tmp.path.join("t"), "a[$(npx playwright install)]\n", 0o644);
+    // a folder `g` holding a file whose name is the payload (re-review R2: a glob's file names)
+    write_mode(
+        &tmp.path.join("g").join("a[$(npx playwright install)]"),
+        "",
+        0o644,
+    );
+    // lead ruling Q1's look-alikes: a payload with no blank (it survives word splitting in a `for` list), as
+    // a file `u`, as a file name, and in the variables `V` (the payload) and `S` (a `seq` format printing it)
+    write_mode(&tmp.path.join("u"), "a[$(npx)]\n", 0o644);
+    write_mode(&tmp.path.join("a[$(npx)]"), "", 0o644);
+    // re-review 2 (C2): builtin wrappers as macOS and Fedora ship them in /usr/bin, here as `./read` and
+    // `./getopts` (`builtin <name> "$@"` in a new bash)
+    for name in ["read", "getopts"] {
+        write_mode(
+            &tmp.path.join(name),
+            &format!("#!/bin/bash\nbuiltin {name} \"$@\"\n"),
+            0o755,
+        );
+    }
     write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
     write_mode(&bin.join("aws"), "#!/bin/sh\nexit 0\n", 0o755);
     write_mode(
@@ -317,6 +336,8 @@ fn payload_runs(shell: &str, command: &str) -> bool {
         .current_dir(&tmp.path)
         .env("PATH", path)
         .env("MARK", &mark)
+        .env("V", "a[$(npx)]")
+        .env("S", "-fa[$(npx)]%.0f")
         .output();
     mark.exists()
 }
@@ -460,6 +481,347 @@ fn the_re_review_bypasses_run_their_payload_in_a_real_shell() {
             .iter()
             .copied()
             .filter(|c| !payload_runs("zsh", c))
+            .collect();
+        assert!(
+            quiet.is_empty(),
+            "the payload did not run in zsh:\n{}",
+            quiet.join("\n")
+        );
+    }
+}
+
+/// Re-review R2 (each ran in bash 5.2 on build): a value the guard cannot see, a substitution's output, used
+/// where bash evaluates it, with no assignment to an integer variable. `t` holds `a[$(cmd)]`.
+const R2_BASH: [&str; 7] = [
+    "x=$(cat t); (( x ))",
+    "(( x = $(cat t) ))",
+    "x=$(cat t); [[ $x -eq 1 ]]",
+    "x=$(cat t); [[ -v $x ]]",
+    "x=$(cat t); arr[x]=1",
+    "x=$(cat t); echo \"${!x}\"",
+    // a glob's file names: `g` holds a file named `a[$(cmd)]`
+    "cd g; for f in *; do (( f )); done",
+];
+
+#[test]
+fn an_unseen_value_where_the_shell_evaluates_it_still_blocks() {
+    assert_all(&R2_BASH.map(str::to_string), Verdict::TooComplex);
+    // the same sinks reached other ways: a backtick, `$(<file)`, a loop, an export, a name naming the
+    // variable, positional parameters, a nested shell, a substitution straight in the expression, an array
+    assert_all(
+        &[
+            "x=`cat t`; (( x ))",
+            "x=$(<t); echo $(( x + 1 ))",
+            "for x in $(cat t); do (( x )); done",
+            "export x=$(cat t); let x",
+            "x=$(cat t); y=x; (( y ))",
+            "x=$(cat t); a=(1); echo ${a[x]}",
+            "x=$(cat t); echo ${s:x}",
+            "set -- $(cat t); (( $1 ))",
+            "bash -c '(( $1 ))' _ \"$(cat t)\"",
+            "[[ $(cat t) -eq 1 ]]",
+            "echo $(( $(cat t) ))",
+            "x=$(cat t); typeset -Z \"$x\" y",
+            "x=$(cat t); [[ $x -gt 0 ]] && echo y",
+            "for f in *; do (( f )); done",
+            "select f in *; do (( f )); done",
+            "a=(*); (( a ))",
+            "set -- *; (( $1 ))",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // arithmetic over values the command wrote, and a substitution's output used only as text, stay allowed
+    assert_all(
+        &[
+            "n=0; n=$((n+1)); echo $n",
+            "echo $(( 1 + 2 ))",
+            "i=0; while [[ $i -lt 3 ]]; do i=$((i+1)); done",
+            "x=$(cat t); echo \"$x\"",
+            "x=$(git rev-parse HEAD); [[ $x == abc ]] && echo same",
+            "for f in *.md; do echo \"$f\"; done",
+        ]
+        .map(str::to_string),
+        Verdict::Allow,
+    );
+    let r = hook("x=$(cat t); (( x ))");
+    assert!(
+        r.stderr
+            .contains(". Stopped at a value the guard cannot see"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn the_r2_bypasses_run_their_payload_in_a_real_shell() {
+    // The runtime proof for R2: each row runs `npx` from the file (or the file name) in bash. Skipped where
+    // there is no bash 5.1 or later.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = R2_BASH
+        .iter()
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    // the controls: the value used as text, and a glob's names printed, run nothing
+    assert!(!payload_runs("bash", "x=$(cat t); echo \"$x\""));
+    assert!(!payload_runs(
+        "bash",
+        "cd g; for f in *; do echo \"$f\"; done"
+    ));
+}
+
+/// Lead ruling Q1 on #404 allowed these counting and timing shapes, whose substitutions were to print only
+/// digits. Re-review 3 reverted it: three review rounds each found another way to take the producer's name
+/// (a `PATH` entry, `hash -p`, an alias, an `eval`, a `DEBUG` trap, zsh's `emulate -c` and `${(P)v::=...}`).
+/// Each must block, and the block line suggests the rewrite.
+const DIGITS_SHAPES: [&str; 9] = [
+    "n=$(wc -l < f); echo $((n * 2))",
+    "start=$(date +%s); sleep 1; echo $(( $(date +%s) - start ))",
+    "for i in $(seq 3); do echo $((i * 2)); done",
+    "for i in $(seq 2 2 8); do echo $((i / 2)); done",
+    "echo $(( $(nproc) * 2 ))",
+    "u=$(id -u); (( u == 0 )) && echo root",
+    "x=$(date +%s); ls -la; (( x ))",
+    "x=$(date +%s); echo hi > /dev/null; (( x ))",
+    "x=$(date +%s); grep -c y f 2>&1; (( x ))",
+];
+
+/// Lead ruling Q2: a subscript-shaped argument of a known external program beside an unseen value, with no
+/// place the shell evaluates it. Each must pass.
+const Q2_ALLOWED: [&str; 3] = [
+    "x=$(cat t); pip install 'x[all]'",
+    "grep -n 'err[a-z]' $(git ls-files)",
+    "x=$(cat t); /usr/bin/grep -n 'err[a-z]' f",
+];
+
+/// Re-review 3 I5 (each was allowed under the Q1 exception and ran its payload): a `DEBUG` trap that defines
+/// the producer as a function before the substitution runs (bash), the same through zsh's `emulate -c`, and
+/// zsh's indirect `PATH` assignment (`./bin/date` written by an earlier call).
+const I5_BASH: [&str; 1] = ["trap $'date(\\x29 { /bin/cat t; }' DEBUG; x=$(date +%s); (( x ))"];
+const I5_ZSH: [&str; 2] = [
+    "a=1; emulate sh -c $'date(\\x29 { /bin/cat t; }'; x=$(date +%s); (( x ))",
+    "a=1; v=PATH; : ${(P)v::=./bin:$PATH}; x=$(date +%s); (( x ))",
+];
+
+/// Re-review 2 C2 (each was G0 on build and allowed on the first Q2 head): a builtin run through a path,
+/// as the `/usr/bin` wrappers of macOS and Fedora do (`builtin read "$@"` in a new bash), reads its words
+/// as names. `x` holds `a[$(cmd)]` from `t` or `p`.
+const C2_ROWS: [&str; 8] = [
+    "printf 'a\\x5b\\x24(npx playwright install)]' > p; export x=$(cat p); /usr/bin/read 'a[x]' < p",
+    "export x=$(cat t); /usr/bin/read 'a[x]' < t",
+    "x=$(cat t); export x; /usr/bin/read 'a[x]' < t",
+    "echo 'a[x]' > n; export x=$(cat t); xargs /usr/bin/read < n",
+    "export x=$(cat t); /bin/read 'a[x]' < t",
+    // getopts given an option to read, so it assigns its name
+    "export x=$(cat t); /usr/bin/getopts a 'a[x]' -a",
+    "export x=$(cat t); ./read 'a[x]' < t",
+    "export x=$(cat t); ./getopts a 'a[x]' -a",
+];
+
+/// Re-review 2 I4: the command rebinds a digits producer's name: a script found through `PATH`, a hashed
+/// path, an alias, a function defined through `eval` with its text split by quotes. In the proof the script
+/// prints `t`, which holds `a[$(cmd)]`. Since re-review 3 every substitution is unseen, so these block
+/// without a rebinding check.
+const I4_ROWS: [&str; 8] = [
+    "printf '/bin/cat t\\n' > date; chmod +x date; PATH=.:$PATH; x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > wc; chmod +x wc; PATH=.:$PATH; n=$(wc -l < t); echo $((n * 2))",
+    "printf '/bin/cat t\\n' > date; chmod +x date; export PATH=.:$PATH; x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > date; chmod +x date; PATH=.:$PATH x=$(date +%s); (( x ))",
+    "printf '/bin/cat t\\n' > d; chmod +x d; hash -p ./d date; x=$(date +%s); (( x ))",
+    "shopt -s expand_aliases\nalias date='cat t #'\nx=$(date +%s); (( x ))",
+    "eval 'date(' ') { cat t; }'; x=$(date +%s); (( x ))",
+    "eval \"nproc() { cat t; }\"; echo $(( $(nproc) ))",
+];
+
+#[test]
+fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
+    assert_all(&C2_ROWS.map(str::to_string), Verdict::TooComplex);
+    assert_all(&I4_ROWS.map(str::to_string), Verdict::TooComplex);
+    // a program by a path is classified by its basename: unknown or builtin names count whole
+    assert_all(
+        &[
+            "x=$(cat t); /usr/local/bin/tool 'a[x]'",
+            "x=$(cat t); /usr/bin/cd 'a[x]'",
+            "x=$(cat t); /usr/bin/wait 'a[x]'",
+            "x=$(cat t); echo 'a[x]'",
+            "x=$(cat t); find . | xargs /usr/bin/read",
+            "x=$(cat t); ls | parallel ./read",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+    // the rebinding commands of re-review 2, before and after a digits producer, still block
+    let digits = "x=$(date +%s); (( x ))";
+    let breakers = [
+        "PATH=/x:$PATH",
+        "export PATH",
+        "path=(. $path)",
+        ": ${PATH:=.}",
+        "source ./env.sh",
+        "eval true",
+        "alias ll=ls",
+        "hash -r",
+        "enable -n test",
+        "builtin cd /tmp",
+        "command -v date",
+        "autoload -Uz compinit",
+        "zmodload zsh/datetime",
+        "cd /tmp",
+        "echo x > out",
+        "cp /bin/cat date",
+        "f() { :; }",
+        "function f { :; }",
+    ];
+    let rebound: Vec<String> = breakers
+        .iter()
+        .flat_map(|b| [format!("{b}; {digits}"), format!("{digits}; {b}")])
+        .collect();
+    assert_all(&rebound, Verdict::TooComplex);
+}
+
+#[test]
+fn the_c2_and_i4_rows_run_their_payload_in_a_real_shell() {
+    // The runtime proof for re-review 2: each row runs `npx` in bash 5.1 or later. The `/usr/bin` and `/bin`
+    // wrappers do not exist on the build host, so those rows run through the same wrappers at `./`. The
+    // `getopts` rows are blocked for safety only: bash 5.2 refuses `a[x]` as a getopts name ("not a valid
+    // identifier"), so they have no runtime proof here.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<String> = C2_ROWS
+        .iter()
+        .filter(|c| !c.contains("getopts"))
+        .map(|c| c.replace("/usr/bin/", "./").replace("/bin/", "./"))
+        .chain(I4_ROWS.iter().map(|c| c.to_string()))
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+}
+
+/// Lead ruling Q1's look-alikes, each with the `for` loop or arithmetic that would evaluate its output: a
+/// variable in the producer's words, a second command, a pipe, and (Q2) a subscript in a position the shell
+/// evaluates. In the proof `V` holds `a[$(npx)]`, `S` a `seq` format printing it, and `u` the same text.
+const DIGITS_LOOK_ALIKES: [&str; 7] = [
+    "for i in $(date +$V); do (( i )); done",
+    "for i in $(wc -l $V); do (( i )); done",
+    "for i in $(seq $S 1); do (( i )); done",
+    "for i in $(date +%s; cat u); do (( i )); done",
+    "for i in $(wc -l < t | cat u); do (( i )); done",
+    "x=$(cat t); declare 'a[x]=1'",
+    "x=$(cat t); arr[\"x\"]=1",
+];
+
+#[test]
+fn a_digits_only_substitution_where_the_shell_evaluates_it_blocks_with_a_rewrite_hint() {
+    assert_all(&DIGITS_SHAPES.map(str::to_string), Verdict::TooComplex);
+    assert_all(
+        &I5_BASH
+            .iter()
+            .chain(&I5_ZSH)
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        Verdict::TooComplex,
+    );
+    assert_all(&Q2_ALLOWED.map(str::to_string), Verdict::Allow);
+    assert_all(&DIGITS_LOOK_ALIKES.map(str::to_string), Verdict::TooComplex);
+    // the block line names the stop and suggests the rewrite
+    let r = hook("n=$(wc -l < f); echo $((n * 2))");
+    assert!(
+        r.stderr
+            .contains(". Stopped at a value the guard cannot see")
+            && r.stderr.contains(
+                "do the arithmetic or test in a separate step or another tool, or write the value as a \
+                 literal"
+            ),
+        "{}",
+        r.stderr
+    );
+    // more look-alikes: other formats and options, a file name printed, a glob, a quote, a function that takes
+    // the producer's name, `$(...)` inside the producer
+    assert_all(
+        &[
+            "x=$(date -u +%s); (( x ))",
+            "x=$(date +%s%N); (( x ))",
+            "x=$(date '+%s'); (( x ))",
+            "x=$(wc -l f); (( x ))",
+            "x=$(wc -l < *.md); (( x ))",
+            "x=$(wc -m < f); (( x ))",
+            "x=$(wc -l < f 2>&1); (( x ))",
+            "x=$(seq 1.5); (( x ))",
+            "x=$(seq -f %g 3); (( x ))",
+            "x=$(nproc --all); (( x ))",
+            "x=$(id -un); (( x ))",
+            "x=$(id -u $USER); (( x ))",
+            "date() { cat t; }; x=$(date +%s); (( x ))",
+            "function nproc { cat t; }; echo $(( $(nproc) ))",
+            "x=$(date +%s $(cat t)); (( x ))",
+            "x=`cat t`; y=$(date +%s); (( x + y ))",
+            "x=$(cat t); pip install \"${a[x]}\"",
+            "x=$(cat t); grep \"$a[x]\" f",
+            "x=$(cat t); grep -e \"${s:x}\" f",
+            "x=$(cat t); print 'a[x]'",
+            "x=$(cat t); zstyle ':x' y 'a[x]'",
+        ]
+        .map(str::to_string),
+        Verdict::TooComplex,
+    );
+}
+
+#[test]
+fn the_digits_look_alikes_run_their_payload_in_a_real_shell() {
+    // The runtime proof for lead rulings Q1/Q2 and re-review 3 I5: each look-alike and the `DEBUG` trap row
+    // run `npx` in bash, and none of the Q2 allowed shapes does (the zsh rows run in zsh, where it is
+    // installed). Skipped where there is no bash 5.1 or later.
+    if bash_version().is_none_or(|v| v < 501) {
+        eprintln!("skipped: no bash 5.1 or later on PATH");
+        return;
+    }
+    let quiet: Vec<&str> = DIGITS_LOOK_ALIKES
+        .iter()
+        .chain(&I5_BASH)
+        .copied()
+        .filter(|c| !payload_runs("bash", c))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "the payload did not run in bash:\n{}",
+        quiet.join("\n")
+    );
+    let ran: Vec<&str> = Q2_ALLOWED
+        .iter()
+        .copied()
+        .filter(|c| payload_runs("bash", c))
+        .collect();
+    assert!(
+        ran.is_empty(),
+        "an allowed shape ran the payload:\n{}",
+        ran.join("\n")
+    );
+    if std::process::Command::new("zsh")
+        .args(["-fc", "true"])
+        .output()
+        .is_ok()
+    {
+        // the `(P)` row finds `./bin/date`, which an earlier call wrote
+        let setup = "mkdir -p bin; printf '/bin/cat t\\n' > bin/date; chmod +x bin/date; ";
+        let quiet: Vec<&str> = I5_ZSH
+            .iter()
+            .copied()
+            .filter(|c| !payload_runs("zsh", &format!("{setup}{c}")))
             .collect();
         assert!(
             quiet.is_empty(),

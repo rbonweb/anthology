@@ -61,6 +61,11 @@ pub struct Segment {
     /// Rust-only (G0-FP): a `(` ended it, as in `f()` or `f ()`, so a one-word segment may define a function
     /// (collect.rs `defined_names`). The lenient split, which cannot tell, sets it on every segment.
     pub(crate) defines: bool,
+    /// Audit C re-review R2: a word of it held a `$(` or a backtick, whose output the analysis cannot see
+    /// (the lenient split sets it when a word holds either as text). Every substitution counts: re-review 3
+    /// reverted the digits-only exception (lead ruling Q1), since a function, a trap, an alias or a zsh
+    /// expansion could always take the name of the program that was to print only digits.
+    pub(crate) unseen_subst: bool,
 }
 
 /// A pipeline's literal stdin text (heredoc bodies, here-strings).
@@ -636,6 +641,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 after_compound: std::mem::take(&mut self.compound),
                 quoted_braces,
                 defines: false,
+                unseen_subst: held,
             };
             self.out.push((segment, holders, held));
         }
@@ -699,6 +705,8 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 after_compound: false,
                 quoted_braces: false,
                 defines: false,
+                // the elements' substitutions count on the assignment's own segment
+                unseen_subst: false,
             };
             self.out.push((segment, Vec::new(), false));
         }

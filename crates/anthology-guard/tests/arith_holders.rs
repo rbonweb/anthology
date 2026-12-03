@@ -91,11 +91,23 @@ fn the_same_commands_outside_an_arithmetic_expansion_are_too_complex() {
 fn an_arithmetic_expansion_still_runs_no_program_word_of_its_own() {
     assert_all(
         &[
+            "echo $(( 1 + 2 ))",
+            "n=4; n=$(( n * 2 ))",
+            "echo $(( n + 1 ))",
+        ],
+        Verdict::Allow,
+    );
+    // Audit C re-review R2: a substitution's output is a value the guard cannot see, and the arithmetic
+    // evaluates it (`a[$(cmd)]` in the output runs `cmd`), so these were allowed and are now too complex.
+    // The first two are digits-only producers: lead ruling Q1 allowed them, and re-review 3 reverted that,
+    // since a trap, function, alias or search path can take the producer's name
+    assert_all(
+        &[
             "echo $(( $(date +%s) - 1 ))",
             "echo $(( `wc -l < notes.md` + 1 ))",
             "echo $(( $(which agent-browser) ))",
             "n=$(( $(ls | wc -l) * 2 ))",
         ],
-        Verdict::Allow,
+        Verdict::TooComplex,
     );
 }
