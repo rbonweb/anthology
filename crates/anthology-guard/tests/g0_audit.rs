@@ -677,7 +677,7 @@ fn a_builtin_run_through_a_path_or_a_rebound_producer_still_blocks() {
         .flat_map(|b| [format!("{b}; {digits}"), format!("{digits}; {b}")])
         .collect();
     assert_all(&rebound, Verdict::TooComplex);
-    // the digits exception still holds with harmless neighbours
+    // the digits exception still holds with harmless neighbors
     assert_all(
         &[
             "x=$(date +%s); ls -la; (( x ))",
