@@ -11,7 +11,10 @@
 //!    `time` as the one word before the paren counts, and not in a command that can make `time` a program.
 //! 4. A single-quoted program of a program that does not read its arguments as names (`jq '$m[.id]'`: a jq
 //!    variable): single quotes keep every expansion out, so it is no zsh `$name[...]` subscript.
-//! 5. `bash -n file`: a syntax check that runs nothing.
+//! 5. `bash -n file` of a file the same command wrote stays too complex: its carve-out was removed after the
+//!    security review of PR 417 (three bypasses: a function named like the shell, `path=(...)` with a link,
+//!    `fpath` with `autoload`, and `PATH` set by an expansion in a writer's words). Those shapes are
+//!    must-not-allow tests here.
 
 #[path = "support/gd.rs"]
 mod gd;
@@ -234,29 +237,34 @@ fn a_zsh_subscript_that_is_not_wholly_single_quoted_still_blocks() {
     }
 }
 
+/// `bash -n file` of a file the same command wrote has no carve-out (it had one, bypassed three times in the
+/// security review of PR 417: a function, `path=(...)` with a link, `fpath` with `autoload`, and an expansion in
+/// a writer's words that sets `PATH`). It is too complex exactly as before; a check of a file that exists is not
+/// affected (the command writes nothing).
 #[test]
-fn a_syntax_check_of_a_written_script_is_allowed() {
-    assert_all(
-        &[
-            "bash -n script.sh",
-            "printf 'ls\\n' > s.sh; bash -n s.sh",
-            "printf 'ls\\n' > s.sh; sh -n s.sh",
-            "printf 'ls\\n' > s.sh; zsh -n s.sh",
-            "printf 'ls\\n' > s.sh; dash -n s.sh",
-            "printf 'ls\\n' > s.sh; bash -n s.sh && bash -n t.sh",
-            "echo ls > s.sh; cat > t.sh <<'EOF'\nls\nEOF\nbash -n s.sh; zsh -n t.sh",
-            "printf 'ls\\n' > s.sh; bash -n s.sh 2>&1",
-            "cat > s.sh <<'EOF'\nls\nEOF\nbash -n s.sh",
-        ],
-        Verdict::Allow,
-    );
+fn a_syntax_check_of_a_script_the_command_wrote_is_too_complex_as_before() {
+    for command in [
+        "printf 'ls\\n' > s.sh; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; sh -n s.sh",
+        "printf 'ls\\n' > s.sh; zsh -n s.sh",
+        "printf 'ls\\n' > s.sh; dash -n s.sh",
+        "cat > s.sh <<'EOF'\nls\nEOF\nbash -n s.sh",
+    ] {
+        assert_eq!(verdict(command), Verdict::TooComplex, "{command:?}");
+    }
+    assert_all(&["bash -n script.sh", "sh -n script.sh"], Verdict::Allow);
 }
 
 #[test]
 fn a_shell_that_runs_a_written_script_still_blocks_beside_a_syntax_check() {
-    // `-n` must be the one option: a cluster with `i` is interactive, which ignores `-n`; `-n` after the file is
-    // the script's argument; a second file, `-x`, `-o noexec`, a wrapper or a prefix word is another reading
     assert_none_allowed(&[
+        // re-review of PR 417 (C1): the words after a writer's program rebind `PATH`, then a planted `10/bash` runs
+        "echo x {PATH}> s.sh; bash -n s.sh",
+        "printf x ${PATH::=10} > s.sh; bash -n s.sh",
+        "echo $[PATH=10] > s.sh; bash -n s.sh",
+        "echo ${x[PATH=10]} > s.sh; bash -n s.sh",
+        "echo $((PATH=10)) > s.sh; bash -n s.sh",
+        "echo ${path[1]=.} > s.sh; bash -n s.sh",
         "printf 'ls\\n' > s.sh; bash -ni s.sh",
         "printf 'ls\\n' > s.sh; bash -n -i s.sh",
         "printf 'ls\\n' > s.sh; bash s.sh -n",
@@ -334,42 +342,3 @@ fn a_function_named_like_the_shell_runs_the_written_file_in_a_real_shell() {
     }
 }
 
-/// `bash -n` runs nothing: the file's commands, substitutions, traps and process substitutions stay unrun, and
-/// `-ni` and `bash s.sh -n` do run it (so they stay blocked above). Needs bash; skipped without it.
-#[test]
-fn bash_n_leaves_the_marker_unwritten_in_a_real_shell() {
-    use anthology_testkit::rt_a::RealTemp;
-    use anthology_testkit::session::write_mode;
-    let tmp = RealTemp::new();
-    let bin = tmp.path.join("bin");
-    let mark = tmp.path.join("ran");
-    write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
-    write_mode(
-        &tmp.path.join("s.sh"),
-        "npx a\nx=$(npx b)\ncat <(npx c)\ntrap 'npx d' EXIT\na[$(npx e)]=1\n",
-        0o644,
-    );
-    write_mode(&tmp.path.join("env.sh"), "npx env\n", 0o644);
-    let run = |args: &[&str], bash_env: bool| {
-        let mut cmd = std::process::Command::new("bash");
-        cmd.args(args)
-            .current_dir(&tmp.path)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("MARK", &mark)
-            .stdin(std::process::Stdio::null());
-        if bash_env {
-            cmd.env("BASH_ENV", tmp.path.join("env.sh"));
-        }
-        cmd.output().ok()
-    };
-    if run(&["-c", "true"], false).is_none() {
-        return;
-    }
-    run(&["-n", "s.sh"], true);
-    assert!(!mark.exists(), "bash -n ran a command");
-    run(&["s.sh", "-n"], false);
-    assert!(
-        mark.exists(),
-        "the control run (bash s.sh -n) did not run the script"
-    );
-}

@@ -1,1 +1,1 @@
-- Fix: guard false alarms for `docker exec` psql `-F` and grep, `time ( ... )`, single-quoted `jq` subscripts and `bash -n file` ship in anthology-bin 0.2.14.
+- Fix: guard false alarms for `docker exec` psql `-F` and grep, `time ( ... )` and single-quoted `jq` subscripts ship in anthology-bin 0.2.14.

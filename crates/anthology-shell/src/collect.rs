@@ -1403,39 +1403,6 @@ fn writes_file(r: &Redirect) -> bool {
     (r.op.starts_with('>') || r.op.starts_with("&>")) && !dup
 }
 
-/// Audit 2 (L): `entry` is exactly `bash -n FILE` (or `sh`, `dash`, `zsh`): a syntax check, which reads the file
-/// and runs nothing. Proven in bash 5.2, dash and zsh 5.9: the file's substitutions, traps and commands do not
-/// run, and neither does a `BASH_ENV` or `ZDOTDIR` startup file. Narrow on purpose: the shell is the bare name
-/// (a program written to `./bash` is not it), the words are the program, the one flag `-n` and one file name
-/// with no leading `-` or `+`, with no prefix word before the program (`env`, `BASH_ENV=x`), and at most
-/// output redirects. `-ni`, `-n -i` (an interactive shell ignores `-n`), `-nx`, `-o noexec`, `-c`, `--`, a
-/// second file, a file written before `-n` (`bash s.sh -n` runs it) and `fish`, `ksh` are not this.
-fn syntax_check(entry: &Entry) -> bool {
-    matches!(entry.prog.as_str(), "bash" | "sh" | "dash" | "zsh")
-        && entry.raw.len() == 3
-        && entry.raw[0] == entry.prog
-        && entry.prog_path == entry.prog
-        && entry.args.len() == 2
-        && entry.args[0] == "-n"
-        && !entry.args[1].is_empty()
-        && !entry.args[1].starts_with(['-', '+'])
-        && entry.redirs.iter().all(output_redirect)
-}
-
-/// Audit 2 (L): `entry` only writes text to a file: the bare program `printf`, `echo` or `cat`, no word before it
-/// (no assignment, no wrapper), its output sent to a literal file (`output_redirect`, at least one that names a
-/// file), nothing else redirected. `printf` must not start with an option (`printf -v path ...` sets a variable,
-/// and in zsh `path` is the command search path). Nothing here defines a function or an alias, sets a name,
-/// links a file, loads a function or runs another program.
-fn inert_writer(entry: &Entry) -> bool {
-    matches!(entry.prog.as_str(), "printf" | "echo" | "cat")
-        && entry.raw.first().is_some_and(|w| *w == entry.prog)
-        && entry.prog_path == entry.prog
-        && !(entry.prog == "printf" && entry.args.first().is_some_and(|a| a.starts_with('-')))
-        && entry.redirs.iter().all(output_redirect)
-        && entry.redirs.iter().any(writes_file)
-}
-
 /// `runs_written_file`: the words of consumer `entry` that may name a file it runs. A shell given a script file
 /// (`sh x.sh 1 2`) and `source x.sh 1 2` run only that file, so the words after it, its positional parameters,
 /// do not count (G0-FP); every other consumer's arguments do (`sh -c ... _ x.sh`, `sudo -s`).
@@ -2155,29 +2122,13 @@ impl<'a> Ctx<'a> {
             .filter(|r| writes_file(r))
             .map(|r| r.target.as_str())
             .collect();
-        // audit 2 (L): a syntax check runs nothing, but only when the name of the shell is what it looks like. A
-        // blacklist of ways to rebind it (`PATH`, `hash`, an alias, a function, `path=(...)`, `fpath` and
-        // `autoload`, a symlink) was bypassed three times, so the proof is positive: every entry of the whole
-        // analysis is an inert writer (`inert_writer`) or a syntax check itself, so nothing in the command can
-        // define, link or bind a program, and no file is written under a shell's name
-        let proven = || {
-            // no subshell or other unquoted paren in the text (`self.parens`), no group (`{` and `}` are entries)
-            !self.parens
-                && self
-                    .entries
-                    .iter()
-                    .all(|e| inert_writer(e) || syntax_check(e))
-                && !written
-                    .iter()
-                    .any(|t| SHELLS.contains(&prog_name(t).as_str()))
-        };
+        // `bash -n FILE` after writing FILE stays too complex (audit 2, task L): a carve-out for it was bypassed
+        // three times in review (rebinding the shell's name by a function, `path=(...)`, `fpath`, or an
+        // expansion in the words of a writer that sets `PATH`). Nothing in the words of a command can be
+        // trusted to leave the name `bash` alone.
         !written.is_empty()
             && consumers.iter().any(|&c| {
-                let entry = &self.entries[c];
-                if syntax_check(entry) && proven() {
-                    return false;
-                }
-                run_words(entry)
+                run_words(&self.entries[c])
                     .iter()
                     .any(|a| written.contains(a.as_str()))
             })
