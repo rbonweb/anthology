@@ -25,6 +25,7 @@ build a feature|anthology:implementer
 fix a bug|anthology:debugger
 review, debt, deploys|anthology:reviewer
 find in code|anthology:scout
+watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops
 docs, UX writing|anthology:docs-writer
 build UI|anthology:ui-designer
 check built UI|anthology:ui-reviewer
@@ -34,6 +35,7 @@ blog posts|anthology:blog-writer
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
+Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model.
 Project's own agents and skills (`.claude/{agents,skills}`) win over Anthology's for the jobs they cover.
 
 ## 3. Blocked agents

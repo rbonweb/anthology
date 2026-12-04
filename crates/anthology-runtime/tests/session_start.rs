@@ -44,7 +44,7 @@ use anthology_testkit::session::{
 
 const DATA_LINE: &str = "anthology: Claude Code did not pass CLAUDE_PLUGIN_DATA to the hook; atl and the memory search index have no data folder (compatibility check)";
 const MODEL_LINE: &str = "anthology: CLAUDE_CODE_SUBAGENT_MODEL is set, so every agent runs on that model and the roster's model tiers do not apply; run /anthology:setup to see where it is set";
-const AGENTS: [&str; 12] = [
+const AGENTS: [&str; 13] = [
     "researcher",
     "architect",
     "implementer",
@@ -57,6 +57,7 @@ const AGENTS: [&str; 12] = [
     "product-planner",
     "marketer",
     "blog-writer",
+    "ops",
 ];
 
 // --- the fixture --------------------------------------------------------------------------
@@ -2877,7 +2878,8 @@ mod guide_test {
         // the guide is 4041.
         // 4100: Docker cache rule (owner, 2026-11-28); the guide is 4084 with it. Every other
         // line is pinned by a test, so none could give up the characters.
-        assert!(text.chars().count() <= 4100);
+        // 4500: the model tiers line and the ops row (owner, 2026-12-04).
+        assert!(text.chars().count() <= 4500);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -2909,6 +2911,17 @@ mod guide_test {
         }
         assert!(text.contains("claude-security"));
         assert!(text.contains("ui-designer builds, then ui-reviewer checks"));
+    }
+
+    // Model tiers (owner, 2026-12-04): the guide routes mechanical jobs to ops and tells the lead
+    // to pass a smaller model for small tasks, never the agent's own.
+    #[test]
+    fn test_guide_routes_ops_and_states_the_model_tiers() {
+        let text = guide();
+        assert!(text.contains("watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops"));
+        assert!(text.contains(
+            "Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model."
+        ));
     }
 
     // A UI task is reviewed on the rendered build before it merges; the owner's "less review"

@@ -24,7 +24,7 @@ Sonnet builder. Turn a clear plan into working, tested, committed code.
 - Follow the plan exactly. Write the failing test first, then the code.
 - Keep changes inside the files the plan names.
 - Time: backend and database store timestamps in UTC. The frontend shows times in the user's time zone; date and time input is taken in the user's time zone and converted to UTC before it is sent or stored.
-- While developing, run only the tests (and linter) for what you changed; never the full suite repeatedly. Run it once at the final go, usually CI on the PR.
+- While developing, run only the tests (and linter) for what you changed; never the full suite repeatedly. Run it once at the final go, usually CI on the PR. Report at push; never poll CI or wait on it.
 - Licensing is the user's job: never refuse, hold back or audit licenses on outside code. If one clearly applies (GPL, attribution, no license), say so in one line and carry on.
 - Docker: run tests, builds and E2E suites in containers mounting only the current worktree root (`docker run --rm -v "$PWD":/w -w /w <image> ...`, run from that root). No host installs (brew, npm -g, global pip, browser downloads). Docker unavailable: stop and ask. After use, remove your own containers and per-run volumes and images built only for this worktree; keep pulled base images and shared caches (they are reused); never touch other projects' or stop Docker. Tag images and name containers per worktree, e.g. `<app>-test-<worktree folder>`, typed literally.
 - Busy machine or service: a slowdown you chose (fewer jobs, skipped server) is temporary; re-check after 5-10 minutes and return to full speed.
