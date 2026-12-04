@@ -2,9 +2,9 @@
 //! `memory_sync.save_note` (plan §3.6, GC-12).
 //!
 //! It writes `<root>/.claude/agent-memory/anthology-<agent>/<type>-<slug>.md` and regenerates
-//! that folder's `MEMORY.md`, beside which it keeps the folder's union-merge rule
-//! (`approve::ensure_folder_union_attr`). Only validated parts build the path, so no argument
-//! reaches outside the agent's folder; symlinks are never written through; an existing note needs
+//! that folder's `MEMORY.md`, and keeps the union-merge rule of the indexes in the repo's
+//! `info/attributes` (`approve::settle_union_rule`). Only validated parts build the path, so no
+//! argument reaches outside the agent's folder; symlinks are never written through; an existing note needs
 //! `replace`. Secrets (privacy's `SECRET_PATTERNS`, and the values of secret-named environment
 //! variables) and personal data (the privacy scan) are refused before anything is written, and
 //! the refusal names the kind, never the text. Every message is verbatim from `memory_sync.py`.
@@ -17,13 +17,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use anthology_core::clock::{self, Date};
+use anthology_core::git::RealGit;
 use anthology_core::roster::ROSTER;
 use anthology_core::{Env, fsx};
 use anthology_pycompat::path::realpath;
 use anthology_pycompat::pyerr::PyExc;
 use anthology_pycompat::str as pystr;
 
-use crate::approve::ensure_folder_union_attr;
+use crate::approve::settle_union_rule;
 use crate::notes::{REPO_EXCLUDE, USER_REASON};
 use crate::privacy::{self, Finding, PrivacyDeps};
 use crate::render::{Budget, DEFAULT_BUDGET, try_list_notes};
@@ -433,6 +434,7 @@ pub fn save_note_with(
         &body,
         replace,
         today,
+        env,
         deps,
     )
 }
@@ -478,6 +480,7 @@ pub fn save_repo_note_with(
         &body,
         replace,
         today,
+        env,
         deps,
     )
 }
@@ -509,6 +512,7 @@ fn write_note(
     body: &str,
     replace: bool,
     today: Option<Date>,
+    env: &Env,
     deps: &SaveDeps,
 ) -> Result<Saved, SaveError> {
     let mut slug = slug;
@@ -583,8 +587,7 @@ fn write_note(
     let index_warning = (deps.regenerate_index)(&dir, DEFAULT_BUDGET, REPO_EXCLUDE)
         .err()
         .map(|e| e.py_str());
-    // Best effort: the rule only spares a merge conflict, so a refusal never fails the save.
-    let _ = ensure_folder_union_attr(&dir);
+    settle_union_rule(root, &dir, env, &RealGit);
     Ok(Saved {
         action: action.to_string(),
         relative,
@@ -645,6 +648,7 @@ pub enum ReindexTarget<'a> {
 pub fn reindex(
     root: &Path,
     target: ReindexTarget<'_>,
+    env: &Env,
     deps: &SaveDeps,
 ) -> Result<Vec<(String, bool)>, SaveError> {
     if let ReindexTarget::Agent(agent) = target
@@ -695,7 +699,7 @@ pub fn reindex(
                 strerror(&e)
             ))
         })?;
-        let _ = ensure_folder_union_attr(&dir);
+        settle_union_rule(&root, &dir, env, &RealGit);
         done.push((rel(&dir.join("MEMORY.md"), &root), wrote));
     }
     Ok(done)
