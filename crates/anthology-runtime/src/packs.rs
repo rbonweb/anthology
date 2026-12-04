@@ -557,7 +557,10 @@ impl Ctx<'_> {
         let run = self.claude(args, dir)?;
         json::loads(run.stdout.trim()).map_err(|_| {
             let what = args[..args.len().min(2)].join(" ");
-            fail(1, &format!("claude {what} printed something that is not JSON"))
+            fail(
+                1,
+                &format!("claude {what} printed something that is not JSON"),
+            )
         })
     }
 
@@ -808,11 +811,14 @@ fn look_up(ctx: &Ctx, spec: &str) -> Result<Inspected, Fail> {
             .and_then(Value::as_object)
             .and_then(|m| m.get("pluginRoot")?.as_str())
             .map(str::to_string);
-        let plugin = doc.get("plugins").and_then(Value::as_array).and_then(|all| {
-            all.iter().filter_map(Value::as_object).find(|p| {
-                p.get("name").and_then(Value::as_str) == Some(name)
-            })
-        });
+        let plugin = doc
+            .get("plugins")
+            .and_then(Value::as_array)
+            .and_then(|all| {
+                all.iter()
+                    .filter_map(Value::as_object)
+                    .find(|p| p.get("name").and_then(Value::as_str) == Some(name))
+            });
         let Some(plugin) = plugin else { continue };
         let dir = match (plugin.get("source"), root) {
             (Some(Value::Str(rel)), Some(root)) => plugin_dir(root, plugin_root.as_deref(), rel),
@@ -874,7 +880,10 @@ fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
         });
     }
     let (id, scope) = (pack.id(), scope_of(args));
-    ctx.claude(&["plugin", "install", &id, "--scope", scope, "--json"], &top)?;
+    ctx.claude(
+        &["plugin", "install", &id, "--scope", scope, "--json"],
+        &top,
+    )?;
     let c = &pack.contents;
     Ok(object(vec![
         ("attached", text(&id)),
@@ -918,7 +927,10 @@ fn detach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
             ));
         }
     };
-    ctx.claude(&["plugin", "uninstall", &id, "--scope", scope, "--json"], &top)?;
+    ctx.claude(
+        &["plugin", "uninstall", &id, "--scope", scope, "--json"],
+        &top,
+    )?;
     Ok(object(vec![
         ("detached", text(&id)),
         ("scope", text(scope)),

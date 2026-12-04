@@ -292,7 +292,13 @@ fn an_uninspectable_pack_needs_confirmation() {
     );
     let fake = Fake::new().reply("plugin marketplace list --json", out(0, &list));
 
-    for pack in ["remote-pack", "up@evil", "link@evil", "abs@evil", "gone@evil"] {
+    for pack in [
+        "remote-pack",
+        "up@evil",
+        "link@evil",
+        "abs@evil",
+        "gone@evil",
+    ] {
         let (code, v) = go(&c, &fake, &["inspect", pack]);
         assert_eq!(code, 0, "{pack}: {v:?}");
         assert!(!flag(&v, "inspectable"), "{pack}");
@@ -461,7 +467,10 @@ fn detach_never_touches_user_scope_or_a_pack_not_attached() {
         ),
     ] {
         let fake = Fake::new()
-            .reply("plugin list --json", out(0, &format!("[{}]", list.join(", "))))
+            .reply(
+                "plugin list --json",
+                out(0, &format!("[{}]", list.join(", "))),
+            )
             .reply(uninstall, out(0, gone));
         let (code, v) = go(&c, &fake, &["detach", "fixture-pack"]);
         assert_eq!(code, 1, "{why}: {v:?}");
@@ -508,7 +517,14 @@ fn detach_removes_this_projects_install_at_the_scope_asked_for() {
     {
         let calls = fake.calls.borrow();
         let (argv, dir) = calls.last().unwrap();
-        let want = ["plugin", "uninstall", FIXTURE, "--scope", "project", "--json"];
+        let want = [
+            "plugin",
+            "uninstall",
+            FIXTURE,
+            "--scope",
+            "project",
+            "--json",
+        ];
         assert_eq!(argv, &want);
         assert_eq!(dir, &c.repo);
     }
@@ -533,11 +549,21 @@ fn list_keeps_this_projects_packs_and_project_skills() {
     let list = format!(
         "[{}]",
         [
-            entry(FIXTURE, "project", Some(&c.repo), Some(&c.pack("fixture-pack"))),
+            entry(
+                FIXTURE,
+                "project",
+                Some(&c.repo),
+                Some(&c.pack("fixture-pack"))
+            ),
             entry(HOOKED, "local", Some(&loose), Some(&c.pack("hooked-pack"))),
             entry("other@skill-fixtures", "project", Some(&elsewhere), None),
             entry("anthology@anthology", "project", Some(&c.repo), None),
-            entry("anthology-superpowers@anthology", "local", Some(&c.repo), None),
+            entry(
+                "anthology-superpowers@anthology",
+                "local",
+                Some(&c.repo),
+                None
+            ),
             entry("global@somewhere", "user", None, None),
         ]
         .join(", ")
@@ -615,7 +641,10 @@ fn find_matches_every_word_and_drops_installed_and_anthology() {
     let ids: Vec<String> = matches.iter().map(|m| text(m, "id")).collect();
     assert_eq!(ids, ["beta-video@m1", "alpha-video@m1", "gamma-video@m2"]);
     assert_eq!(text(&matches[0], "marketplace"), "m1");
-    assert_eq!(text(&matches[0], "description"), "Edit video; render titles");
+    assert_eq!(
+        text(&matches[0], "description"),
+        "Edit video; render titles"
+    );
     assert_eq!(field(&matches[0], "installs").as_i64(), Some(50));
     assert!(field(&matches[2], "installs").is_null());
     assert_eq!(field(&v, "more").as_i64(), Some(0));
@@ -652,7 +681,10 @@ fn find_lists_ten_in_id_order_and_counts_the_rest() {
 #[test]
 fn find_prints_descriptions_as_one_clean_line() {
     let c = case();
-    let nasty = format!("Does `rm -rf`\n<b>bold</b>\u{202e}\u{200b} {}", "word ".repeat(80));
+    let nasty = format!(
+        "Does `rm -rf`\n<b>bold</b>\u{202e}\u{200b} {}",
+        "word ".repeat(80)
+    );
     let reply = available(&[("clean@m", nasty.as_str(), None)], &[]);
     let fake = Fake::new().reply("plugin list --json --available", out(0, &reply));
     let (_, v) = go(&c, &fake, &["find", "does"]);
@@ -674,7 +706,17 @@ fn bad_names_and_a_missing_claude_are_clear_errors() {
     let fake = Fake::new();
     let long = "a".repeat(65);
     let long = long.as_str();
-    for bad in ["a;rm -rf x", "../x", "a@b@c", "-x", "a b", "", long, "a@", "@b"] {
+    for bad in [
+        "a;rm -rf x",
+        "../x",
+        "a@b@c",
+        "-x",
+        "a b",
+        "",
+        long,
+        "a@",
+        "@b",
+    ] {
         for sub in ["inspect", "attach", "detach"] {
             let (code, v) = go(&c, &fake, &[sub, bad]);
             assert_eq!(code, 2, "{sub} {bad:?}: {v:?}");
@@ -756,8 +798,14 @@ fn inspect_dir_flags_hooks_and_servers_wherever_a_pack_can_hide_them() {
     let d = |name: &str| tmp.path().join(name);
 
     let plain = d("plain");
-    write(&plain.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\n");
-    write(&plain.join(".claude-plugin/plugin.json"), r#"{"name": "plain"}"#);
+    write(
+        &plain.join("skills/s/SKILL.md"),
+        "---\nname: s\ndescription: d\n---\n",
+    );
+    write(
+        &plain.join(".claude-plugin/plugin.json"),
+        r#"{"name": "plain"}"#,
+    );
     let c = inspect_dir(&plain);
     assert_eq!(c.skills.len(), 1);
     assert!(!c.hooks && !c.mcp_servers);
@@ -779,20 +827,29 @@ fn inspect_dir_flags_hooks_and_servers_wherever_a_pack_can_hide_them() {
         &broken.join(".claude-plugin/plugin.json"),
         r#"{"name": "m", "hooks": {"x": "#,
     );
-    assert!(inspect_dir(&broken).hooks, "an unreadable manifest fails closed");
+    assert!(
+        inspect_dir(&broken).hooks,
+        "an unreadable manifest fails closed"
+    );
 
     let agent = d("agent");
     write(
         &agent.join("agents/helper.md"),
         "---\nname: helper\ndescription: d\nhooks:\n  PreToolUse: []\n---\nbody\n",
     );
-    write(&agent.join("agents/quiet.md"), "---\nname: quiet\ndescription: d\n---\nhooks: not frontmatter\n");
+    write(
+        &agent.join("agents/quiet.md"),
+        "---\nname: quiet\ndescription: d\n---\nhooks: not frontmatter\n",
+    );
     let c = inspect_dir(&agent);
     assert_eq!(c.agents, ["helper", "quiet"]);
     assert!(c.hooks);
 
     let quiet = d("quiet");
-    write(&quiet.join("agents/quiet.md"), "---\nname: quiet\ndescription: d\n---\nhooks: not frontmatter\n");
+    write(
+        &quiet.join("agents/quiet.md"),
+        "---\nname: quiet\ndescription: d\n---\nhooks: not frontmatter\n",
+    );
     assert!(!inspect_dir(&quiet).hooks);
 
     let skill = d("skill");
@@ -840,10 +897,21 @@ fn inspect_dir_cleans_names_and_descriptions() {
         &pack.join("skills/long/SKILL.md"),
         &format!("---\nname: long\ndescription: {long}\n---\n"),
     );
-    write(&pack.join("skills/bad/SKILL.md"), "---\nname: two words\ndescription: d\n---\n");
-    write(&pack.join("skills/plain/SKILL.md"), "no frontmatter at all\n");
+    write(
+        &pack.join("skills/bad/SKILL.md"),
+        "---\nname: two words\ndescription: d\n---\n",
+    );
+    write(
+        &pack.join("skills/plain/SKILL.md"),
+        "no frontmatter at all\n",
+    );
     let skills = inspect_dir(&pack).skills;
-    let by_name = |n: &str| skills.iter().find(|s| s.name == n).map(|s| s.description.clone());
+    let by_name = |n: &str| {
+        skills
+            .iter()
+            .find(|s| s.name == n)
+            .map(|s| s.description.clone())
+    };
     assert_eq!(by_name("a").as_deref(), Some("Use this now and that"));
     assert_eq!(by_name("long").unwrap().chars().count(), 200);
     assert_eq!(by_name("plain").as_deref(), Some(""));
@@ -862,7 +930,10 @@ fn the_default_runner_captures_output_runs_in_the_folder_and_stops_at_the_limit(
     };
 
     let r = sh("echo hi; echo err >&2; exit 3", limit);
-    assert_eq!((r.code, r.stdout.as_str(), r.stderr.as_str()), (3, "hi\n", "err\n"));
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (3, "hi\n", "err\n")
+    );
     let r = sh("pwd", limit);
     assert_eq!(r.stdout.trim_end(), dir.to_string_lossy());
 
