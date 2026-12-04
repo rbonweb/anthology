@@ -2165,8 +2165,8 @@ impl<'a> Ctx<'a> {
             !self.parens
                 && self
                     .entries
-                .iter()
-                .all(|e| inert_writer(e) || syntax_check(e))
+                    .iter()
+                    .all(|e| inert_writer(e) || syntax_check(e))
                 && !written
                     .iter()
                     .any(|t| SHELLS.contains(&prog_name(t).as_str()))
