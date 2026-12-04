@@ -787,7 +787,16 @@ fn a_zsh_glob_group_among_the_words_of_a_command_is_incomplete() {
         "ls (a|b)(.)",
         "ls ((a|b))",
         "echo x ((1+2))",
-        "time (sleep 1)",
+        // audit 2 (L): only a plain `time` alone before the paren is the reserved word; a quoted spelling is the
+        // program `time`, a word before or after it changes the reading, and `disable -r time` or an alias makes
+        // `time` a program in zsh
+        "'time' (sleep 1)",
+        "\\time (sleep 1)",
+        "t\"\"ime (sleep 1)",
+        "FOO=1 time (sleep 1)",
+        "time -p (sleep 1)",
+        "disable -r time\ntime (sleep 1)",
+        "alias time=env\ntime (sleep 1)",
         "function f { ls (a|b); }",
         "function f ls (a|b)",
         "case x in a (b|c)) :;; esac",
@@ -805,6 +814,11 @@ fn a_zsh_glob_group_among_the_words_of_a_command_is_incomplete() {
         "(cd d && ls)",
         "echo a && (cd d && ls)",
         "ls | (cat)",
+        // audit 2 (L): the reserved word `time`, plain and alone before the paren: a subshell (checked in zsh
+        // 5.9 and bash 5.2)
+        "time (sleep 1)",
+        "time ( sleep 1 ) | cat",
+        "echo a && time (cd d && ls)",
         "if (true); then (echo a); fi",
         "if ! (false); then echo a; fi",
         "while (true); do break; done",

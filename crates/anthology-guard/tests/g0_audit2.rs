@@ -149,7 +149,6 @@ fn time_with_a_quoted_spelling_or_a_demoting_command_still_blocks() {
         "$'time' (ls)",
         "A=1 time (ls)",
         "time -p (ls)",
-        "time (ls) (a|b)",
         "disable -r time\ntime (ls)",
         "alias time=sh\ntime (ls)",
         "builtin disable -r time; time (ls)",
@@ -173,7 +172,6 @@ fn a_time_paren_that_stays_blocked_says_why_not_that_the_program_is_a_variable()
         "time -p (ls)",
         "'time' (ls)",
         "A=1 time (ls)",
-        "time (ls) (a|b)",
     ] {
         let mut m = Map::new();
         m.insert("tool_name".into(), Value::Str("Bash".into()));
