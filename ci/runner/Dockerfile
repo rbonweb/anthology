@@ -8,7 +8,8 @@ RUN apt-get update -qq \
     && mkdir /state \
     && chown runner:runner /state
 COPY entrypoint.sh /usr/local/bin/anthology-runner
-COPY job-started.sh /usr/local/bin/anthology-job-started
-RUN chmod 755 /usr/local/bin/anthology-runner /usr/local/bin/anthology-job-started
+# The runner takes a job hook only when its path ends in .sh, .ps1 or .js.
+COPY job-started.sh /usr/local/bin/anthology-job-started.sh
+RUN chmod 755 /usr/local/bin/anthology-runner /usr/local/bin/anthology-job-started.sh
 USER runner
 ENTRYPOINT ["/usr/local/bin/anthology-runner"]

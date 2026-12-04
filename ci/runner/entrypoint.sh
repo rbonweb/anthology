@@ -50,7 +50,7 @@ case ${1:-} in
             cp -p "$state/$f" "$home/$f"
         done
         # The hook empties the workspace before every job, whatever a job left in it.
-        export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/anthology-job-started
+        export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/anthology-job-started.sh
         cd "$home"
         exec ./run.sh
         ;;

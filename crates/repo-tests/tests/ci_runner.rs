@@ -486,7 +486,8 @@ fn run_restores_the_registration_sets_the_job_hook_and_starts_the_runner() {
     let out = e.run(&["run"], "");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let log = fs::read_to_string(e.home.path().join("run.log")).unwrap();
-    assert!(log.contains("hook: /usr/local/bin/anthology-job-started"), "{log}");
+    // The runner refuses a hook that does not end in .sh, .ps1 or .js.
+    assert!(log.contains("hook: /usr/local/bin/anthology-job-started.sh\n"), "{log}");
     assert!(log.contains("runner"), "the registration came back: {log}");
 }
 
@@ -597,6 +598,11 @@ fn the_image_is_pinned_and_runs_as_the_runner_user() {
     let users: Vec<&str> = file.lines().filter(|l| l.starts_with("USER ")).collect();
     assert_eq!(users.last().copied(), Some("USER runner"), "{file}");
     assert!(file.contains("ENTRYPOINT"));
+    // The entry point sets this path as the job hook, so the image must hold a file there.
+    assert!(
+        file.contains("job-started.sh /usr/local/bin/anthology-job-started.sh"),
+        "{file}"
+    );
 }
 
 #[test]
