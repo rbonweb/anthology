@@ -174,7 +174,9 @@ function inside(path: string, dir: string): boolean {
  * auto-memory folder `projects/<project>/memory/`, `plans/` and Anthology's personal memory
  * `anthology/personal-memory/`; the `autoMemoryDirectory` setting when set; and in the project the
  * repo memory `.claude/memory/`, `.superpowers/`, and the lead's own plan and spec docs:
- * `docs/superpowers/plans/`, `docs/superpowers/specs/` and `PLAN.md` at the root.
+ * `docs/superpowers/plans/`, `docs/superpowers/specs/` and `PLAN.md` at the root, and the Markdown
+ * files of a `pending/` plan folder (`pending/`, `docs/pending/`, `plans/pending/`,
+ * `docs/plans/pending/`).
  */
 async function isLeadNote($: EngineInterface, file: string): Promise<boolean> {
   const path = await resolvePath($, file)
@@ -194,6 +196,11 @@ async function isLeadNote($: EngineInterface, file: string): Promise<boolean> {
     typeof custom === 'string' ? await resolvePath($, custom) : undefined,
   ]
   if (dirs.some(dir => dir !== undefined && inside(path, dir))) return true
+  // A project's tracked plan folder, `pending/`, at one of four places: Markdown plans only, never code.
+  const pending = ['pending', 'docs/pending', 'plans/pending', 'docs/plans/pending']
+  if (root !== undefined && path.endsWith('.md') && pending.some(dir => inside(path, `${root === '/' ? '' : root}/${dir}`))) {
+    return true
+  }
   if (root !== undefined && path === `${root === '/' ? '' : root}/PLAN.md`) return true
   if (claude !== undefined && inside(path, `${claude}/projects`)) {
     // projects/<project>/memory/<file>

@@ -18,15 +18,18 @@
 // 2.1.330.
 //
 // `tool.check` is hooked by the permissions feature alone, so it is registered in
-// `registerPermissions` like any single-owner event; only `agent.report` is shared (below).
-// Likewise `session.append` belongs to the masking feature alone (`registerMasking`).
+// `registerPermissions` like any single-owner event; only `agent.report` and `prompt.submit` are
+// shared (below).
+// Likewise `session.append` belongs to the masking feature alone (`registerMasking`). `prompt.submit`
+// is shared (quiet check and the parallel work reminder), registered below.
 import type { Register } from 'claude-code'
 import { afterworkReport } from './afterwork.ts'
 import { alertsReport, registerAlerts } from './alerts.tsx'
 import { registerDelegation } from './delegation.ts'
 import { registerMasking } from './masking.ts'
-import { nudgeReport } from './nudge.ts'
+import { nudgePrompt, nudgeReport } from './nudge.ts'
 import { registerPermissions } from './permissions.ts'
+import { quietCheck } from './quietcheck.ts'
 import { isolated } from './util.ts'
 
 export const register: Register = on => {
@@ -43,5 +46,15 @@ export const register: Register = on => {
     report = await isolated(() => nudgeReport($, e, report), report)
     await isolated(() => alertsReport($, e), undefined)
     return report
+  }).catch(($, e, next) => next(e))
+
+  // Shared: the quiet check (drops a scheduled check prompt when nothing it watches changed) and the
+  // owner-asks-for-parallel-work reminder (adds context). A dropped prompt never reaches `next`, so
+  // no turn starts. Both fail open: an error in a part lets the prompt go on as it was.
+  on('prompt.submit', async ($, e, next) => {
+    const drop = await isolated(() => quietCheck($, e), undefined)
+    if (drop !== undefined) return { drop }
+    const ask = await isolated(() => nudgePrompt($, e), undefined)
+    return next(ask === undefined ? e : { ...e, context: [...(e.context ?? []), ask] })
   }).catch(($, e, next) => next(e))
 }
