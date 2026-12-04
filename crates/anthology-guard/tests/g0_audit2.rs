@@ -168,11 +168,7 @@ fn time_with_a_quoted_spelling_or_a_demoting_command_still_blocks() {
 fn a_time_paren_that_stays_blocked_says_why_not_that_the_program_is_a_variable() {
     use anthology_guard::{PROGRAM_HINT, TIME_HINT, decide};
     use anthology_pycompat::json::{self, Map, PY_DEFAULT, Value};
-    for command in [
-        "time -p (ls)",
-        "'time' (ls)",
-        "A=1 time (ls)",
-    ] {
+    for command in ["time -p (ls)", "'time' (ls)", "A=1 time (ls)"] {
         let mut m = Map::new();
         m.insert("tool_name".into(), Value::Str("Bash".into()));
         m.insert(
@@ -185,8 +181,16 @@ fn a_time_paren_that_stays_blocked_says_why_not_that_the_program_is_a_variable()
             false,
         );
         assert_eq!(got.code, 2, "{command:?}");
-        assert!(got.stderr.contains(TIME_HINT), "{command:?}: {}", got.stderr);
-        assert!(!got.stderr.contains(PROGRAM_HINT), "{command:?}: {}", got.stderr);
+        assert!(
+            got.stderr.contains(TIME_HINT),
+            "{command:?}: {}",
+            got.stderr
+        );
+        assert!(
+            !got.stderr.contains(PROGRAM_HINT),
+            "{command:?}: {}",
+            got.stderr
+        );
     }
 }
 
@@ -312,5 +316,8 @@ fn bash_n_leaves_the_marker_unwritten_in_a_real_shell() {
     run(&["-n", "s.sh"], true);
     assert!(!mark.exists(), "bash -n ran a command");
     run(&["s.sh", "-n"], false);
-    assert!(mark.exists(), "the control run (bash s.sh -n) did not run the script");
+    assert!(
+        mark.exists(),
+        "the control run (bash s.sh -n) did not run the script"
+    );
 }
