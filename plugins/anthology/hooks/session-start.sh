@@ -20,6 +20,22 @@ anth_load_failed() {
     exit 0
 }
 trap anth_load_failed EXIT
+# After a compact or a resume the host re-attaches each skill the lead invoked as it was when first
+# invoked, which can be older than the installed plugin. This line is JSON-safe (ASCII, no quote or
+# backslash but the two \n escapes) so it can be spliced into the binary's line.
+ANTH_REINVOKE_HINT='Anthology: this session was compacted or resumed, so a skill you invoked earlier may be an older copy than the installed plugin. Re-invoke anthology:large-builds now, and any other skill you are still using, before you rely on its rules.\n\n'
+# anth_reinvoke INPUT: true when the hook input says source compact or resume and names no
+# agent_id (a subagent after its own compact gets the short subagent context, not the lead's).
+# A quote inside a JSON string is escaped, so a path or a name cannot spell these keys.
+anth_reinvoke() {
+    case $1 in
+        *'"agent_id":"'[!\"]* | *'"agent_id": "'[!\"]*) return 1 ;;
+    esac
+    case $1 in
+        *'"source":"compact"'* | *'"source": "compact"'* | *'"source":"resume"'* | *'"source": "resume"'*) return 0 ;;
+    esac
+    return 1
+}
 # shellcheck source=lib.sh
 if [ ! -f "$anth_hooks/lib.sh" ] || ! command . "$anth_hooks/lib.sh" 3>&1 >/dev/null 2>&1; then
     exit 0
@@ -47,8 +63,12 @@ if ! anth_resolve "$anth_hooks/.." || ! anth_installed; then
     anth_incomplete 'the anthology binary is missing'
     exit 0
 fi
+# The hook input is read once here (the sentinel keeps its trailing newlines) and handed to the
+# binary byte for byte: this shell needs its source and agent_id (anth_reinvoke, below).
+anth_in=$(cat; printf x)
+anth_in=${anth_in%x}
 # The binary gets the caller's PATH; this shell keeps the safe one (lib.sh anth_user_path).
-anth_out=$(anth_user_path; "$ANTH_BIN" hook session-start; printf 'x%s' "$?")
+anth_out=$(anth_user_path; printf '%s' "$anth_in" | "$ANTH_BIN" hook session-start; printf 'x%s' "$?")
 anth_rc=${anth_out##*x}
 anth_out=${anth_out%x*}
 # Digits only: a late writer after the sentinel must not reach the JSON below.
@@ -60,6 +80,20 @@ while :; do
     esac
 done
 if [ "$anth_rc" = 0 ] && [ -n "$anth_out" ]; then
+    if anth_reinvoke "$anth_in"; then
+        # The hint goes first in a non-empty additionalContext (the binary writes the key with a
+        # space after the colon; the other spelling is accepted too). An empty context (an
+        # embedded host), or a line without the key, is left as it is.
+        for anth_key in '"additionalContext": "' '"additionalContext":"'; do
+            anth_post=${anth_out#*"$anth_key"}
+            [ "$anth_post" != "$anth_out" ] || continue
+            case $anth_post in
+                '"'*) ;;
+                *) anth_out=${anth_out%%"$anth_key"*}$anth_key$ANTH_REINVOKE_HINT$anth_post ;;
+            esac
+            break
+        done
+    fi
     printf '%s\n' "$anth_out"
 else
     anth_incomplete "exit $anth_rc"

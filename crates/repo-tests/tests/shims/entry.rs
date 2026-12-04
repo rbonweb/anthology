@@ -1,6 +1,7 @@
 //! Acceptance 7 (the bin/ wrappers) and 8 (session-start.sh: one JSON line, the downloaded
 //! flag, GC-7's incomplete message).
 
+use anthology_pycompat::json;
 use anthology_testkit::bs;
 
 use super::common::*;
@@ -172,6 +173,71 @@ fn session_start_sets_the_downloaded_flag_and_prints_one_line() {
             !sb.bindir().join(".attempt").exists(),
             "{sh:?}: session mode"
         );
+    });
+}
+
+/// Session audit 2, task I4. A compact or a resume re-attaches the skills the lead invoked as they
+/// were when it first invoked them, which can be older than the installed plugin (a long session kept
+/// a 14 KB copy of large-builds that lacked its newest rules). So in the main session the hook puts
+/// one line first in the context: re-invoke the skills you use. The binary's JSON is otherwise left
+/// as it is; the shell splices the line in, so a startup, a clear, a subagent and an empty context
+/// (an embedded host) get exactly what the binary printed.
+#[test]
+fn session_start_after_a_compact_or_a_resume_asks_the_lead_to_reinvoke_its_skills() {
+    const HINT: &str = "Anthology: this session was compacted or resumed, so a skill you invoked earlier may be an older copy than the installed plugin. Re-invoke anthology:large-builds now, and any other skill you are still using, before you rely on its rules.\\n\\n";
+    let hook = |context: &str| {
+        format!(
+            "cat >/dev/null; printf '%s\\n' '{{\"hookSpecificOutput\": {{\"hookEventName\": \"SessionStart\", \"additionalContext\": \"{context}\"}}, \"systemMessage\": \"m\"}}'"
+        )
+    };
+    each_shell("session start reinvoke", |sh| {
+        let sb = bs::Sandbox::new(release_of(V, &fake_hook(V, ALLOW, &hook("GUIDE"))));
+        sb.seed();
+        let plain = "{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"GUIDE\"}, \"systemMessage\": \"m\"}\n";
+        let hinted = format!(
+            "{{\"hookSpecificOutput\": {{\"hookEventName\": \"SessionStart\", \"additionalContext\": \"{HINT}GUIDE\"}}, \"systemMessage\": \"m\"}}\n"
+        );
+        // The hook input as Claude Code writes it, and with spaces after the colons.
+        for input in [
+            r#"{"hook_event_name":"SessionStart","source":"compact","cwd":"/w"}"#,
+            r#"{"hook_event_name": "SessionStart", "source": "resume", "cwd": "/w"}"#,
+            r#"{"hook_event_name":"SessionStart","source":"compact","agent_id":null}"#,
+            r#"{"source":"compact","agent_id":""}"#,
+        ] {
+            let run = sb.run(sh, SESSION, &[], input.as_bytes());
+            assert_eq!((run.code, run.out()), (Some(0), hinted.clone()), "{sh:?} {input}: {}", run.err());
+            // the hint is JSON-safe: the one line still parses
+            assert!(json::loads(run.out().trim_end()).is_ok(), "{sh:?} {input}: not JSON");
+        }
+        // A startup, a clear, no source, a subagent after its own compact, and a source that only
+        // appears inside another value: the binary's line, byte for byte.
+        for input in [
+            r#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/w"}"#,
+            r#"{"source":"clear"}"#,
+            r#"{"cwd":"/w"}"#,
+            "{}",
+            r#"{"source":"compact","agent_id":"a1","cwd":"/w"}"#,
+            r#"{"source": "resume", "agent_id": "a1"}"#,
+            r#"{"source":"startup","cwd":"/w/\"source\":\"compact\""}"#,
+            r#"{"source":"compacted"}"#,
+        ] {
+            let run = sb.run(sh, SESSION, &[], input.as_bytes());
+            assert_eq!((run.code, run.out()), (Some(0), plain.to_string()), "{sh:?} {input}: {}", run.err());
+        }
+        // An embedded host gets an empty context (no guide): nothing is added to it.
+        let sb = bs::Sandbox::new(release_of(V, &fake_hook(V, ALLOW, &hook(""))));
+        sb.seed();
+        let run = sb.run(sh, SESSION, &[], br#"{"source":"compact"}"#);
+        let empty = "{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"\"}, \"systemMessage\": \"m\"}\n";
+        assert_eq!((run.code, run.out()), (Some(0), empty.to_string()), "{sh:?} embedded: {}", run.err());
+        // A line that has no additionalContext (a failure message) is left alone too.
+        let sb = bs::Sandbox::new(release_of(
+            V,
+            &fake_hook(V, ALLOW, "cat >/dev/null; printf '{\"systemMessage\":\"x\"}\\n'"),
+        ));
+        sb.seed();
+        let run = sb.run(sh, SESSION, &[], br#"{"source":"compact"}"#);
+        assert_eq!((run.code, run.out()), (Some(0), "{\"systemMessage\":\"x\"}\n".into()), "{sh:?} no context");
     });
 }
 
