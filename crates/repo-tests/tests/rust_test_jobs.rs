@@ -709,10 +709,16 @@ fn the_linux_shards_come_from_the_scope_matrix() {
         .unwrap_or("")
         .to_string();
     assert!(
-        runner.starts_with("${{ contains(fromJSON('[") && runner.contains("needs.route.outputs.runner"),
+        runner.starts_with("${{ contains(fromJSON('[")
+            && runner.contains("needs.route.outputs.runner"),
         "{runner}"
     );
-    let job = check_shard_job("rust-test-linux-shard", &runner, "run_linux", "linux_matrix");
+    let job = check_shard_job(
+        "rust-test-linux-shard",
+        &runner,
+        "run_linux",
+        "linux_matrix",
+    );
     let run = r#"ci/jobs/rust-test-linux.sh "$FEATURES" "$PART""#;
     let step = step_running(&job, run);
     for (key, axis) in [
