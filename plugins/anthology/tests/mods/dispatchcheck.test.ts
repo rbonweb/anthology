@@ -39,6 +39,8 @@ type World = {
   denied?: boolean
   /** the reminders the Agent tool attaches to its own result */
   context?: readonly string[]
+  /** the Agent tool answers with an error result */
+  isError?: boolean
 }
 
 type Seen = {
@@ -92,20 +94,30 @@ function engine(on: On, world: World = {}): Seen {
   on('tool.call', (_$, e) => {
     seen.inputs.push({ ...e })
     if (world.denied) return { deny: 'blocked beneath' }
+    if (world.isError) return { result: 'no such agent', isError: true as const }
     return world.context === undefined ? { result: 'launched' } : { result: 'launched', context: world.context }
   })
   return seen
 }
 
-type Dispatch = { subagent_type?: string; model?: string; description?: string; prompt?: string; agentId?: string }
+type Dispatch = {
+  subagent_type?: string
+  model?: string
+  description?: string
+  prompt?: string
+  agentId?: string
+  /** other Agent fields the call carries, which a rewrite must keep */
+  extra?: object
+}
 
 function dispatch($: Engine, d: Dispatch) {
-  const { agentId, ...rest } = d
+  const { agentId, extra, ...rest } = d
   return $.tool.call({
     tool: 'Agent',
     description: 'Do the thing',
     prompt: 'Please do the thing.',
     ...rest,
+    ...extra,
     ...(agentId === undefined ? {} : { agentId }),
   })
 }
@@ -121,6 +133,49 @@ test('opus on a builder is rewritten to its own model and the result says why', 
   expect(r.context).toHaveLength(1)
   expect(r.context?.[0]).toContain(OPUS_NOTE)
   expect(r.context?.[0]).toContain('sonnet')
+})
+
+const OTHER_FIELDS = { run_in_background: true, isolation: 'worktree', name: 'builder' }
+
+test('a rewrite keeps every other field of the call', async ($, on) => {
+  const seen = engine(on)
+  await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus', extra: OTHER_FIELDS })
+  expect(seen.inputs[0]).toMatchObject({ ...OTHER_FIELDS, model: 'sonnet', subagent_type: 'anthology:implementer', prompt: 'Please do the thing.' })
+})
+
+test('a drop keeps every other field of the call', async ($, on) => {
+  const seen = engine(on)
+  await dispatch($, { subagent_type: 'anthology:implementer', model: 'sonnet', extra: OTHER_FIELDS })
+  expect(seen.inputs[0]).toMatchObject({ ...OTHER_FIELDS, subagent_type: 'anthology:implementer', prompt: 'Please do the thing.' })
+  expect('model' in (seen.inputs[0] ?? {})).toBe(false)
+})
+
+test('[keep model] in the description leaves opus on a builder alone', async ($, on) => {
+  const seen = engine(on)
+  const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus', description: 'Port the parser [keep model]' })
+  expect(seen.inputs[0]?.model).toBe('opus')
+  expect(r.context).toBeUndefined()
+})
+
+test('[keep model] also keeps a model equal to the agent own, whatever its case', async ($, on) => {
+  const seen = engine(on)
+  await dispatch($, { subagent_type: 'anthology:implementer', model: 'sonnet', description: 'Port the parser [Keep Model]' })
+  expect(seen.inputs[0]?.model).toBe('sonnet')
+})
+
+test('the rewrite note names the marker that keeps a model', async ($, on) => {
+  engine(on)
+  const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus' })
+  expect(r.context?.[0]).toContain('[keep model]')
+  expect(r.context?.[0]).toContain('if the owner asked for this model')
+})
+
+test('a rewrite that ended in an error says nothing about what ran', async ($, on) => {
+  const seen = engine(on, { isError: true })
+  const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus' })
+  expect(seen.inputs[0]?.model).toBe('sonnet')
+  expect(r.isError).toBe(true)
+  expect(r.context).toBeUndefined()
 })
 
 test('opus on a haiku agent is rewritten to haiku', async ($, on) => {
@@ -232,14 +287,45 @@ test('an omitted type and claude are checked like general-purpose', async ($, on
   expect(claude.context?.[0]).toContain('anthology:implementer')
 })
 
-test('the job is read from the prompt when the description says nothing', async ($, on) => {
+test('the prompt is never read for the job: only the description says what it is', async ($, on) => {
   engine(on)
   const r = await dispatch($, {
     subagent_type: 'general-purpose',
     description: 'Task',
     prompt: 'Write the README section for the new install flow.',
   })
-  expect(r.context?.[0]).toContain('anthology:docs-writer')
+  expect(r.context).toBeUndefined()
+})
+
+// What the reviewer found misfiring: wording about research, planning and design that only shares a
+// verb or a noun with a job. Each stays quiet. The marketer line is for docs-writer only: a
+// marketing email is the marketer's, never the docs-writer's.
+const NOT_JOBS = [
+  'Research a feature flag system',
+  'Review architecture options',
+  'List trade-offs',
+  'Build a mental model',
+  'Write a marketing email',
+  'Merge research results',
+  'Do not fix the login bug',
+  'Do not update the docs',
+  "Don't review the diff",
+  'Only find where the retry is configured',
+  'Please do not implement the endpoint',
+  'The login bug fix',
+]
+for (const description of NOT_JOBS) {
+  test(`no note for: ${description}`, async ($, on) => {
+    engine(on, { agents: { ...AGENTS, ops: 'haiku', marketer: 'sonnet' } })
+    const r = await dispatch($, { subagent_type: 'general-purpose', description })
+    expect(r.context).toBeUndefined()
+  })
+}
+
+test('a polite word before the verb still names the job', async ($, on) => {
+  engine(on)
+  const r = await dispatch($, { subagent_type: 'general-purpose', description: 'Please fix the failing login bug' })
+  expect(r.context?.[0]).toContain('anthology:debugger')
 })
 
 test('each plain job names its agent', async ($, on) => {

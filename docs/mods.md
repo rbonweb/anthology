@@ -103,11 +103,12 @@ It shows at most once every 20 minutes, and not again for the same number of tas
 
 Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. It does nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and it never blocks a dispatch.
 
-- **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for planning and research".
-- **A model the agent already has.** A `model` equal to the agent's own model has no effect, so it is dropped, with no note.
-- **A general-purpose agent for an Anthology job.** When the `subagent_type` is `general-purpose`, `claude` or left out, and the description or the first 300 characters of the prompt plainly matches the job of an installed Anthology agent (a bug fix, a build, a review, a documentation change, a lookup, a CI watch or merge), the dispatch runs as written. The result carries one line naming the agent to use next time. A job that no pattern plainly matches gets no note.
+- **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for planning and research", with the marker below. An error result carries no such line, since it does not say the agent ran.
+- **A model the agent already has.** A `model` that spells the same as the agent's own model is the model the agent would use anyway, so the parameter is dropped and the call is otherwise the same, with no note. Only the spelling is compared: a full model id for the same model is left as written.
+- **A general-purpose agent for an Anthology job.** When the `subagent_type` is `general-purpose`, `claude` or left out, and the description starts with the plain job of an installed Anthology agent (fix a bug, implement or build a named thing, review a diff or branch, write or update the docs, find where something is, watch CI or merge a PR), the dispatch runs as written. The result carries one line naming the agent to use next time. Only the description is read, never the prompt. A description with research, planning or design wording, or one with a "not", "never", "only" or "don't" before the verb, gets no note.
+- **Keeping a model.** Put `[keep model]` in the description and the first two rules leave the `model` as written. Use it when you asked for that model.
 
-The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A model the agent file does not name as `sonnet` or `haiku`, a type that is not `anthology:<name>`, or any error leaves the call as it was.
+The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A rewrite happens only when the agent's own model is `sonnet` or `haiku`. A type that is not `anthology:<name>`, an agent file that cannot be read, or any other error leaves the call as it was. Other fields of the call (`run_in_background`, `isolation`, `name` and the rest) are never changed.
 
 ## Switches
 

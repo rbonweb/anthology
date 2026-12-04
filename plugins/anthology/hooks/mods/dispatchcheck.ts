@@ -5,9 +5,12 @@
 //   1. `model` opus on an Anthology agent that is not architect, researcher or product-planner:
 //      rewritten to the agent's own frontmatter model, and the result carries one line why;
 //   2. `model` equal to the agent's own frontmatter model: dropped (it has no effect);
-//   3. `subagent_type` general-purpose, claude or omitted, when the description or the start of
-//      the prompt plainly matches an Anthology agent's job: allowed as it is, with one line naming
-//      the agent for next time. Never blocked.
+//   3. `subagent_type` general-purpose, claude or omitted, when the description plainly starts
+//      with an Anthology agent's job: allowed as it is, with one line naming the agent for next
+//      time. Never blocked.
+// `[keep model]` in the description leaves the model alone (rules 1 and 2): the owner asked for it.
+// Models are compared as spelled, lower-cased: a full id that means the same as the alias is not
+// seen as equal and is left as the caller wrote it (a missed saving, never a wrong rewrite).
 // The frontmatter models are read from the installed agents folder (`<plugin root>/agents`) when a
 // call needs them, never from a table here; the agents a job can name are the files found there.
 // A subagent's call (it carries an `agentId`) is never touched, nor an embedded host's (see
@@ -23,25 +26,44 @@ const PLANNERS: ReadonlySet<string> = new Set(['architect', 'researcher', 'produ
 const REWRITE_TO: ReadonlySet<string> = new Set(['sonnet', 'haiku'])
 /** The agent types that name no agent of ours: a note may suggest one. */
 const GENERIC_TYPES: ReadonlySet<string> = new Set(['', 'general-purpose', 'claude'])
-/** How much of a prompt is read for the job: the start says what the job is. */
-const PROMPT_HEAD = 300
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/
+/** In a description, this keeps the model as the caller wrote it. */
+const KEEP_MODEL = /\[keep model\]/i
+/** A negation in the words before the verb turns the job round ("do not fix the bug"). */
+const NEGATION = /\b(not|never|only|don'?t|dont)\b|n['’]t\b/i
 
 /**
- * Plain jobs, in order; the first agent whose pattern matches wins. Narrow on purpose: a job that
- * no pattern plainly matches gets no note. An agent is named only when its file is installed.
+ * One plain job: the description starts with the verb (after at most two words, such as "please"),
+ * and, where the verb alone is not plain, names the thing it works on. Group 1 is what came before
+ * the verb, which `NEGATION` looks at.
+ */
+function job(verb: string, object?: string): RegExp {
+  return new RegExp(`^((?:[\\w'’]+\\s+){0,2}?)(?:${verb})\\b${object === undefined ? '' : `[^.]*\\b(?:${object})\\b`}`, 'i')
+}
+
+/**
+ * Plain jobs, in order; the first agent whose pattern matches the description wins. Narrow on
+ * purpose: research, planning and design wording ("research a flag system", "list trade-offs",
+ * "build a mental model", "merge research results", "write a marketing email") matches none, and
+ * a job that no pattern plainly matches gets no note. An agent is named only when its file is
+ * installed. Only the description is read, never the prompt, which can say anything.
  */
 const JOBS: readonly (readonly [agent: string, pattern: RegExp])[] = [
-  ['ops', /\b(watch|wait for)\b[^.]*\b(ci|checks|release run)\b|^merge\b[^.]*\b(pr|pull request)\b/i],
-  ['docs-writer', /\b(write|update|draft|document)\b[^.]*\b(readme|docs?|documentation|runbook|changelog|guide)\b/i],
-  ['debugger', /\b(fix|debug|diagnose)\b[^.]*\b(bug|crash|failure|failing|error|regression|exception)\b/i],
-  ['reviewer', /^review\b|\breview\b[^.]*\b(diff|branch|pr|pull request|changes|commit)s?\b/i],
-  ['scout', /^(find|locate|look up|list|grep)\b/i],
-  ['implementer', /^(implement|build|refactor|port|migrate)\b|\badd\b[^.]*\b(feature|endpoint|test|function|flag)s?\b/i],
+  ['ops', job('watch|wait for', 'ci|checks|release run')],
+  ['ops', job('merge', 'pr|pull request')],
+  ['docs-writer', job('write|update|draft', 'readme|documentation|runbook|changelog|docs')],
+  ['debugger', job('fix|debug|diagnose', 'bug|crash|failure|failing|error|regression|exception')],
+  ['reviewer', job('review', 'diff|branch|pull request|pr|commit|changes')],
+  ['scout', job('find|locate|grep', 'where|usages?|callers?|references?|files?|definitions?|code')],
+  ['implementer', job('implement|refactor|port')],
+  ['implementer', job('build', 'endpoint|feature|module|component|function|command|page')],
 ]
 
-/** What to change about one call: the input to pass on instead of the one given, a line for the result, or both. */
-type Change = { input?: object; note?: string }
+/**
+ * What to change about one call: the input to pass on instead of the one given, and a line for the
+ * result. `claimsRun` marks a line that says the call ran as changed, so an error result gets none.
+ */
+type Change = { input?: object; note?: string; claimsRun?: boolean }
 
 function field(e: object, name: string): string {
   const v = (e as { readonly [k: string]: unknown })[name]
@@ -75,7 +97,7 @@ async function installed($: EngineInterface, dir: string): Promise<ReadonlySet<s
 /** The model parameter, rewritten or dropped, for a call to `anthology:<name>`; undefined: unchanged. */
 async function modelRule($: EngineInterface, e: object, name: string): Promise<Change | undefined> {
   const given = field(e, 'model').trim().toLowerCase()
-  if (given === '') return undefined
+  if (given === '' || KEEP_MODEL.test(field(e, 'description'))) return undefined
   const own = await ownModel($, `${$.plugin.root}/agents`, name)
   if (own === undefined) return undefined
   const copy = { ...e } as { [k: string]: unknown }
@@ -85,23 +107,28 @@ async function modelRule($: EngineInterface, e: object, name: string): Promise<C
   }
   if (given.includes('opus') && !PLANNERS.has(name) && REWRITE_TO.has(own)) {
     copy.model = own
-    return { input: copy, note: `Anthology: Opus is for planning and research, so anthology:${name} ran on ${own}.` }
+    return {
+      input: copy,
+      claimsRun: true,
+      note:
+        `Anthology: Opus is for planning and research, so anthology:${name} ran on ${own}. ` +
+        'Add [keep model] to the description if the owner asked for this model.',
+    }
   }
   return undefined
 }
 
 /** The note naming the Anthology agent a general-purpose job belongs to, or undefined when none plainly does. */
 async function jobNote($: EngineInterface, e: object): Promise<string | undefined> {
-  const texts = [field(e, 'description'), field(e, 'prompt').trim().slice(0, PROMPT_HEAD)]
+  const description = field(e, 'description').trim()
   const here = await installed($, `${$.plugin.root}/agents`)
-  for (const text of texts) {
-    for (const [agent, pattern] of JOBS) {
-      if (here.has(agent) && pattern.test(text.trim())) {
-        return `Anthology: this job fits anthology:${agent}; use it next time instead of a general-purpose agent (a project agent that fits comes first).`
-      }
-    }
-  }
-  return undefined
+  const hit = JOBS.find(([agent, pattern]) => {
+    const m = here.has(agent) ? pattern.exec(description) : null
+    return m !== null && !NEGATION.test(m[1] ?? '')
+  })
+  if (hit === undefined) return undefined
+  const agent = hit[0]
+  return `Anthology: this job fits anthology:${agent}; use it next time instead of a general-purpose agent (a project agent that fits comes first).`
 }
 
 /** What to change about one Agent call; undefined when nothing. Throws are the caller's to absorb. */
@@ -130,6 +157,7 @@ export function registerDispatchCheck(on: On): void {
     if (change === undefined) return next(e)
     const r = await next(change.input === undefined ? e : (change.input as unknown as typeof e))
     if (change.note === undefined || r.deny !== undefined) return r
+    if (change.claimsRun === true && r.isError === true) return r
     return { ...r, context: [...(r.context ?? []), change.note] }
   }).catch(($, e, next) => next(e))
 }
