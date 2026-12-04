@@ -103,8 +103,16 @@ fn a_fork_pull_request_stays_on_github() {
     // The head repository is gone (a deleted fork): unknown is not trusted.
     assert_eq!(route("pull_request", REPOSITORY, "", ""), HOSTED_JSON);
     // A fork that looks like this repository only by a prefix or a suffix.
-    for head in ["rbonweb/anthology-x", "xrbonweb/anthology", "rbonweb/Anthology"] {
-        assert_eq!(route("pull_request", REPOSITORY, head, ""), HOSTED_JSON, "{head}");
+    for head in [
+        "rbonweb/anthology-x",
+        "xrbonweb/anthology",
+        "rbonweb/Anthology",
+    ] {
+        assert_eq!(
+            route("pull_request", REPOSITORY, head, ""),
+            HOSTED_JSON,
+            "{head}"
+        );
     }
 }
 
@@ -119,7 +127,11 @@ fn every_other_event_stays_on_github() {
         "release",
     ] {
         // Even with a head repository that matches: only push and pull_request are ours.
-        assert_eq!(route(event, REPOSITORY, REPOSITORY, ""), HOSTED_JSON, "{event:?}");
+        assert_eq!(
+            route(event, REPOSITORY, REPOSITORY, ""),
+            HOSTED_JSON,
+            "{event:?}"
+        );
     }
 }
 
@@ -142,7 +154,11 @@ fn the_switch_sends_everything_back_to_github() {
     );
     // Any other value, or none, leaves the rule alone.
     for switch in ["dedicated", "", "GitHub"] {
-        assert_eq!(route("push", REPOSITORY, "", switch), DEDICATED_JSON, "{switch:?}");
+        assert_eq!(
+            route("push", REPOSITORY, "", switch),
+            DEDICATED_JSON,
+            "{switch:?}"
+        );
     }
 }
 
@@ -175,7 +191,10 @@ fn the_route_job_is_a_hosted_job_that_reads_the_event_by_env() {
         .iter()
         .find(|s| text(s, "id") == "pick")
         .expect("a step with id pick");
-    assert_eq!(text(step, "run").trim_end(), r#"ci/jobs/route.sh >>"$GITHUB_OUTPUT""#);
+    assert_eq!(
+        text(step, "run").trim_end(),
+        r#"ci/jobs/route.sh >>"$GITHUB_OUTPUT""#
+    );
     for (key, value) in [
         ("EVENT_NAME", "${{ github.event_name }}"),
         ("REPOSITORY", "${{ github.repository }}"),
@@ -201,7 +220,10 @@ fn a_job_runs_on_a_hosted_label_or_on_the_route_answer_and_nothing_else() {
             routed.insert(name.to_string());
             let needs = yaml::strings(&job["needs"]);
             let direct = job["needs"].as_str() == Some("route");
-            assert!(direct || needs.iter().any(|n| n == "route"), "{name} reads route without needing it");
+            assert!(
+                direct || needs.iter().any(|n| n == "route"),
+                "{name} reads route without needing it"
+            );
         } else {
             assert!(
                 ["ubuntu-latest", "macos-15"].contains(&runs_on),
@@ -238,7 +260,9 @@ fn no_other_workflow_can_reach_the_runner() {
         for (job, body) in wf["jobs"].as_hash().expect("jobs") {
             let runs_on = text(body, "runs-on");
             assert!(
-                runs_on.starts_with("ubuntu-") || runs_on.starts_with("macos-") || runs_on.starts_with("${{ matrix."),
+                runs_on.starts_with("ubuntu-")
+                    || runs_on.starts_with("macos-")
+                    || runs_on.starts_with("${{ matrix."),
                 "{name}:{}: {runs_on:?}",
                 job.as_str().unwrap_or("?")
             );
@@ -255,7 +279,11 @@ fn a_dedicated_shard_keeps_its_cache_in_docker_volumes_and_leaves_actions_cache_
         let run = text(step, "run");
         let uses = text(step, "uses");
         if run.contains("rust-cache.sh") || uses.starts_with("actions/cache/") {
-            assert!(text(step, "if").contains(hosted), "{run}{uses}: {}", text(step, "if"));
+            assert!(
+                text(step, "if").contains(hosted),
+                "{run}{uses}: {}",
+                text(step, "if")
+            );
         }
     }
 }
@@ -264,7 +292,11 @@ fn a_dedicated_shard_keeps_its_cache_in_docker_volumes_and_leaves_actions_cache_
 fn the_dedicated_runner_is_told_how_much_of_the_machine_it_gets() {
     // The shards read these from the runner container's environment.
     let script = repo::read(RUNNER);
-    for key in ["CARGO_BUILD_JOBS", "ANTHOLOGY_DOCKER_CPUS", "ANTHOLOGY_DOCKER_MEMORY"] {
+    for key in [
+        "CARGO_BUILD_JOBS",
+        "ANTHOLOGY_DOCKER_CPUS",
+        "ANTHOLOGY_DOCKER_MEMORY",
+    ] {
         assert!(script.contains(key), "{key}");
     }
 }
@@ -280,11 +312,7 @@ fn stub(dir: &Path, name: &str, body: &str) {
 }
 
 fn with_stubs(dir: &Path) -> std::ffi::OsString {
-    stub(
-        dir,
-        "docker",
-        r#"printf '%s\n' "$*" >>"$CALLS""#,
-    );
+    stub(dir, "docker", r#"printf '%s\n' "$*" >>"$CALLS""#);
     stub(dir, "stat", "echo 989");
     let mut path = vec![dir.to_path_buf()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
@@ -339,7 +367,10 @@ fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
     }
     // The work folder is made once, owned by the runner user, by a throwaway container.
     assert!(
-        calls.iter().any(|c| c.starts_with("run --rm") && c.contains("mkdir -p /srv/anthology-runner-2/work")),
+        calls
+            .iter()
+            .any(|c| c.starts_with("run --rm")
+                && c.contains("mkdir -p /srv/anthology-runner-2/work")),
         "{calls:?}"
     );
 }
@@ -348,11 +379,20 @@ fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
 fn the_share_of_the_machine_follows_the_environment() {
     let (out, calls) = runner(
         &["start", "1"],
-        &[("ANTHOLOGY_RUNNER_CPUS", "4"), ("ANTHOLOGY_RUNNER_MEMORY", "9g")],
+        &[
+            ("ANTHOLOGY_RUNNER_CPUS", "4"),
+            ("ANTHOLOGY_RUNNER_MEMORY", "9g"),
+        ],
     );
     assert!(out.status.success(), "{out:?}");
     let run = calls.iter().find(|c| c.starts_with("run -d")).unwrap();
-    for part in ["--cpus 4", "--memory 9g", "-e CARGO_BUILD_JOBS=4", "-e ANTHOLOGY_DOCKER_CPUS=4", "-e ANTHOLOGY_DOCKER_MEMORY=9g"] {
+    for part in [
+        "--cpus 4",
+        "--memory 9g",
+        "-e CARGO_BUILD_JOBS=4",
+        "-e ANTHOLOGY_DOCKER_CPUS=4",
+        "-e ANTHOLOGY_DOCKER_MEMORY=9g",
+    ] {
         assert!(run.contains(part), "{part}: {run}");
     }
 }
@@ -378,7 +418,10 @@ fn stop_removes_only_the_named_runner_container() {
 #[test]
 fn the_runner_script_writes_no_file_and_names_no_host() {
     let script = repo::read(RUNNER);
-    assert!(!script.contains(">>") && !script.contains("tee "), "no file writes on the host");
+    assert!(
+        !script.contains(">>") && !script.contains("tee "),
+        "no file writes on the host"
+    );
     assert!(!script.contains("ssh "), "the script runs where Docker is");
 }
 
@@ -427,7 +470,12 @@ cat "$RUNNER_HOME/.runner" >>"$RUNNER_HOME/run.log""#,
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 }
@@ -436,7 +484,11 @@ cat "$RUNNER_HOME/.runner" >>"$RUNNER_HOME/run.log""#,
 fn register_takes_the_token_from_stdin_and_keeps_only_the_runner_files() {
     let e = Entry::new();
     let out = e.run(&["register", "anthology-runner-1"], "TOKEN-VALUE-123\n");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let log = fs::read_to_string(e.home.path().join("config.log")).unwrap();
     // The token reaches config.sh by its environment, never by an argument.
     assert!(log.contains("token-env: TOKEN-VALUE-123"), "{log}");
@@ -461,7 +513,9 @@ fn register_takes_the_token_from_stdin_and_keeps_only_the_runner_files() {
             // config.log is the stub's own record of what it was given, not the entrypoint's.
             if path.is_file() && path.file_name().unwrap() != "config.log" {
                 assert!(
-                    !fs::read_to_string(&path).unwrap_or_default().contains("TOKEN-VALUE-123"),
+                    !fs::read_to_string(&path)
+                        .unwrap_or_default()
+                        .contains("TOKEN-VALUE-123"),
                     "{path:?}"
                 );
             }
@@ -472,7 +526,11 @@ fn register_takes_the_token_from_stdin_and_keeps_only_the_runner_files() {
 #[test]
 fn register_refuses_an_empty_token_and_a_bad_name() {
     let e = Entry::new();
-    assert!(!e.run(&["register", "anthology-runner-1"], "").status.success());
+    assert!(
+        !e.run(&["register", "anthology-runner-1"], "")
+            .status
+            .success()
+    );
     assert!(!e.run(&["register", "not-ours"], "T\n").status.success());
     assert!(!e.run(&["register"], "T\n").status.success());
     assert!(!e.home.path().join("config.log").exists());
@@ -481,13 +539,24 @@ fn register_refuses_an_empty_token_and_a_bad_name() {
 #[test]
 fn run_restores_the_registration_sets_the_job_hook_and_starts_the_runner() {
     let e = Entry::new();
-    assert!(e.run(&["register", "anthology-runner-1"], "T\n").status.success());
+    assert!(
+        e.run(&["register", "anthology-runner-1"], "T\n")
+            .status
+            .success()
+    );
     fs::remove_file(e.home.path().join(".runner")).unwrap();
     let out = e.run(&["run"], "");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let log = fs::read_to_string(e.home.path().join("run.log")).unwrap();
     // The runner refuses a hook that does not end in .sh, .ps1 or .js.
-    assert!(log.contains("hook: /usr/local/bin/anthology-job-started.sh\n"), "{log}");
+    assert!(
+        log.contains("hook: /usr/local/bin/anthology-job-started.sh\n"),
+        "{log}"
+    );
     assert!(log.contains("runner"), "the registration came back: {log}");
 }
 
@@ -555,7 +624,10 @@ fn the_job_hook_removes_stray_job_containers_then_empties_the_workspace_as_root(
     // The job container goes; the runner's own container and the unrelated one stay.
     assert_eq!(calls[0], "rm -f bbb", "{calls:?}");
     let find = calls[1];
-    assert!(find.starts_with("run --rm --user 0 --entrypoint find"), "{find}");
+    assert!(
+        find.starts_with("run --rm --user 0 --entrypoint find"),
+        "{find}"
+    );
     assert!(find.contains(&format!("-v {}:/ws", ws.display())), "{find}");
     assert!(find.contains("/ws -mindepth 1 -delete"), "{find}");
     assert_eq!(calls.len(), 2, "{calls:?}");

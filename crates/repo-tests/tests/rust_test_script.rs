@@ -580,16 +580,29 @@ fn a_container_takes_the_cpu_and_memory_share_the_environment_names() {
     for args in [&["run", "echo", "hi"][..], &["session-start", NAME]] {
         let s = session(args, env, false);
         let run = s.calls.iter().find(|c| c[0] == "run").unwrap();
-        assert!(run.windows(2).any(|w| w[0] == "--cpus" && w[1] == "8"), "{run:?}");
-        assert!(run.windows(2).any(|w| w[0] == "--memory" && w[1] == "14g"), "{run:?}");
+        assert!(
+            run.windows(2).any(|w| w[0] == "--cpus" && w[1] == "8"),
+            "{run:?}"
+        );
+        assert!(
+            run.windows(2).any(|w| w[0] == "--memory" && w[1] == "14g"),
+            "{run:?}"
+        );
     }
 }
 
 #[test]
 fn without_a_share_a_container_has_no_limit() {
-    let s = session(&["run", "echo", "hi"], &[("ANTHOLOGY_KEEP_TARGET", "1")], false);
+    let s = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
     let run = &s.calls[0];
-    assert!(!run.iter().any(|a| a == "--cpus" || a == "--memory"), "{run:?}");
+    assert!(
+        !run.iter().any(|a| a == "--cpus" || a == "--memory"),
+        "{run:?}"
+    );
 }
 
 // ---- sccache: one compile cache for the dependencies, shared by every checkout -------------

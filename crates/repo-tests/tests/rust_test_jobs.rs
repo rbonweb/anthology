@@ -672,7 +672,11 @@ const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
 fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &str) -> Yaml {
     let job = job(name);
     if runner == ROUTED {
-        assert_eq!(yaml::strings(&job["needs"]), ["route", "rust-scope"], "{name}");
+        assert_eq!(
+            yaml::strings(&job["needs"]),
+            ["route", "rust-scope"],
+            "{name}"
+        );
     } else {
         assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
     }
@@ -702,12 +706,7 @@ fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &s
 
 #[test]
 fn the_linux_shards_come_from_the_scope_matrix() {
-    let job = check_shard_job(
-        "rust-test-linux-shard",
-        ROUTED,
-        "run_linux",
-        "linux_matrix",
-    );
+    let job = check_shard_job("rust-test-linux-shard", ROUTED, "run_linux", "linux_matrix");
     let run = r#"ci/jobs/rust-test-linux.sh "$FEATURES" "$PART""#;
     let step = step_running(&job, run);
     for (key, axis) in [
@@ -791,7 +790,11 @@ fn atl_test_macos_runs_for_a_change_to_atl_itself() {
 fn atl_test_and_fuzz_build_run_only_when_their_inputs_changed() {
     for (name, output) in [("atl-test", "atl"), ("fuzz-build", "fuzz")] {
         let job = job(name);
-        assert_eq!(yaml::strings(&job["needs"]), ["route", "rust-scope"], "{name}");
+        assert_eq!(
+            yaml::strings(&job["needs"]),
+            ["route", "rust-scope"],
+            "{name}"
+        );
         assert_eq!(
             text(&job, "if"),
             format!("needs.rust-scope.outputs.{output} == 'true'"),
