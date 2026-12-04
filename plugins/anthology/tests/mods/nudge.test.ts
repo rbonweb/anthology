@@ -246,6 +246,37 @@ test('without_a_ledger_the_third_report_nudges_once_per_twenty_minutes', async (
   expect(await text()).toBe(`Reviewed: no findings.\n\n${IDLE}`)
 })
 
+test('a_session_gets_at_most_three_report_reminders', async ($, on) => {
+  const { clock } = engine(on, { hasSdd: false })
+  let reminders = 0
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(21 * MINUTE)
+    if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
+  }
+  expect(reminders).toBe(3)
+})
+
+test('the_cap_counts_ledger_reminders_too', async ($, on) => {
+  const { clock, world } = engine(on)
+  let reminders = 0
+  for (let i = 0; i < 12; i++) {
+    // one more task finished each time, so the ledger reminder is due again
+    world.ledger = ledgerWith(...Array.from({ length: i % 3 }, (_, n) => `- Task ${n}: complete`))
+    await clock.advance(21 * MINUTE)
+    if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
+  }
+  expect(reminders).toBe(3)
+})
+
+test('the_cap_does_not_stop_the_reminder_for_an_owners_ask', async ($, on) => {
+  const { clock } = engine(on, { hasSdd: false, agents: TWO })
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(21 * MINUTE)
+    await $.agent.report(report())
+  }
+  expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK])
+})
+
 test('without_a_ledger_it_is_quiet_while_more_than_two_others_run', async ($, on) => {
   engine(on, { hasSdd: false, agents: [...RUNNING_TWO, ['a4', 'running']] })
   for (let i = 0; i < 5; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')

@@ -20,7 +20,9 @@
 // A repo with no `.superpowers/sdd` folder costs one `$.fs.exists`. The ledger reminder shows at most
 // once every 20 minutes and not again for the same number of tasks left on the same ledger (the last
 // one is kept in `$.state`, key `nudge`); the ledger-less one at most once every 20 minutes. The
-// report count is the `reports` key. A ledger line that starts `Serial:` ends the ledger reminder.
+// report count and the reminders shown are the `reports` key: a session gets at most three report
+// reminders in all (the owner's own ask is not counted). A ledger line that starts `Serial:` ends
+// the ledger reminder.
 //
 // Off: ANTHOLOGY_NUDGE=0 turns this off, ANTHOLOGY_MODS=0 turns every anthology mod off. It fails
 // open: index.ts runs each part in `isolated`, so an error leaves the report or the prompt as it was.
@@ -41,6 +43,8 @@ const MAX_ACTIVE = 2
 const MIN_REPORTS = 3
 /** The most folders of `.superpowers/sdd` looked at, newest name first. */
 const MAX_FOLDERS = 100
+/** The most report reminders (ledger or ledger-less) one session gets; the owner's own ask is never capped. */
+const MAX_FIRINGS = 3
 /** The `ledger` of the last reminder when it was not about a ledger. */
 const NO_LEDGER = ''
 
@@ -153,12 +157,13 @@ async function idleReminder($: EngineInterface, e: AgentReportInput, count: numb
   )
 }
 
-/** Counts this report (the session's main-session reports so far, this one included). */
-async function countReport($: EngineInterface): Promise<number> {
+/** Counts this report; returns the session's main-session reports so far (this one included) and the reminders shown. */
+async function countReport($: EngineInterface): Promise<{ n: number; fired: number }> {
   const { value, version } = await $.state.get(reports)
   const n = (value?.n ?? 0) + 1
-  await $.state.set(reports, { n }, { ifVersion: version })
-  return n
+  const fired = value?.fired ?? 0
+  await $.state.set(reports, { n, fired }, { ifVersion: version })
+  return { n, fired }
 }
 
 /**
@@ -170,11 +175,14 @@ export async function nudgeReport($: EngineInterface, e: AgentReportInput, r: Ag
   if (r.consumed !== undefined || e.parentAgentId !== undefined) return r
   if (await isOff($)) return r
 
-  const count = await countReport($)
+  const { n, fired } = await countReport($)
+  if (fired >= MAX_FIRINGS) return r
   const root = (await $.session.root()).replace(/\/+$/, '')
   const ledgered = await ledgerReminder($, e, root)
-  const line = ledgered === undefined ? await idleReminder($, e, count) : ledgered.line
-  return line === undefined ? r : { ...r, text: `${r.text}\n\n${line}` }
+  const line = ledgered === undefined ? await idleReminder($, e, n) : ledgered.line
+  if (line === undefined) return r
+  await $.state.set(reports, { n, fired: fired + 1 })
+  return { ...r, text: `${r.text}\n\n${line}` }
 }
 
 /**
