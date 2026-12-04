@@ -1,4 +1,4 @@
-//! `tests/test_roster.py`: the 13-agent roster (frontmatter, Startup, rules and startup budget).
+//! `tests/test_roster.py`: the 14-agent roster (frontmatter, Startup, rules and startup budget).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -30,6 +30,12 @@ const FRONTMATTER_KEYS: [&str; 7] = [
 ];
 const CAVEMAN: &str = "knowledge/caveman/SKILL.md";
 const PLUGIN: &str = "plugins/anthology";
+
+/// The shared skill-discovery sentence (attachable skills, 2026-12-04). It ends the Startup line
+/// about Caveman in every agent except the two mechanical Haiku agents, the scout and ops.
+const DISCOVERY: &str = " Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.";
+/// The agents that never look for attached skills: both are mechanical and run on Haiku.
+const NO_DISCOVERY: [&str; 2] = ["scout", "ops"];
 
 /// The options of `anthology-mem save` that an agent's Memory command names (the Python test read
 /// them off the `memory_index._parser()` `save` subparser, minus `--json` and `--help`).
@@ -295,7 +301,60 @@ mod roster_test {
             .map(|a| a.name.to_string())
             .collect();
         assert_eq!(stems, want);
-        assert_eq!(repo::expected_roster().len(), 13);
+        assert_eq!(repo::expected_roster().len(), 14);
+    }
+
+    // Attachable skills (2026-12-04): every agent but the two mechanical Haiku agents is told, on
+    // the Caveman line it already reads, to load the attached skills that match its task.
+    #[test]
+    fn test_every_agent_but_the_scout_and_ops_has_the_discovery_sentence_on_the_caveman_line() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, startup)) = load_section(spec.name, "Startup", p) else {
+                    return;
+                };
+                let line = format!(
+                    "Caveman governs chat and reports only; files, commits and docs you write stay in normal prose.{DISCOVERY}"
+                );
+                if NO_DISCOVERY.contains(&spec.name) {
+                    expect_not_in(p, "Skills: after any project rules", &startup, "Startup");
+                } else {
+                    expect_in(p, &line, &startup, "Startup");
+                }
+            },
+        );
+    }
+
+    // The specialist does the work no other role covers: it stops without a matching skill and
+    // sends a job that fits another role to that agent.
+    #[test]
+    fn test_specialist_stops_without_a_skill_and_defers_to_other_roles() {
+        let (meta, body) = agent("specialist").unwrap();
+        assert!(
+            text_of(&meta["description"])
+                .unwrap()
+                .contains("When the job fits another agent's role, use that agent.")
+        );
+        for needle in [
+            "no attached skill for <job>",
+            "anthology skills find <words> --json",
+            "Overridden by project rules",
+            "Skills used",
+            "Do not take a job another Anthology agent's role covers; say which agent fits.",
+        ] {
+            assert!(body.contains(needle), "{needle}");
+        }
+    }
+
+    // The specialist is no browser agent: browser work stays with the agents that carry the
+    // browser rule, and the description names no vendor or host (lead ruling, 2026-12-04).
+    #[test]
+    fn test_specialist_is_no_browser_agent() {
+        assert!(!BROWSER_AGENTS.contains(&"specialist"));
+        let (meta, body) = agent("specialist").unwrap();
+        assert!(!text_of(&meta["description"]).unwrap().contains("dashboard"));
+        assert!(!body.contains("BrowserOS"));
     }
 
     // Model tiers (owner, 2026-12-04): Opus only plans and researches, Sonnet builds, fixes and
@@ -309,6 +368,7 @@ mod roster_test {
                 "sonnet",
                 &[
                     "implementer",
+                    "specialist",
                     "debugger",
                     "ui-designer",
                     "reviewer",
