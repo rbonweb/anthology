@@ -26,6 +26,7 @@ import type { Register } from 'claude-code'
 import { afterworkReport } from './afterwork.ts'
 import { alertsReport, registerAlerts } from './alerts.tsx'
 import { registerDelegation } from './delegation.ts'
+import { registerDispatchCheck } from './dispatchcheck.ts'
 import { registerMasking } from './masking.ts'
 import { nudgePrompt, nudgeReport } from './nudge.ts'
 import { registerPermissions } from './permissions.ts'
@@ -36,6 +37,7 @@ export const register: Register = on => {
   registerPermissions(on)
   registerAlerts(on)
   registerDelegation(on)
+  registerDispatchCheck(on)
   registerMasking(on)
 
   // Shared: the after-work check and the parallel work reminder (each changes the text, in that

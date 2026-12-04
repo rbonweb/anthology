@@ -46,7 +46,8 @@ use crate::repo::{legacy_dirs, repo_key, repo_root, unsafe_dir};
 /// `HINT`: an unapproved repo that has memory notes.
 pub const HINT: &str = "this repo has memory notes; repo notes load only after /anthology:setup, \
                         but notes in .claude/agent-memory still reach their agents, so review them";
-/// An approved repo whose HEAD has no union-merge rule for the memory indexes: a worktree branched
+/// An approved repo whose HEAD has no union-merge rule for the memory indexes, and whose
+/// `info/attributes` has none either (`anthology-mem save` writes that one): a worktree branched
 /// from HEAD would conflict on them. Setup writes the rule; the user commits it. Nothing is
 /// written here.
 pub const UNION_HINT: &str = "anthology memory: HEAD has no union-merge rule for MEMORY.md; run \
@@ -1275,7 +1276,10 @@ fn sync_repo(
              by side as *.migrated-*.md"
         ));
     }
-    if crate::approve::union_rule_in_head(root, env, deps.git) == Some(false) {
+    // The rule in the repo's info/attributes covers every worktree of this clone: no hint then.
+    if crate::approve::union_rule_in_head(root, env, deps.git) == Some(false)
+        && !crate::approve::info_union_rule(root, env, deps.git)
+    {
         messages.push(UNION_HINT.into());
     }
     let agents = agent_dirs(&claude.join("agent-memory"))?;
