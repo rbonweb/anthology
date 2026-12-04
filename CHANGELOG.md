@@ -10,6 +10,28 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.4] - 2026-12-04
+
+- Fix: the lead now asks once at the start of a long run which actions it may take alone (merge, tag, release, push, repo settings) and does them without handing steps back. After a host refusal of an allowed action it asks once for the allow rule, names it, and keeps the rest moving.
+- Fix: the lead does only what was asked, with no host installs and no changes to live infrastructure unless the owner asked for that exact change, and it never ends a turn with work waiting and nothing to wake it.
+- Fix: the `large-builds` skill adds where heavy work runs (the user's notes, else local), bringing a PR up to date with its base before ready or merge, and committing repo notes only in a repo approved in `/anthology:setup`, with `[skip ci]` on a notes-only commit.
+- Fix: the routing guide's worktree line now reads as the lead's own step before dispatching, and says agents that edit no repo files need no worktree.
+- Fix: a recurring check prompt with nothing new now starts no lead turn. A mod on `prompt.submit` drops a scheduled prompt that holds the marker `[anthology:quiet-check]` (large-builds tells the lead to put it in its check prompt) when the busy agents, the open PRs (head, draft flag, update time, merge state, review decision, check results, read with `gh`) and the newest SDD ledger line match the last check. No other prompt is ever dropped, and a check goes through when 45 minutes have passed since the last one that entered. It fails open: no `gh`, a failing `gh` or any error lets the prompt through. `ANTHOLOGY_CHECK_GATE=0` turns it off.
+- Fix: large-builds says to arm the check with a recurring CronCreate, never ScheduleWakeup or a dynamic `/loop`.
+- Fix: the parallel work reminder no longer needs an SDD ledger. It also shows after the third report of a session when at most two other agents run (three report reminders at most per session), and beside the owner's prompt when the owner asks for more parallel work.
+- Fix: the lead may write Markdown plans under a `pending/` folder (`pending/`, `docs/pending/`, `plans/pending/`, `docs/plans/pending/`) without the delegation block.
+- Add: after a compact or a resume, the session start context tells the lead to re-invoke the skills it was using (large-builds if it used it), since the re-attached copy can be older than the installed plugin.
+- Fix: `anthology-mem save` and `reindex` no longer leave a `.gitattributes` in every memory folder for agents to delete. The `MEMORY.md merge=union` rule now lives in the repo's `info/attributes` (git's common folder, so every linked worktree reads it, and it is never committed); the old per-folder file is removed where it is found. Session start no longer asks for the root rule once that file has it.
+- Fix: repo memory only where the repo is approved in `/anthology:setup`. `anthology-mem save --repo` and `reindex --repo|--all` refuse an unapproved repo. An agent note saved in an unapproved repo is kept out of every commit through the repo's `info/exclude` (approving the repo lifts it), so notes cannot ship in a public package. `save` warns when git ignores the memory folder and names `git add -f`.
+- Fix: guard false alarms for `docker exec` psql `-F` and grep, `time ( ... )` and single-quoted `jq` subscripts ship in anthology-bin 0.2.14.
+- Fix: the shared agent waiting line is now `timeout 170 <blocking command> || echo still running`, so a wait that is still running exits 0 and prints a plain line instead of a red "Exit code 124" error that looked like a hang.
+- Add: agents that run in a worktree say in their report when they edited no repo files, and stay in their worktree instead of fighting the isolation.
+- Change: agent models follow the owner's tiers. Opus is for planning and research only (architect, researcher, product-planner). Sonnet builds, fixes and reviews (implementer, debugger, ui-designer, reviewer, ui-reviewer, marketer, blog-writer). Haiku does small work (scout, docs-writer, ops). `reviewer` and `ui-reviewer` move from Opus to Sonnet, and `docs-writer` from Sonnet to Haiku.
+- Add: the `anthology:ops` agent (Haiku, no worktree) for mechanical jobs the lead decides on: watching CI or a release run, merging a PR the lead names, git sync, version and lock-file bumps, running a named test command, and gathering PR and check states. It never decides to merge, never fixes code and never routes around a refusal.
+- Change: the routing guide gains an `ops` row and a Models line (Opus only to plan or research; small or mechanical tasks get `model: haiku`, even on a Sonnet agent; never pass the agent's own model), and its size cap rises from 4100 to 4500 characters.
+- Change: the `large-builds` skill gains a "Models and cost" section: the tiers, marking a plan task "mechanical" to run it on Haiku, and no CI polling in the lead's own turns (use a background shell watcher or `anthology:ops`). The implementer and debugger report at push and never poll CI.
+- Add: a dispatch check on the Agent tool in the main session, with no model tokens. An `opus` model passed to an Anthology agent that is not the architect, researcher or product-planner is rewritten to the agent's own model, and the result says why. A model spelled the same as the agent's own is dropped. A general-purpose dispatch whose description starts with a job an Anthology agent plainly does is allowed, with a one-line note naming the agent. Putting `[keep model]` in the description leaves the model alone. It never blocks, and it fails open. `ANTHOLOGY_DISPATCH_CHECK=0` turns it off.
+
 ### [0.6.3] - 2026-12-03
 
 - Pins anthology-bin 0.2.13 (guard false-alarm and security fixes).

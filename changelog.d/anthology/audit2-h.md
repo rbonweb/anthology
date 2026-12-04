@@ -1,4 +1,0 @@
-- Fix: the lead now asks once at the start of a long run which actions it may take alone (merge, tag, release, push, repo settings) and does them without handing steps back. After a host refusal of an allowed action it asks once for the allow rule, names it, and keeps the rest moving.
-- Fix: the lead does only what was asked, with no host installs and no changes to live infrastructure unless the owner asked for that exact change, and it never ends a turn with work waiting and nothing to wake it.
-- Fix: the `large-builds` skill adds where heavy work runs (the user's notes, else local), bringing a PR up to date with its base before ready or merge, and committing repo notes only in a repo approved in `/anthology:setup`, with `[skip ci]` on a notes-only commit.
-- Fix: the routing guide's worktree line now reads as the lead's own step before dispatching, and says agents that edit no repo files need no worktree.

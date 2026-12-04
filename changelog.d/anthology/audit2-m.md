@@ -1,2 +1,0 @@
-- Fix: the shared agent waiting line is now `timeout 170 <blocking command> || echo still running`, so a wait that is still running exits 0 and prints a plain line instead of a red "Exit code 124" error that looked like a hang.
-- Add: agents that run in a worktree say in their report when they edited no repo files, and stay in their worktree instead of fighting the isolation.
