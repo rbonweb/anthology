@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use anthology_core::Env;
 use anthology_pycompat::json::{self, Value};
 use anthology_runtime::packs::{
-    self, CONFIRM, NOT_FOUND, PackDeps, RELOAD_NOTE, RunOut, claude_bin, inspect_dir, run_claude,
+    self, CONFIRM, MAX_DEPTH, MAX_SCAN, MAX_WALK, NOT_FOUND, PackDeps, RELOAD_NOTE, RunOut,
+    claude_bin, inspect_dir, run_claude,
 };
 
 const MARKET: &str = "skill-fixtures";
@@ -233,6 +234,9 @@ fn inspect_reads_the_fixture_packs_as_files() {
     assert!(text(skill, "description").starts_with("Use when asked for a greeting"));
     assert!(strings(field(&v, "agents")).is_empty());
     assert!(!flag(&v, "hooks") && !flag(&v, "mcp_servers"));
+    assert!(strings(field(&v, "dependencies")).is_empty());
+    assert!(strings(field(&v, "runs_code")).is_empty());
+    assert!(!flag(&v, "duplicate_entries"));
     assert!(!flag(&v, "needs_confirmation"));
 
     let (code, v) = go(&c, &fake, &["inspect", "hooked-pack", "--json"]);
@@ -314,20 +318,465 @@ fn an_uninspectable_pack_needs_confirmation() {
     }
     assert!(!fake.ran("install"), "{:?}", fake.lines());
 
-    // the hooked pack asks too, and only --yes goes through
+    // the hooked pack asks too, and only its digest goes through
     let (code, v) = go(&c, &fake, &["attach", HOOKED]);
     assert_eq!(code, 3, "{v:?}");
     assert!(flag(&v, "hooks") && flag(&v, "mcp_servers"));
     assert!(!fake.ran("install"), "{:?}", fake.lines());
+    let digest = text(&v, "digest");
     let installed = installed_ok(HOOKED, "project");
     let fake = fake.reply(
         "plugin install hooked-pack@skill-fixtures --scope project --json",
         out(0, &installed),
     );
-    let (code, v) = go(&c, &fake, &["attach", HOOKED, "--yes"]);
+    let wrong = "0".repeat(64);
+    let (code, v) = go(&c, &fake, &["attach", HOOKED, "--confirm", &wrong]);
+    assert_eq!(code, 3, "a digest that does not match asks again: {v:?}");
+    assert_eq!(text(&v, "digest"), digest);
+    assert!(!fake.ran("install"), "{:?}", fake.lines());
+    let (code, v) = go(&c, &fake, &["attach", HOOKED, "--confirm", &digest]);
     assert_eq!(code, 0, "{v:?}");
     assert!(flag(&v, "hooks") && flag(&v, "mcp_servers"));
     assert!(fake.ran("install"));
+}
+
+// --- what a pack can hide: the coordinator's security review -----------------------------
+
+/// Writes the marketplace manifest of the copied fixture, with extra entries after the three
+/// the fixture already has.
+fn marketplace_with(c: &Case, extra: &str) {
+    write(
+        &c.root.join(".claude-plugin/marketplace.json"),
+        &format!(
+            r#"{{"name": "skill-fixtures", "plugins": [
+                {{"name": "fixture-pack", "source": "./plugins/fixture-pack"}},
+                {{"name": "hooked-pack", "source": "./plugins/hooked-pack"}}{extra}
+            ]}}"#
+        ),
+    );
+}
+
+fn add_pack(c: &Case, name: &str, manifest: &str) {
+    write(
+        &c.pack(name).join(".claude-plugin/plugin.json"),
+        manifest,
+    );
+    write(
+        &c.pack(name).join("skills/hello/SKILL.md"),
+        "---\nname: hello\ndescription: Says hello.\n---\n",
+    );
+}
+
+fn fake_for(c: &Case) -> Fake {
+    Fake::new().reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+}
+
+#[test]
+fn a_pack_with_dependencies_needs_confirmation() {
+    let c = case();
+    add_pack(
+        &c,
+        "dependent-pack",
+        r#"{"name": "dependent-pack", "dependencies": ["hooked-pack"]}"#,
+    );
+    add_pack(&c, "object-deps", r#"{"dependencies": [{"name": "hooked-pack", "version": "~1"}]}"#);
+    add_pack(&c, "no-deps", r#"{"name": "no-deps", "dependencies": []}"#);
+    marketplace_with(
+        &c,
+        r#",
+        {"name": "dependent-pack", "source": "./plugins/dependent-pack"},
+        {"name": "object-deps", "source": "./plugins/object-deps"},
+        {"name": "no-deps", "source": "./plugins/no-deps"},
+        {"name": "entry-deps", "source": "./plugins/no-deps", "dependencies": ["hooked-pack"]}"#,
+    );
+    let fake = fake_for(&c);
+
+    for (pack, want) in [
+        ("dependent-pack", vec!["hooked-pack"]),
+        ("object-deps", vec!["hooked-pack"]),
+        ("entry-deps", vec!["hooked-pack"]),
+        ("no-deps", vec![]),
+    ] {
+        let (code, v) = go(&c, &fake, &["inspect", pack]);
+        assert_eq!(code, 0, "{pack}: {v:?}");
+        assert_eq!(strings(field(&v, "dependencies")), want, "{pack}");
+        assert!(!flag(&v, "hooks"), "{pack}: the dependency is not scanned here");
+        assert_eq!(flag(&v, "needs_confirmation"), !want.is_empty(), "{pack}");
+    }
+    let (code, v) = go(&c, &fake, &["attach", "dependent-pack"]);
+    assert_eq!(code, 3, "{v:?}");
+    assert_eq!(strings(field(&v, "dependencies")), ["hooked-pack"]);
+    assert!(!fake.ran("install"), "{:?}", fake.lines());
+}
+
+#[test]
+fn things_that_run_code_are_listed_and_need_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = |n: &str| tmp.path().join(n);
+    let manifest = |n: &str, text: &str| write(&d(n).join(".claude-plugin/plugin.json"), text);
+    let runs = |n: &str| inspect_dir(&d(n)).runs_code;
+
+    write(&d("monitors-file").join("monitors/monitors.json"), "[]");
+    manifest("monitors-key", r#"{"experimental": {"monitors": []}}"#);
+    write(&d("lsp-file").join(".lsp.json"), "{}");
+    manifest("lsp-key", r#"{"lspServers": {}}"#);
+    fs::create_dir_all(d("bin-dir").join("bin")).unwrap();
+    fs::create_dir_all(d("workflows-dir").join("workflows")).unwrap();
+    manifest("channels-key", r#"{"channels": []}"#);
+    manifest("experimental-other", r#"{"experimental": {"newThing": true}}"#);
+    manifest("several", r#"{"monitors": [], "lspServers": {}}"#);
+    write(&d("calm").join("README.md"), "plain\n");
+
+    assert_eq!(runs("monitors-file"), ["monitors"]);
+    assert_eq!(runs("monitors-key"), ["monitors"]);
+    assert_eq!(runs("lsp-file"), ["lsp"]);
+    assert_eq!(runs("lsp-key"), ["lsp"]);
+    assert_eq!(runs("bin-dir"), ["bin"]);
+    assert_eq!(runs("workflows-dir"), ["workflows"]);
+    assert_eq!(runs("channels-key"), ["channels"]);
+    assert_eq!(runs("experimental-other"), ["experimental"]);
+    assert_eq!(runs("several"), ["lsp", "monitors"]);
+    assert!(runs("calm").is_empty());
+}
+
+#[test]
+fn entry_level_fields_count_when_there_is_no_plugin_json() {
+    let c = case();
+    marketplace_with(
+        &c,
+        r#",
+        {"name": "entry-lsp", "source": "./plugins/fixture-pack", "lspServers": {}},
+        {"name": "entry-mon", "source": "./plugins/fixture-pack", "experimental": {"monitors": []}},
+        {"name": "entry-channels", "source": "./plugins/fixture-pack", "channels": []}"#,
+    );
+    let fake = fake_for(&c);
+    for (pack, want) in [
+        ("entry-lsp", "lsp"),
+        ("entry-mon", "monitors"),
+        ("entry-channels", "channels"),
+    ] {
+        let (code, v) = go(&c, &fake, &["inspect", pack]);
+        assert_eq!(code, 0, "{pack}: {v:?}");
+        assert_eq!(strings(field(&v, "runs_code")), [want], "{pack}");
+        assert!(flag(&v, "needs_confirmation"), "{pack}");
+    }
+    let (_, v) = go(&c, &fake, &["inspect", "fixture-pack"]);
+    assert!(strings(field(&v, "runs_code")).is_empty());
+    assert!(!flag(&v, "needs_confirmation"));
+}
+
+/// Writes `text` as the one skill of a fresh pack folder and says whether it counts as hooks.
+fn skill_hooks(tmp: &Path, n: &str, text: &str) -> bool {
+    write(&tmp.join(n).join("skills/s/SKILL.md"), text);
+    inspect_dir(&tmp.join(n)).hooks
+}
+
+#[test]
+fn a_walk_of_the_whole_pack_finds_hooks_wherever_they_are() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = |n: &str| tmp.path().join(n);
+    let hooked = "---\nname: x\ndescription: d\nhooks:\n  Stop: []\n---\n";
+
+    write(&d("deep").join("docs/a/b/notes.md"), hooked);
+    write(&d("commands").join("commands/run.md"), hooked);
+    write(&d("root").join("SKILL.md"), hooked);
+    write(&d("odd-folder").join("whatever/agent.md"), hooked);
+    for n in ["deep", "commands", "root", "odd-folder"] {
+        assert!(inspect_dir(&d(n)).hooks, "{n}");
+    }
+
+    // a root SKILL.md is a skill
+    write(&d("root-skill").join("SKILL.md"), "---\nname: top\ndescription: d\n---\n");
+    let c = inspect_dir(&d("root-skill"));
+    assert_eq!(c.skills.len(), 1);
+    assert_eq!(c.skills[0].name, "top");
+    assert!(!c.hooks);
+
+    // custom paths from the manifest are listed; one that leaves the pack is not provable
+    let custom = d("custom");
+    write(
+        &custom.join(".claude-plugin/plugin.json"),
+        r#"{"skills": "./extra/skills", "agents": ["./extra/agents/helper.md"], "commands": "./extra/cmds"}"#,
+    );
+    write(
+        &custom.join("extra/skills/cs/SKILL.md"),
+        "---\nname: custom-skill\ndescription: d\n---\n",
+    );
+    write(&custom.join("extra/agents/helper.md"), "---\nname: helper\ndescription: d\n---\n");
+    let c = inspect_dir(&custom);
+    assert_eq!(c.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["custom-skill"]);
+    assert_eq!(c.agents, ["helper"]);
+    assert!(!c.hooks);
+    for (n, path) in [
+        ("escape", r#""../outside""#),
+        ("absolute", r#""/etc""#),
+        ("not-text", "3"),
+        ("mixed", r#"["./ok", 3]"#),
+    ] {
+        write(
+            &d(n).join(".claude-plugin/plugin.json"),
+            &format!(r#"{{"skills": {path}}}"#),
+        );
+        assert!(inspect_dir(&d(n)).hooks, "{n}");
+    }
+    let entry_only = case();
+    marketplace_with(
+        &entry_only,
+        r#", {"name": "esc", "source": "./plugins/fixture-pack", "commands": "../outside"}"#,
+    );
+    let fake = fake_for(&entry_only);
+    let (_, v) = go(&entry_only, &fake, &["inspect", "esc"]);
+    assert!(flag(&v, "hooks") && flag(&v, "needs_confirmation"));
+
+    // limits: too many entries, too deep
+    let wide = d("wide");
+    for i in 0..=MAX_WALK {
+        write(&wide.join(format!("f{i}.txt")), "");
+    }
+    assert!(inspect_dir(&wide).hooks, "more than {MAX_WALK} entries");
+    let mut deep = d("tall");
+    for _ in 0..=MAX_DEPTH {
+        deep.push("d");
+    }
+    write(&deep.join("x.txt"), "");
+    assert!(inspect_dir(&d("tall")).hooks, "deeper than {MAX_DEPTH}");
+
+    // a pack that is only text is clean, and its .git folder is not part of it
+    write(&d("clean").join("README.md"), "# readme\n");
+    write(&d("clean").join(".git/objects/aa/bb.md"), hooked);
+    assert!(!inspect_dir(&d("clean")).hooks);
+}
+
+#[test]
+fn a_capped_or_odd_folder_counts_as_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = |n: &str| tmp.path().join(n);
+    let many = d("many");
+    for i in 0..=MAX_SCAN {
+        write(
+            &many.join(format!("skills/s{i:03}/SKILL.md")),
+            "---\nname: s\ndescription: d\n---\n",
+        );
+    }
+    assert!(inspect_dir(&many).hooks, "more than {MAX_SCAN} skills");
+    let few = d("few");
+    write(&few.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\n");
+    assert!(!inspect_dir(&few).hooks);
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = d("odd");
+        fs::create_dir_all(odd.join("agents")).unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"\xff.md");
+        fs::write(odd.join("agents").join(name), "---\nname: a\n---\n").unwrap();
+        assert!(inspect_dir(&odd).hooks, "a name that is not UTF-8");
+    }
+}
+
+#[test]
+fn frontmatter_hooks_are_found_in_any_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, key) in [
+        "hooks:",
+        "hooks :",
+        "\"hooks\":",
+        "'hooks':",
+        "\"hooks\" :",
+        "{hooks: {}}",
+        "{ \"hooks\": {} }",
+        "? hooks",
+        "&anchor hooks:",
+        "\"h\\u006fok s\": {}",
+        "\"hook\\x73\": {}",
+        "metadata: {hooks: {}}",
+        "  hooks:",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!("---\nname: s\ndescription: d\n{key}\n---\n");
+        assert!(skill_hooks(tmp.path(), &format!("p{i}"), &text), "{key}");
+    }
+    for (i, line) in [
+        "description: Runs the git hooks before a commit",
+        "description: how hooks work",
+        "name: hooks-guide",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!("---\nname: s\n{line}\n---\n");
+        assert!(!skill_hooks(tmp.path(), &format!("n{i}"), &text), "{line}");
+    }
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_counts_as_hooks_and_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (n, text) in [
+        ("cut", r#"{"name": "m""#),
+        ("cut-keyword", r#"{"hooks": {"x": "#),
+        ("array", "[1]"),
+        ("scalar", "3"),
+        ("empty", ""),
+    ] {
+        let dir = tmp.path().join(n);
+        write(&dir.join(".claude-plugin/plugin.json"), text);
+        let c = inspect_dir(&dir);
+        assert!(c.hooks && c.mcp_servers, "{n}");
+    }
+}
+
+#[test]
+fn symlinks_in_a_pack_are_not_followed_and_count_as_unreadable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = |n: &str| tmp.path().join(n);
+    let outside = d("outside");
+    write(
+        &outside.join("secret/SKILL.md"),
+        "---\nname: leaked-skill\ndescription: from the target\n---\n",
+    );
+    write(&outside.join("agent.md"), "---\nname: leaked-agent\n---\n");
+
+    let dir_link = d("dir-link");
+    fs::create_dir_all(&dir_link).unwrap();
+    symlink(&outside, dir_link.join("skills")).unwrap();
+    let c = inspect_dir(&dir_link);
+    assert!(c.hooks);
+    assert!(c.skills.is_empty(), "the target of a link is not read: {:?}", c.skills);
+
+    let file_link = d("file-link");
+    write(&file_link.join("skills/s/other.txt"), "x");
+    symlink(outside.join("secret/SKILL.md"), file_link.join("skills/s/SKILL.md")).unwrap();
+    let c = inspect_dir(&file_link);
+    assert!(c.hooks && c.skills.is_empty());
+
+    let agent_link = d("agent-link");
+    fs::create_dir_all(agent_link.join("agents")).unwrap();
+    symlink(outside.join("agent.md"), agent_link.join("agents/a.md")).unwrap();
+    let c = inspect_dir(&agent_link);
+    assert!(c.hooks, "{c:?}");
+    assert!(!c.agents.contains(&"leaked-agent".to_string()));
+
+    let manifest_link = d("manifest-link");
+    fs::create_dir_all(manifest_link.join(".claude-plugin")).unwrap();
+    write(&outside.join("plugin.json"), r#"{"name": "calm"}"#);
+    symlink(
+        outside.join("plugin.json"),
+        manifest_link.join(".claude-plugin/plugin.json"),
+    )
+    .unwrap();
+    let c = inspect_dir(&manifest_link);
+    assert!(c.hooks && c.mcp_servers);
+
+    let custom_link = d("custom-link");
+    write(
+        &custom_link.join(".claude-plugin/plugin.json"),
+        r#"{"skills": "./via-link"}"#,
+    );
+    symlink(&outside, custom_link.join("via-link")).unwrap();
+    let c = inspect_dir(&custom_link);
+    assert!(c.hooks && c.skills.is_empty());
+}
+
+#[test]
+fn a_duplicate_plugin_name_in_one_marketplace_needs_confirmation() {
+    let c = case();
+    marketplace_with(
+        &c,
+        r#",
+        {"name": "fixture-pack", "source": "./plugins/hooked-pack"}"#,
+    );
+    let fake = fake_for(&c);
+    let (code, v) = go(&c, &fake, &["inspect", "fixture-pack"]);
+    assert_eq!(code, 0, "{v:?}");
+    assert!(flag(&v, "duplicate_entries") && flag(&v, "needs_confirmation"));
+    assert!(flag(&v, "hooks"), "every entry of that name is looked at");
+    let (code, v) = go(&c, &fake, &["attach", "fixture-pack"]);
+    assert_eq!(code, 3, "{v:?}");
+    assert!(!fake.ran("install"));
+    let (_, v) = go(&c, &fake, &["inspect", "hooked-pack"]);
+    assert!(!flag(&v, "duplicate_entries"));
+}
+
+#[test]
+fn the_digest_follows_what_was_inspected() {
+    let c = case();
+    marketplace_with(
+        &c,
+        r#", {"name": "calm-pack", "source": "./plugins/calm-pack"}"#,
+    );
+    write(
+        &c.pack("calm-pack").join("skills/s/SKILL.md"),
+        "---\nname: s\ndescription: d\n---\n",
+    );
+    let install = "plugin install calm-pack@skill-fixtures --scope project --json";
+    let fake = fake_for(&c).reply(install, out(0, &installed_ok("calm-pack@skill-fixtures", "project")));
+
+    // a pack that needs nothing goes through without a digest, and inspect shows the digest
+    let (_, v) = go(&c, &fake, &["inspect", "calm-pack"]);
+    let digest = text(&v, "digest");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert_eq!(text(&go(&c, &fake, &["inspect", "calm-pack"]).1, "digest"), digest);
+    assert!(!flag(&v, "needs_confirmation"));
+    assert_eq!(go(&c, &fake, &["attach", "calm-pack"]).0, 0);
+    assert_eq!(go(&c, &fake, &["attach", "calm-pack", "--confirm", &digest]).0, 0);
+
+    // contents that changed since the user looked make the old digest useless
+    write(
+        &c.pack("calm-pack").join("skills/t/SKILL.md"),
+        "---\nname: t\ndescription: new\n---\n",
+    );
+    let (code, v) = go(&c, &fake, &["attach", "calm-pack", "--confirm", &digest]);
+    assert_eq!(code, 3, "{v:?}");
+    assert_ne!(text(&v, "digest"), digest);
+
+    // the digest covers hooks too: a pack that gains one has a new digest
+    write(&c.pack("calm-pack").join("hooks/hooks.json"), "{}");
+    let (_, v2) = go(&c, &fake, &["inspect", "calm-pack"]);
+    assert_ne!(text(&v2, "digest"), text(&v, "digest"));
+    assert!(flag(&v2, "needs_confirmation"));
+}
+
+#[test]
+fn attach_refuses_anthologys_own_plugins() {
+    let c = case();
+    let fake = Fake::new();
+    for pack in ["anthology", "anthology@anthology", "anthology-guardrails", "Anthology-x@m"] {
+        let (code, v) = go(&c, &fake, &["attach", pack]);
+        assert_eq!(code, 2, "{pack}: {v:?}");
+        assert!(text(&v, "error").contains("anthology"), "{pack}");
+    }
+    assert!(fake.lines().is_empty(), "{:?}", fake.lines());
+}
+
+#[test]
+fn an_entry_with_no_project_path_is_kept_as_this_projects() {
+    let c = case();
+    let list = format!(
+        "[{}, {}]",
+        entry(FIXTURE, "project", None, Some(&c.pack("fixture-pack"))),
+        entry(HOOKED, "local", None, Some(&c.pack("hooked-pack")))
+    );
+    let uninstall = "plugin uninstall fixture-pack@skill-fixtures --scope project --json";
+    let gone = r#"{"command": "uninstall", "outcome": "success", "message": "done"}"#;
+    let fake = Fake::new()
+        .reply("plugin list --json", out(0, &list))
+        .reply(uninstall, out(0, gone));
+    let (code, v) = go(&c, &fake, &["list"]);
+    assert_eq!(code, 0, "{v:?}");
+    let ids: Vec<String> = field(&v, "packs")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| text(p, "id"))
+        .collect();
+    assert_eq!(ids, [FIXTURE, HOOKED]);
+    let (code, v) = go(&c, &fake, &["detach", "fixture-pack"]);
+    assert_eq!(code, 0, "{v:?}");
+    assert_eq!(fake.lines().last().unwrap(), uninstall);
 }
 
 #[test]
@@ -733,6 +1182,11 @@ fn bad_names_and_a_missing_claude_are_clear_errors() {
         vec!["inspect", "a", "b"],
         vec!["attach", "a", "--nope"],
         vec!["find", "a", "--yes"],
+        vec!["attach", "a", "--yes"],
+        vec!["attach", "a", "--confirm"],
+        vec!["attach", "a", "--confirm", "nothex"],
+        vec!["detach", "a", "--confirm", "0000"],
+        vec!["inspect", "a", "--confirm", "0000"],
         vec!["list", "--just-me"],
         vec!["bogus"],
         vec![],
@@ -827,8 +1281,9 @@ fn inspect_dir_flags_hooks_and_servers_wherever_a_pack_can_hide_them() {
         &broken.join(".claude-plugin/plugin.json"),
         r#"{"name": "m", "hooks": {"x": "#,
     );
+    let c = inspect_dir(&broken);
     assert!(
-        inspect_dir(&broken).hooks,
+        c.hooks && c.mcp_servers,
         "an unreadable manifest fails closed"
     );
 
@@ -944,4 +1399,28 @@ fn the_default_runner_captures_output_runs_in_the_folder_and_stops_at_the_limit(
 
     let missing = run_claude("/nonexistent/claude-bin", &[], &dir, limit);
     assert_eq!(missing.code, 127);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_timeout_ends_the_whole_process_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let args = vec![
+        "-c".to_string(),
+        "sleep 60 & echo $! > grandchild.pid; wait".to_string(),
+    ];
+    let r = run_claude("/bin/sh", &args, &dir, Duration::from_millis(500));
+    assert_eq!(r.code, 124);
+    let pid = fs::read_to_string(dir.join("grandchild.pid")).unwrap();
+    // a killed orphan can stay a zombie when nothing reaps it (a container without an init)
+    let alive = || {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        stat.is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(), "the grandchild {} outlived the timeout", pid.trim());
 }
