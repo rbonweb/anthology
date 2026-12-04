@@ -108,17 +108,29 @@ During a long build, the lead tends to run one task at a time when more could st
 
 The report reminder shows at most once every 20 minutes (and, with a ledger, not again for the same number of tasks left), and at most three times in a session. Your own ask is never capped. Neither adds anything to the report of a subagent, or in an embedded host. Both fail open: an error leaves the report or the prompt as it was.
 
+## Dispatch check
+
+Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. It does nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and it never blocks a dispatch.
+
+- **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for planning and research", with the marker below. An error result carries no such line, since it does not say the agent ran.
+- **A model the agent already has.** A `model` that spells the same as the agent's own model is the model the agent would use anyway, so the parameter is dropped and the call is otherwise the same, with no note. Only the spelling is compared: a full model id for the same model is left as written.
+- **A general-purpose agent for an Anthology job.** When the `subagent_type` is `general-purpose`, `claude` or left out, and the description starts with the plain job of an installed Anthology agent (fix a bug, implement or build a named thing, review a diff or branch, write or update the docs, find where something is, watch CI or merge a PR), the dispatch runs as written. The result carries one line naming the agent to use next time. Only the description is read, never the prompt. A description with research, planning or design wording, or one with a "not", "never", "only" or "don't" before the verb, gets no note.
+- **Keeping a model.** Put `[keep model]` in the description and the first two rules leave the `model` as written. Use it when you asked for that model.
+
+The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A rewrite happens only when the agent's own model is `sonnet` or `haiku`. A type that is not `anthology:<name>`, an agent file that cannot be read, or any other error leaves the call as it was. Other fields of the call (`run_in_background`, `isolation`, `name` and the rest) are never changed.
+
 ## Switches
 
 Set these in the environment, for example in the `env` block of `~/.claude/settings.json`, and restart the session.
 
 | Switch | Effect |
 |---|---|
-| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking, the quiet check and the parallel work reminder |
+| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking, the quiet check, the parallel work reminder and the dispatch check |
 | `ANTHOLOGY_DELEGATION=0` | Turns off strict delegation (for one approved repo only: `{"delegation": false}` in its `.claude/anthology.json`, see [Your own agents and skills](agents.md#your-own-agents-and-skills)) |
 | `ANTHOLOGY_AFTERWORK=0` | Turns off the after-work check |
 | `ANTHOLOGY_SECRET_MASK=0` | Turns off secret masking of Bash output |
 | `ANTHOLOGY_NUDGE=0` | Turns off the parallel work reminder |
+| `ANTHOLOGY_DISPATCH_CHECK=0` | Turns off the dispatch check |
 | `ANTHOLOGY_CHECK_GATE=0` | Turns off the quiet check (every scheduled check prompt then reaches the lead) |
 | `ANTHOLOGY_SLOP_GATE=0` | Turns off the slop gate (see [The slop gate](slop-gate.md)) and its part of the after-work check |
 | `ANTHOLOGY_HOST_MODE=full` | Opts back in when another program drives the session (see [Host mode](agents.md#host-mode)) |
