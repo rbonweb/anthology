@@ -1403,12 +1403,34 @@ fn writes_file(r: &Redirect) -> bool {
     (r.op.starts_with('>') || r.op.starts_with("&>")) && !dup
 }
 
+/// Audit 2 (L): `entry` is exactly `bash -n FILE` (or `sh`, `dash`, `zsh`): a syntax check, which reads the file
+/// and runs nothing. Proven in bash 5.2, dash and zsh 5.9: the file's substitutions, traps and commands do not
+/// run, and neither does a `BASH_ENV` or `ZDOTDIR` startup file. Narrow on purpose: the shell is the bare name
+/// (a program written to `./bash` is not it), the words are the program, the one flag `-n` and one file name
+/// with no leading `-` or `+`, with no prefix word before the program (`env`, `BASH_ENV=x`), and at most
+/// output redirects. `-ni`, `-n -i` (an interactive shell ignores `-n`), `-nx`, `-o noexec`, `-c`, `--`, a
+/// second file, a file written before `-n` (`bash s.sh -n` runs it) and `fish`, `ksh` are not this.
+fn syntax_check(entry: &Entry) -> bool {
+    matches!(entry.prog.as_str(), "bash" | "sh" | "dash" | "zsh")
+        && entry.raw.len() == 3
+        && entry.raw[0] == entry.prog
+        && entry.prog_path == entry.prog
+        && entry.args.len() == 2
+        && entry.args[0] == "-n"
+        && !entry.args[1].is_empty()
+        && !entry.args[1].starts_with(['-', '+'])
+        && entry.redirs.iter().all(output_redirect)
+}
+
 /// `runs_written_file`: the words of consumer `entry` that may name a file it runs. A shell given a script file
 /// (`sh x.sh 1 2`) and `source x.sh 1 2` run only that file, so the words after it, its positional parameters,
 /// do not count (G0-FP); every other consumer's arguments do (`sh -c ... _ x.sh`, `sudo -s`).
 fn run_words(entry: &Entry) -> &[String] {
     let args = entry.args.as_slice();
     let prog = entry.prog.as_str();
+    if syntax_check(entry) {
+        return &[];
+    }
     if SHELLS.contains(&prog) {
         let parsed = shell_parse(prog, args, 0);
         if parsed.mode == ShellMode::File {
@@ -4521,6 +4543,19 @@ pub(crate) fn unseen_values(entries: &[Entry]) -> bool {
         matches!(e.prog.as_str(), "read" | "mapfile" | "readarray" | "select")
             || e.raw.iter().any(|w| is_assignment(w) && code(w))
             || (matches!(e.prog.as_str(), "set" | "printf") && e.args.iter().any(code))
+    })
+}
+
+/// Audit 2 (L): a word of some command names a way to make zsh read `time` as a program instead of the
+/// reserved word: `disable -r time`, an alias (`alias time=sh`, `aliases[time]=sh`, `unalias`), or `reswords`.
+/// A text match over every word of every entry, wrappers included (`builtin disable`, `command alias`): it
+/// over-blocks a command that only prints such a word, which is the safe side.
+pub(crate) fn time_demoted(entries: &[Entry]) -> bool {
+    entries.iter().any(|e| {
+        e.raw.iter().any(|w| {
+            let w = pystr::lower(w);
+            w.contains("disable") || w.contains("alias") || w.contains("reswords")
+        })
     })
 }
 
