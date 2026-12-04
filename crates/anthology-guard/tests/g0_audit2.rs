@@ -341,4 +341,3 @@ fn a_function_named_like_the_shell_runs_the_written_file_in_a_real_shell() {
         assert!(mark.exists(), "the function did not run the file");
     }
 }
-
