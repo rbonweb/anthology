@@ -1926,6 +1926,11 @@ pub(crate) struct Ctx<'a> {
     /// Carve-out (d): the host variables read through, by name (`read_path_vars`); the analysis stands
     /// only when the whole command is plain (`path_vars_allowed`).
     pub(crate) path_var_used: BTreeMap<String, PathValue>,
+    /// Audit 2 (L): the `Segment::single` of the segment `add_one` is about to add.
+    seg_single: Vec<bool>,
+    /// Audit 2 (L): a `(` after the plain reserved word `time` was read as a subshell (`LexInfo::time_group`);
+    /// the analysis is too complex when a word of the command names `disable` or an alias (`time_demoted`).
+    pub(crate) time_group: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -1978,6 +1983,8 @@ impl<'a> Ctx<'a> {
             integer_stop: None,
             path_vars: None,
             path_var_used: BTreeMap::new(),
+            seg_single: Vec::new(),
+            time_group: false,
         }
     }
 
@@ -2115,6 +2122,10 @@ impl<'a> Ctx<'a> {
             .filter(|r| writes_file(r))
             .map(|r| r.target.as_str())
             .collect();
+        // `bash -n FILE` after writing FILE stays too complex (audit 2, task L): a carve-out for it was bypassed
+        // three times in review (rebinding the shell's name by a function, `path=(...)`, `fpath`, or an
+        // expansion in the words of a writer that sets `PATH`). Nothing in the words of a command can be
+        // trusted to leave the name `bash` alone.
         !written.is_empty()
             && consumers.iter().any(|&c| {
                 run_words(&self.entries[c])
@@ -2313,6 +2324,7 @@ impl<'a> Ctx<'a> {
             return;
         }
         self.unproven |= info.unproven;
+        self.time_group |= info.time_group;
         self.plain = !(lexed.lenient || info.nested_lenient) && plain_text(text, &lexed.segments);
         self.parens = info.parens || lexed.lenient || info.nested_lenient;
         self.arith_texts.extend(info.arith_texts);
@@ -2340,6 +2352,7 @@ impl<'a> Ctx<'a> {
             let group = ids.get(&seg.group).copied().unwrap_or(GroupId(u32::MAX));
             self.arith = seg.arith;
             self.seg_unseen_subst = seg.unseen_subst;
+            self.seg_single = seg.single;
             self.braces = seg.braces;
             self.quoted_braces = seg.quoted_braces;
             self.holders = seg_holders;
@@ -3072,6 +3085,7 @@ impl<'a> Ctx<'a> {
     ) -> Option<usize> {
         let arith = std::mem::take(&mut self.arith);
         self.unseen_substituted |= std::mem::take(&mut self.seg_unseen_subst);
+        let single = std::mem::take(&mut self.seg_single);
         let holders = std::mem::take(&mut self.holders);
         let had_holders = !holders.is_empty();
         let subst = std::mem::take(&mut self.subst);
@@ -3445,6 +3459,7 @@ impl<'a> Ctx<'a> {
                 cwd: cwd.clone(),
                 group,
                 opaque: Vec::new(),
+                single: Vec::new(),
             });
         }
         let mut opaque: Vec<Opaque> = Vec::new();
@@ -3524,6 +3539,7 @@ impl<'a> Ctx<'a> {
             group,
             code,
             opaque,
+            single,
         });
         let e = self.entries.len() - 1;
         if positional_use {
@@ -4308,7 +4324,9 @@ pub(crate) fn evaluates_values(entries: &[Entry], arith: bool) -> bool {
             || fed_names
             || e.raw.iter().enumerate().any(|(k, w)| {
                 if plain_args && k >= first_arg {
-                    expansion_evaluates(w)
+                    // audit 2 (L): a word written only in single quotes has no expansion, and these programs
+                    // do not read an argument as a name or an expression (`jq '$m[.id]'`: a jq variable)
+                    !e.single.get(k).copied().unwrap_or(false) && expansion_evaluates(w)
                 } else {
                     evaluating_word(w)
                 }
@@ -4507,6 +4525,19 @@ pub(crate) fn unseen_values(entries: &[Entry]) -> bool {
         matches!(e.prog.as_str(), "read" | "mapfile" | "readarray" | "select")
             || e.raw.iter().any(|w| is_assignment(w) && code(w))
             || (matches!(e.prog.as_str(), "set" | "printf") && e.args.iter().any(code))
+    })
+}
+
+/// Audit 2 (L): a word of some command names a way to make zsh read `time` as a program instead of the
+/// reserved word: `disable -r time`, an alias (`alias time=sh`, `aliases[time]=sh`, `unalias`), or `reswords`.
+/// A text match over every word of every entry, wrappers included (`builtin disable`, `command alias`): it
+/// over-blocks a command that only prints such a word, which is the safe side.
+pub(crate) fn time_demoted(entries: &[Entry]) -> bool {
+    entries.iter().any(|e| {
+        e.raw.iter().any(|w| {
+            let w = pystr::lower(w);
+            w.contains("disable") || w.contains("alias") || w.contains("reswords")
+        })
     })
 }
 

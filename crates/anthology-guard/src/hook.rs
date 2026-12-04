@@ -234,7 +234,13 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -
     if stop.is_none() && command.is_some_and(subscript_substitution) {
         add(SUBSCRIPT_HINT);
     }
+    // audit 2 (L): a `(` after `time` that stayed too complex: say why, not "the program comes from a variable"
+    let time = command.is_some_and(time_paren);
+    if time {
+        add(TIME_HINT);
+    }
     match cause {
+        Some(Opaque::DynamicCommandWord) if time => {}
         Some(Opaque::DynamicCommandWord) => add(PROGRAM_HINT),
         Some(Opaque::Eval | Opaque::ShellScriptFromExpansion) => add(QUOTED_SCRIPT_HINT),
         Some(Opaque::Source) => add(SOURCE_HINT),
@@ -438,6 +444,35 @@ fn unquoted_glob_paren(command: &str) -> bool {
         }
     }
     false
+}
+
+/// Audit 2 (L): added to the `(G0)` line when a `(` follows the word `time` (quoted or not) and the command is
+/// still too complex. Only a plain `time` alone before the `(` is a subshell; every other spelling lets zsh read
+/// the `(...)` as a glob group among the program's arguments.
+pub const TIME_HINT: &str = ". A `(` after `time` is a subshell only when `time` is written plain, is the \
+     first word of its command and the `(` follows it directly (`time (cmd)`); `'time' (...)`, `A=1 time \
+     (...)` and `time -p (...)` make it a zsh glob group, and so does any `disable` or alias in the command. \
+     Write `time (cmd)` on its own, or run `cmd` without `time`";
+
+/// `command` holds the word `time`, with or without quotes around it, then blanks, then a `(`. A hint only.
+fn time_paren(command: &str) -> bool {
+    let b = command.as_bytes();
+    command.match_indices("time").any(|(k, _)| {
+        let word = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'/');
+        let before = k.checked_sub(1).map(|j| b[j]);
+        // after the word: closing quotes, blanks, an optional `-p`, blanks, then the `(`
+        let skip = |mut at: usize, set: &[u8]| {
+            while b.get(at).is_some_and(|c| set.contains(c)) {
+                at += 1;
+            }
+            at
+        };
+        let mut at = skip(skip(k + 4, b"'\""), b" \t");
+        if b[at..].starts_with(b"-p") {
+            at = skip(at + 2, b" \t");
+        }
+        !before.as_ref().is_some_and(word) && b.get(at) == Some(&b'(')
+    })
 }
 
 /// `command` holds a `[` followed, before the next `]`, by a backtick or `$(`. A text scan of the whole
