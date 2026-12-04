@@ -16,7 +16,7 @@
 #[path = "support/gd.rs"]
 mod gd;
 
-use anthology_guard::{TOO_COMPLEX, Verdict, check};
+use anthology_guard::{Verdict, check};
 
 use gd::bash;
 
@@ -53,9 +53,9 @@ fn psql_with_a_column_separator_and_quoted_sql_is_data() {
         &[
             r#"docker exec c psql -U u -d d -At -F ' | ' -c "select to_char(created_at,'HH24') from cubes""#,
             r#"docker exec c psql -F ' | ' -c "select 1""#,
-            r#"docker exec c psql -F '|' -c "select 1""#,
-            r#"docker exec c psql --field-separator ';' -c "select 'a(b)'""#,
-            r#"docker exec -i c psql -F ' | ' -c "select 1" 2>&1 | head -5"#,
+            r#"docker exec c psql -F '|' -c "select to_char(c,'H') from t""#,
+            r#"docker exec c psql --field-separator , -c "select to_char(c,'H') from t""#,
+            r#"docker exec -i c psql -F ' | ' -c "select to_char(c,'H') from t" 2>&1 | head -5"#,
         ],
         Verdict::Allow,
     );
@@ -65,19 +65,20 @@ fn psql_with_a_column_separator_and_quoted_sql_is_data() {
 fn psql_with_a_column_separator_and_a_command_among_its_values_still_blocks() {
     // a separator that is not plain text, or a value that makes psql start a program, keeps the old reading
     assert_none_allowed(&[
-        r#"docker exec c psql -F ' | ' -c '\! npx playwright install'"#,
-        r#"docker exec c psql -F ' | ' -c "select 1" -c '\! npx playwright install'"#,
-        r#"docker exec c psql -F '$(npx playwright install)' -c "select 'a(b)'""#,
-        r#"docker exec c psql -F '\!npx' -c "select 'a(b)'""#,
-        r#"docker exec c psql -F '`npx playwright install`' -c "select 'a(b)'""#,
-        r#"docker exec c psql -F $x -c "select 'a(b)'""#,
-        r#"docker exec c psql -F ' | ' -c "select 'a(b)'" -o '|npx playwright install'"#,
-        r#"docker exec c psql -F -c "select 'a(b)'""#,
+        r#"docker exec c psql -F ' | ' -c '\! agent-browser open x'"#,
+        r#"docker exec c psql -F ' | ' -c "select 1" -c '\! agent-browser open x'"#,
+        r#"docker exec c psql -F ' | ' -c "select to_char(c,'H') from t" -c '\! agent-browser open x'"#,
+        r#"docker exec c psql -F '$(id)' -c "select to_char(c,'H') from t""#,
+        r#"docker exec c psql -F '\!id' -c "select to_char(c,'H') from t""#,
+        r#"docker exec c psql -F '`id`' -c "select to_char(c,'H') from t""#,
+        r#"docker exec c psql -F $x -c "select to_char(c,'H') from t""#,
+        r#"docker exec c psql -F ' | ' -c "select to_char(c,'H') from t" -o '|agent-browser open x'"#,
+        r#"docker exec c psql -F -c "select to_char(c,'H') from t""#,
     ]);
-    // the SQL itself beside a program in another segment
+    // a program in another segment
     assert_none_allowed(&[
-        r#"docker exec c psql -F ' | ' -c "select 1"; npx playwright install"#,
-        r#"docker exec c psql -F ' | ' -c "select 1" | npx playwright install"#,
+        r#"docker exec c psql -F ' | ' -c "select 1"; agent-browser open x"#,
+        r#"docker exec c psql -F ' | ' -c "select 1" | agent-browser open x"#,
     ]);
 }
 
@@ -102,19 +103,21 @@ fn grep_through_docker_exec_beside_a_shell_or_another_program_still_blocks() {
     // a shell inside the container, a program written after grep, an expansion among the words, an option the
     // reading does not know: each keeps the script reading, where the marker program or the shape blocks
     assert_none_allowed(&[
-        r#"docker exec c sh -c 'npx playwright install'"#,
-        r#"docker exec c bash -cE 'npx playwright install'"#,
-        r#"docker exec c grep -c x f; npx playwright install"#,
-        r#"docker exec c grep -c x f && docker exec c sh -c 'npx playwright install'"#,
-        r#"docker exec c grep -c x f | sh -c 'npx playwright install'"#,
-        r#"docker exec c grep -c $(npx playwright install) f"#,
-        r#"docker exec c grep -c `npx playwright install` f"#,
-        r#"docker exec c grep -c "$x" f"#,
-        r#"docker exec c grep -c x -e 'a(b)' -c 'npx playwright install'"#,
-        r#"docker exec c /bin/sh -c 'npx playwright install'"#,
-        r#"docker exec c GREP -c 'npx playwright install'"#,
-        r#"docker exec c grep x f -c sh -c 'npx playwright install'"#,
-        r#"docker exec -e LD_PRELOAD=x c grep -c 'npx playwright install' f"#,
+        r#"docker exec c sh -c 'agent-browser open x'"#,
+        r#"docker exec c bash -cE 'agent-browser open x'"#,
+        r#"docker exec c grep -c x f; agent-browser open x"#,
+        r#"docker exec c grep -c x f && docker exec c sh -c 'agent-browser open x'"#,
+        r#"docker exec c grep -c x f | sh -c 'agent-browser open x'"#,
+        r#"docker exec c grep -c $(agent-browser open x) f"#,
+        r#"docker exec c grep -c `agent-browser open x` f"#,
+        r#"docker exec c grep -c x -e 'a(b)' -c 'agent-browser open x'"#,
+        r#"docker exec c /bin/sh -c 'agent-browser open x'"#,
+        r#"docker exec c GREP -c 'agent-browser open x'"#,
+        // a shell word among grep's words ends the data reading, so the `-c` after it is a script again
+        r#"docker exec c grep x f -c sh -c 'agent-browser open x'"#,
+        r#"docker exec -e LD_PRELOAD=x c grep -c 'agent-browser open x' f"#,
+        r#"docker exec c grep -c x --include '*.log' -c 'agent-browser open x'"#,
+        r#"docker exec c grep -c "$x" f -c 'agent-browser open x'"#,
         r#"docker run c grep -cE "^(ok|not ok)" f"#,
     ]);
 }
@@ -160,6 +163,33 @@ fn time_with_a_quoted_spelling_or_a_demoting_command_still_blocks() {
         "time ('npx' playwright install)",
         "time (ls (a|b))",
     ]);
+}
+
+#[test]
+fn a_time_paren_that_stays_blocked_says_why_not_that_the_program_is_a_variable() {
+    use anthology_guard::{PROGRAM_HINT, TIME_HINT, decide};
+    use anthology_pycompat::json::{self, Map, PY_DEFAULT, Value};
+    for command in [
+        "time -p (ls)",
+        "'time' (ls)",
+        "A=1 time (ls)",
+        "time (ls) (a|b)",
+    ] {
+        let mut m = Map::new();
+        m.insert("tool_name".into(), Value::Str("Bash".into()));
+        m.insert(
+            "tool_input".into(),
+            gd::obj(&[("command", Value::Str(command.into()))]),
+        );
+        let got = decide(
+            json::dumps(&Value::Object(m), &PY_DEFAULT).as_bytes(),
+            gd::HOME,
+            false,
+        );
+        assert_eq!(got.code, 2, "{command:?}");
+        assert!(got.stderr.contains(TIME_HINT), "{command:?}: {}", got.stderr);
+        assert!(!got.stderr.contains(PROGRAM_HINT), "{command:?}: {}", got.stderr);
+    }
 }
 
 #[test]
@@ -285,10 +315,4 @@ fn bash_n_leaves_the_marker_unwritten_in_a_real_shell() {
     assert!(!mark.exists(), "bash -n ran a command");
     run(&["s.sh", "-n"], false);
     assert!(mark.exists(), "the control run (bash s.sh -n) did not run the script");
-}
-
-/// The message of a still-blocked `time (...)` names the cause.
-#[test]
-fn the_g0_text_is_the_too_complex_line() {
-    let _ = TOO_COMPLEX;
 }
