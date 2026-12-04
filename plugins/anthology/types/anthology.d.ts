@@ -13,6 +13,14 @@ declare module 'claude-code' {
        * `ledger` is the SDD ledger path it was about, `pending` the tasks left then, `at` epoch ms.
        */
       nudge: { ledger: string; pending: number; at: number }
+      /** parallel work reminder: how many main-session agent reports this session has had */
+      reports: { n: number }
+      /**
+       * quiet check (hooks/mods/quietcheck.ts): the fingerprint of what the last scheduled check
+       * watched (busy agents, open PRs, the ledger's last line), so a check with the same one is
+       * dropped. `at` is epoch ms.
+       */
+      check: { fingerprint: string; at: number }
       /**
        * alerts and status pane (hooks/mods/alerts.tsx): what the pane draws. A pane reads it while
        * it draws, so a write redraws it, and a hot reload keeps it. Times are epoch milliseconds.
