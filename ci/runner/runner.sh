@@ -65,6 +65,7 @@ case ${1:-} in
             -e "ANTHOLOGY_DOCKER_CPUS=$cpus" \
             -e "ANTHOLOGY_DOCKER_MEMORY=$memory" \
             -e "ANTHOLOGY_PERF_FACTOR=$perf_factor" \
+            -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$image" run
         ;;
     stop)

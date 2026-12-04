@@ -281,6 +281,7 @@ fn go(args: &[&str], rig: &Rig) -> Session {
         .env_remove("ANTHOLOGY_DOCKER_CPUS")
         .env_remove("ANTHOLOGY_DOCKER_MEMORY")
         .env_remove("ANTHOLOGY_PERF_FACTOR")
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .env_remove("CI")
         .envs(rig.env.iter().copied());
     for (on, var) in [
@@ -620,6 +621,35 @@ fn the_perf_factor_reaches_the_cargo_process_in_a_run_and_in_a_session() {
     assert_eq!(
         container_env(&exec.calls[0], "ANTHOLOGY_PERF_FACTOR"),
         Some("2")
+    );
+}
+
+#[test]
+fn the_dev_profile_debug_level_reaches_the_cargo_process() {
+    // The dedicated runners build four target folders on one disk; no debug info keeps each a
+    // fraction of the size. cargo runs under `env -i`, so the script has to name the variable.
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("CARGO_PROFILE_DEV_DEBUG", "0"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "CARGO_PROFILE_DEV_DEBUG"),
+        Some("0")
+    );
+    assert!(
+        script_of(&run.calls[0]).contains(r#"CARGO_PROFILE_DEV_DEBUG="$CARGO_PROFILE_DEV_DEBUG""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let unset = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&unset.calls[0], "CARGO_PROFILE_DEV_DEBUG"),
+        Some("")
     );
 }
 

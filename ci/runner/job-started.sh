@@ -33,6 +33,23 @@ docker ps -q | while read -r id; do
     esac
 done
 
+# The four runners keep their build folders (target volumes) on one disk, and a debug build grows
+# a folder by tens of GB. When less than ANTHOLOGY_RUNNER_MIN_FREE_GB (default 25) is free, remove
+# the build volumes that no container uses now. Caches (registry, toolchain, sccache) and runner
+# registrations are never touched; a removed build folder is rebuilt by its next job.
+min_free_gb=${ANTHOLOGY_RUNNER_MIN_FREE_GB:-25}
+free_gb=$(df -Pk "$work" | awk 'NR == 2 { print int($4 / 1048576) }')
+if [ -n "$free_gb" ] && [ "$free_gb" -lt "$min_free_gb" ]; then
+    echo "job-started: ${free_gb} GB free, under ${min_free_gb}: removing idle build volumes" >&2
+    docker volume ls -q --filter dangling=true | while read -r volume; do
+        case $volume in
+            anthology-rust-target-* | anthology-shims-target-* | anthology-atl-target | anthology-atl-release)
+                docker volume rm "$volume" >/dev/null || true
+                ;;
+        esac
+    done
+fi
+
 workspace=$work/anthology/anthology
 if [ -d "$workspace" ]; then
     exec docker run --rm --user 0 --entrypoint find -v "$workspace":/ws "$image" /ws -mindepth 1 -delete

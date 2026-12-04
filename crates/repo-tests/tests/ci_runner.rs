@@ -360,6 +360,8 @@ fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
         "-e ANTHOLOGY_DOCKER_MEMORY=7g",
         // The machine's CPUs are slower than GitHub's: the timing tests stretch their bounds.
         "-e ANTHOLOGY_PERF_FACTOR=2",
+        // Four target folders share one disk: no debug info keeps each small.
+        "-e CARGO_PROFILE_DEV_DEBUG=0",
     ] {
         assert!(run.contains(part), "{part}: {run}");
     }
@@ -585,6 +587,11 @@ fn hook_docker(dir: &Path) -> std::ffi::OsString {
         "docker",
         r#"case "$1" in
     ps) for id in ${PS_IDS-aaa bbb ccc}; do echo "$id"; done ;;
+    volume)
+        case "$2" in
+            ls) for v in ${VOLUMES-}; do echo "$v"; done ;;
+            *) printf '%s\n' "$*" >>"$CALLS" ;;
+        esac ;;
     inspect)
         case "$4:$3" in
             aaa:*Name*) echo /anthology-runner-1 ;;
@@ -596,9 +603,52 @@ fn hook_docker(dir: &Path) -> std::ffi::OsString {
     *) printf '%s\n' "$*" >>"$CALLS" ;;
 esac"#,
     );
+    // `df -Pk DIR`: a header and one line whose fourth column is the free space in KB (FREE_KB).
+    stub(
+        dir,
+        "df",
+        r#"echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+echo "/dev/x 100000000 1 ${FREE_KB-90000000} 1% /srv""#,
+    );
     let mut path = vec![dir.to_path_buf()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     std::env::join_paths(path).unwrap()
+}
+
+#[test]
+fn the_job_hook_frees_idle_build_volumes_only_when_the_disk_is_nearly_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let volumes = "anthology-cargo anthology-rust-target-1 anthology-atl-target \
+                   anthology-shims-target-2 anthology-rustup-abc anthology-runner-1-state \
+                   anthology-sccache other-volume anthology-atl-release";
+    let calls = |free_kb: &str| {
+        let out = hook_command(dir.path(), work.to_str().unwrap())
+            .env("PS_IDS", "")
+            .env("VOLUMES", volumes)
+            .env("FREE_KB", free_kb)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(dir.path().join("calls"));
+        log
+    };
+    // 90 GB free: nothing is removed.
+    assert_eq!(calls("90000000"), "");
+    // 5 GB free: the idle build folders go, and no cache, registration or foreign volume.
+    let log = calls("5000000");
+    let removed: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        removed,
+        [
+            "volume rm anthology-rust-target-1",
+            "volume rm anthology-atl-target",
+            "volume rm anthology-shims-target-2",
+            "volume rm anthology-atl-release",
+        ]
+    );
 }
 
 fn hook_command(dir: &Path, work: &str) -> Command {

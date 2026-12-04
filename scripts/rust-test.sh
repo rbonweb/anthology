@@ -26,7 +26,8 @@
 # ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY (for example 8 and 14g) become the container's
 # --cpus and --memory: the dedicated CI runners (docs/ci-runners.md) set them to split one machine.
 # ANTHOLOGY_PERF_FACTOR (a whole number, default 1) also passes through to cargo: the timing tests
-# multiply their bounds by it, for a machine with slower CPUs than GitHub's.
+# multiply their bounds by it, for a machine with slower CPUs than GitHub's. So does
+# CARGO_PROFILE_DEV_DEBUG (for example 0): the dedicated runners keep four target folders on one disk.
 #
 # The target volume of a checkout (anthology-rust-target-N) is kept for as long as the checkout
 # exists, so that repeated runs from it stay incremental: downloading and rebuilding it costs
@@ -272,6 +273,7 @@ exec runuser -u "$user" -- env -i \
     PATH="$PATH" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
     CARGO_TARGET_DIR=/target ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
     ${ANTHOLOGY_PERF_FACTOR:+ANTHOLOGY_PERF_FACTOR="$ANTHOLOGY_PERF_FACTOR"} \
+    ${CARGO_PROFILE_DEV_DEBUG:+CARGO_PROFILE_DEV_DEBUG="$CARGO_PROFILE_DEV_DEBUG"} \
     ${SCCACHE_ON:+RUSTC_WRAPPER=sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=5G} \
     "$@"
 '
@@ -320,6 +322,7 @@ if [ -n "${ANTHOLOGY_RUST_SESSION:-}" ]; then
     exec docker exec $interactive \
         -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-}" \
         -e ANTHOLOGY_PERF_FACTOR="${ANTHOLOGY_PERF_FACTOR:-}" \
+        -e CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-}" \
         -e RUST_TEST_SCOPE="$scope" \
         -e SCCACHE_ON="$sccache" \
         "$ANTHOLOGY_RUST_SESSION" sh -c "$launch" rust-test "$mode" "$@"
@@ -336,6 +339,7 @@ docker run --rm $interactive \
     ${ANTHOLOGY_DOCKER_MEMORY:+--memory "$ANTHOLOGY_DOCKER_MEMORY"} \
     -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-}" \
     -e ANTHOLOGY_PERF_FACTOR="${ANTHOLOGY_PERF_FACTOR:-}" \
+    -e CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-}" \
     -e RUST_TEST_SCOPE="$scope" \
     -e SCCACHE_ON="$sccache" \
     "${volumes[@]}" \
