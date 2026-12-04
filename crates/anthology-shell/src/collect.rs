@@ -1422,6 +1422,20 @@ fn syntax_check(entry: &Entry) -> bool {
         && entry.redirs.iter().all(output_redirect)
 }
 
+/// Audit 2 (L): `entry` only writes text to a file: the bare program `printf`, `echo` or `cat`, no word before it
+/// (no assignment, no wrapper), its output sent to a literal file (`output_redirect`, at least one that names a
+/// file), nothing else redirected. `printf` must not start with an option (`printf -v path ...` sets a variable,
+/// and in zsh `path` is the command search path). Nothing here defines a function or an alias, sets a name,
+/// links a file, loads a function or runs another program.
+fn inert_writer(entry: &Entry) -> bool {
+    matches!(entry.prog.as_str(), "printf" | "echo" | "cat")
+        && entry.raw.first().is_some_and(|w| *w == entry.prog)
+        && entry.prog_path == entry.prog
+        && !(entry.prog == "printf" && entry.args.first().is_some_and(|a| a.starts_with('-')))
+        && entry.redirs.iter().all(output_redirect)
+        && entry.redirs.iter().any(writes_file)
+}
+
 /// `runs_written_file`: the words of consumer `entry` that may name a file it runs. A shell given a script file
 /// (`sh x.sh 1 2`) and `source x.sh 1 2` run only that file, so the words after it, its positional parameters,
 /// do not count (G0-FP); every other consumer's arguments do (`sh -c ... _ x.sh`, `sudo -s`).
@@ -2141,25 +2155,26 @@ impl<'a> Ctx<'a> {
             .filter(|r| writes_file(r))
             .map(|r| r.target.as_str())
             .collect();
-        // audit 2 (L): a syntax check runs nothing, unless the name `bash` may be bound to something else in this
-        // command (`PATH=.:$PATH`, `hash -p`, an alias, a trap or a file written under the shell's own name)
-        let rebinding = || {
-            entries.iter().any(|&e| {
-                self.entries[e].raw.iter().any(|w| {
-                    w.contains("PATH")
-                        || matches!(
-                            w.as_str(),
-                            "hash" | "alias" | "enable" | "trap" | "eval" | "function" | "emulate"
-                        )
-                })
-            }) || written
+        // audit 2 (L): a syntax check runs nothing, but only when the name of the shell is what it looks like. A
+        // blacklist of ways to rebind it (`PATH`, `hash`, an alias, a function, `path=(...)`, `fpath` and
+        // `autoload`, a symlink) was bypassed three times, so the proof is positive: every entry of the whole
+        // analysis is an inert writer (`inert_writer`) or a syntax check itself, so nothing in the command can
+        // define, link or bind a program, and no file is written under a shell's name
+        let proven = || {
+            // no subshell or other unquoted paren in the text (`self.parens`), no group (`{` and `}` are entries)
+            !self.parens
+                && self
+                    .entries
                 .iter()
-                .any(|t| SHELLS.contains(&prog_name(t).as_str()))
+                .all(|e| inert_writer(e) || syntax_check(e))
+                && !written
+                    .iter()
+                    .any(|t| SHELLS.contains(&prog_name(t).as_str()))
         };
         !written.is_empty()
             && consumers.iter().any(|&c| {
                 let entry = &self.entries[c];
-                if syntax_check(entry) && !rebinding() {
+                if syntax_check(entry) && proven() {
                     return false;
                 }
                 run_words(entry)

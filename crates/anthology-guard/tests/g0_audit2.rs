@@ -153,6 +153,11 @@ fn time_with_a_quoted_spelling_or_a_demoting_command_still_blocks() {
         "alias time=sh\ntime (ls)",
         "builtin disable -r time; time (ls)",
         "time (ls); aliases[time]=sh",
+        // an anonymous function after `time` (zsh runs it with the words that follow its body)
+        "time () { npx $1 $2; } playwright install",
+        "time ( ) { npx $1 $2; } playwright install",
+        "time () { $1 $2; } npx playwright install",
+        "echo a; time () { $1 $2; } npx playwright install",
     ] {
         assert_eq!(verdict(command), Verdict::TooComplex, "{command:?}");
     }
@@ -238,7 +243,8 @@ fn a_syntax_check_of_a_written_script_is_allowed() {
             "printf 'ls\\n' > s.sh; sh -n s.sh",
             "printf 'ls\\n' > s.sh; zsh -n s.sh",
             "printf 'ls\\n' > s.sh; dash -n s.sh",
-            "printf 'ls\\n' > s.sh; bash -n s.sh && echo ok",
+            "printf 'ls\\n' > s.sh; bash -n s.sh && bash -n t.sh",
+            "echo ls > s.sh; cat > t.sh <<'EOF'\nls\nEOF\nbash -n s.sh; zsh -n t.sh",
             "printf 'ls\\n' > s.sh; bash -n s.sh 2>&1",
             "cat > s.sh <<'EOF'\nls\nEOF\nbash -n s.sh",
         ],
@@ -279,7 +285,53 @@ fn a_shell_that_runs_a_written_script_still_blocks_beside_a_syntax_check() {
         "printf 'ls\\n' > s.sh; alias bash=./x; bash -n s.sh",
         "printf 'ls\\n' > s.sh; trap 'sh s.sh' DEBUG; bash -n s.sh",
         "printf 'ls\\n' > s.sh; bash -n < s.sh; bash s.sh",
+        // security review of PR 417 (I1): a function named like the shell runs the file
+        "printf 'ls\\n' > s.sh; bash() { sh \"$2\"; }; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; bash() { source $2; }; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; zsh() { sh \"$2\"; }; zsh -n s.sh",
+        "printf 'ls\\n' > s.sh; function bash { sh \"$2\"; }; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; sh() { command sh \"$2\"; }; sh -n s.sh",
+        "printf 'ls\\n' > s.sh; bash() ( sh \"$2\" ); bash -n s.sh",
+        // I2: zsh's lowercase `path` array is the command search path; a link named like the shell
+        "printf 'ls\\n' > s.sh; ln -s e bash; path=(. /usr/bin); bash -n s.sh",
+        "printf 'ls\\n' > s.sh; path=(. /usr/bin); ln -s e bash; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; printf -v path '%s' .; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; typeset -a path; bash -n s.sh",
+        // I3: a function loaded from `fpath` named like the shell; the file made by another program
+        "printf 'ls\\n' > s.sh; cp s.sh t.sh; fpath=( fp ); autoload -U bash; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; fpath=( fp ); autoload -U bash; bash -n s.sh",
+        // other programs, assignments, groups and subshells beside the writer
+        "printf 'ls\\n' > s.sh; ls; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; x=1; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; { bash -n s.sh; }",
+        "printf 'ls\\n' > s.sh; ( bash -n s.sh )",
+        "printf 'ls\\n' > s.sh; echo hi; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; cat s.sh; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; echo $(ln -s e bash); bash -n s.sh",
     ]);
+}
+
+/// Security review of PR 417 (I1): the function-named-like-the-shell shape runs the written file in a real
+/// shell, so the verdict above is not a false alarm. Needs bash; skipped without it.
+#[test]
+fn a_function_named_like_the_shell_runs_the_written_file_in_a_real_shell() {
+    use anthology_testkit::rt_a::RealTemp;
+    use anthology_testkit::session::write_mode;
+    let tmp = RealTemp::new();
+    let bin = tmp.path.join("bin");
+    let mark = tmp.path.join("ran");
+    write_mode(&bin.join("npx"), "#!/bin/sh\n: > \"$MARK\"\n", 0o755);
+    write_mode(&tmp.path.join("s.sh"), "npx a\n", 0o644);
+    let out = std::process::Command::new("bash")
+        .args(["-c", "bash() { sh \"$2\"; }; bash -n s.sh"])
+        .current_dir(&tmp.path)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("MARK", &mark)
+        .stdin(std::process::Stdio::null())
+        .output();
+    if out.is_ok() {
+        assert!(mark.exists(), "the function did not run the file");
+    }
 }
 
 /// `bash -n` runs nothing: the file's commands, substitutions, traps and process substitutions stay unrun, and

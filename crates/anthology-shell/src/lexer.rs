@@ -928,6 +928,15 @@ impl<'t, 'a> Lexer<'t, 'a> {
                     self.sh.info.unproven |= c == b'(' && self.glob_group(i);
                     self.sh.info.time_group |=
                         c == b'(' && !self.has_word && self.head_time && self.tokens.len() == 1;
+                    // `time () { cmd; } args` is a zsh anonymous function run with `args` after `time`:
+                    // positional parameters the analysis does not put in place (PE-1), so too complex
+                    self.sh.info.unproven |= c == b'('
+                        && !self.has_word
+                        && self.head_time
+                        && self.tokens.len() == 1
+                        && text[i + 1..]
+                            .trim_start_matches([' ', '\t'])
+                            .starts_with(')');
                     self.sh.info.unproven |= c == b'('
                         && !self.has_word
                         && self.tokens.is_empty()
