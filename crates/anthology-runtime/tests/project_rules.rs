@@ -54,10 +54,16 @@ fn an_approved_repo_sends_claude_md_and_the_default_rules_file() {
     write(&repo, DEFAULT_RULES_REL, "use tabs\n");
     let ctx = context(&m.env, &repo, AGENT).unwrap();
     assert!(ctx.starts_with(RULES_HEAD), "{ctx}");
-    assert!(ctx.find("CLAUDE.md") < ctx.find("project-rules.md"), "{ctx}");
+    assert!(
+        ctx.find("CLAUDE.md") < ctx.find("project-rules.md"),
+        "{ctx}"
+    );
     assert!(ctx.ends_with(PRECEDENCE), "{ctx}");
     let lines: Vec<&str> = ctx.lines().collect();
-    assert_eq!(lines[1], format!("- `{}`", repo.join("CLAUDE.md").display()));
+    assert_eq!(
+        lines[1],
+        format!("- `{}`", repo.join("CLAUDE.md").display())
+    );
     assert_eq!(
         lines[2],
         format!("- `{}`", repo.join(DEFAULT_RULES_REL).display())
@@ -120,11 +126,7 @@ fn rules_paths_outside_the_repo_or_odd_are_skipped() {
     write(&outside, "x.md", "not yours\n");
     symlink(outside.join("secret.md"), repo.join("link.md")).unwrap();
     write(&repo, "adir/inner.md", "inside a folder\n");
-    write(
-        &repo,
-        "big.md",
-        &"x".repeat(MAX_RULES_BYTES as usize + 1),
-    );
+    write(&repo, "big.md", &"x".repeat(MAX_RULES_BYTES as usize + 1));
     write(&repo, "a`b.md", "backtick\n");
     write(&repo, "a\nb.md", "newline\n");
     let mut entries: Vec<String> = [
@@ -149,10 +151,7 @@ fn rules_paths_outside_the_repo_or_odd_are_skipped() {
     let list = Value::Array(entries.into_iter().map(Value::Str).collect());
     let mut cfg = json::Map::new();
     cfg.insert("rules".into(), list);
-    config(
-        &repo,
-        &json::dumps(&Value::Object(cfg), &json::PY_DEFAULT),
-    );
+    config(&repo, &json::dumps(&Value::Object(cfg), &json::PY_DEFAULT));
     let files = rules_files(&repo);
     let canon = repo.canonicalize().unwrap();
     assert!(files.iter().all(|f| f.starts_with(&canon)), "{files:?}");
@@ -236,7 +235,10 @@ fn the_hook_output_is_one_subagent_start_object() {
         inner.get("hookEventName").and_then(Value::as_str),
         Some("SubagentStart")
     );
-    let ctx = inner.get("additionalContext").and_then(Value::as_str).unwrap();
+    let ctx = inner
+        .get("additionalContext")
+        .and_then(Value::as_str)
+        .unwrap();
     assert!(ctx.starts_with(RULES_HEAD), "{ctx}");
     assert_eq!(inner.len(), 2);
 }
@@ -321,7 +323,10 @@ fn write_setting_keeps_other_keys_and_refuses_a_non_object() {
     // A file that is not an object is refused and left alone.
     for bad in ["[1]", "not json", "3"] {
         fs::write(&file, bad).unwrap();
-        assert!(write_setting(&repo, RULES_KEY, rules.clone()).is_err(), "{bad}");
+        assert!(
+            write_setting(&repo, RULES_KEY, rules.clone()).is_err(),
+            "{bad}"
+        );
         assert_eq!(read(&file), bad);
     }
 }

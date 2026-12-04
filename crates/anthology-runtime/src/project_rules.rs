@@ -50,7 +50,10 @@ fn is_odd(c: char) -> bool {
 /// The entries `rules` names: the default file when the key is absent, nothing when it is not an
 /// array, and the strings of an array otherwise.
 fn entries(repo: &Path) -> Vec<String> {
-    match project::config(repo).as_ref().and_then(|c| c.get(RULES_KEY)) {
+    match project::config(repo)
+        .as_ref()
+        .and_then(|c| c.get(RULES_KEY))
+    {
         None => vec![DEFAULT_RULES_REL.to_string()],
         Some(Value::Array(items)) => items
             .iter()

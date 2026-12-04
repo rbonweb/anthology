@@ -216,7 +216,10 @@ fn only_the_anthology_plugin_names_a_shipped_mods_module() {
 #[test]
 fn the_hook_events_are_the_pinned_ones() {
     let want: [(&str, &[&str]); 2] = [
-        ("anthology", &["SessionStart", "SubagentStart", "PreToolUse"]),
+        (
+            "anthology",
+            &["SessionStart", "SubagentStart", "PreToolUse"],
+        ),
         ("anthology-guardrails", &["SessionStart", "PreToolUse"]),
     ];
     for (plugin, events_want) in want {

@@ -100,11 +100,7 @@ fn it_calls_the_subagent_start_subcommand() {
     each_shell("subagent start, argv", |sh| {
         let sb = installed("printf '{\"args\":\"%s\"}\\n' \"$*\"; cat >/dev/null");
         let run = sb.run(sh, HOOK, &[], INPUT);
-        assert_eq!(
-            run.out(),
-            "{\"args\":\"hook subagent-start\"}\n",
-            "{sh:?}"
-        );
+        assert_eq!(run.out(), "{\"args\":\"hook subagent-start\"}\n", "{sh:?}");
     });
 }
 
