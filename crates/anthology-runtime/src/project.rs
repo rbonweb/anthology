@@ -491,7 +491,11 @@ pub fn section(repo: &Path, config: &Path, choice: &AgentChoice) -> Option<Strin
         AgentChoice::Project => CHOICE_PROJECT,
         AgentChoice::PerJob(_) => CHOICE_PER_JOB,
     };
-    let mut lines = vec![HEADING.to_string(), choice_line.to_string(), FRAMING.to_string()];
+    let mut lines = vec![
+        HEADING.to_string(),
+        choice_line.to_string(),
+        FRAMING.to_string(),
+    ];
     if let AgentChoice::PerJob(pairs) = choice {
         lines.extend(
             pairs
@@ -594,7 +598,10 @@ mod tests {
         ] {
             assert_eq!(choice(odd), None, "{odd}");
         }
-        assert_eq!(agent_choice_in(Path::new("/nonexistent-anthology-repo")), None);
+        assert_eq!(
+            agent_choice_in(Path::new("/nonexistent-anthology-repo")),
+            None
+        );
     }
 
     #[test]
