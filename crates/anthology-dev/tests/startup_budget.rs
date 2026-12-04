@@ -375,18 +375,19 @@ mod lead_extras {
             BUDGET,
             [
                 ("researcher", 59014),
-                ("architect", 24789), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M)
-                ("implementer", 27601), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
-                ("debugger", 23774), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
+                ("architect", 25134), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M); +345 skill discovery sentence (attachable skills, 2026-12-04)
+                ("implementer", 27946), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
+                ("debugger", 24119), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("reviewer", 37538), // measured 32641, copy plan 2026-11-28
                 ("scout", 8442), // GC-13 5944, plus the Shell section; +393 credential path rule, +86 US English line (owner, 2026-11-28); +551 audit B; +128 still-running wait line (audit 2 M)
                 ("docs-writer", 56465),
                 ("ui-designer", 72886),
-                ("ui-reviewer", 66537), // +551 audit B
+                ("ui-reviewer", 66882), // +551 audit B; +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("product-planner", 63990),
                 ("marketer", 72817),
                 ("blog-writer", 73948),
-                ("ops", 10708), // measured 9311, new agent, audit 2 task N
+                ("ops", 10708),        // measured 9311, new agent, audit 2 task N
+                ("specialist", 32619), // measured 28364: the implementer's Startup and preloads plus the specialist rules (attachable skills, 2026-12-04)
             ]
         );
     }
