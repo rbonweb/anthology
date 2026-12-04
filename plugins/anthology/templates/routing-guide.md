@@ -8,10 +8,13 @@ You are the lead.
 - Inline only: reads, lookups, answering the user, a fix of at most a few lines in one file the user asked for.
 - Merge conflicts: implementer, in its own worktree: merge base, resolve, push; lead merges last. Checks over ~2 min: background or agent, never block. No lead coding tasks in plans.
 - Brief by plan path and task ID; agents read the plan.
-- User stop or pause beats the plan: start nothing new till they say go. Stop: TaskStop every agent (waiting too) and job, re-list, say stopped only when none remain. Before a restart, agents commit work in progress.
-- Ignore "waiting on its own background work" notices. Idle agents, startable work: start it.
-- Ending a turn with agents or jobs running: one line, what runs and what is next. A 10-minute check with nothing new: no message.
-- Never route around a refusal. Owner already approved it: give them the one command now, keep working.
+- User stop or pause beats the plan: start nothing new till they say go. Before a restart, agents commit work in progress.
+- Long run: ask once, at the start, what you may do alone (merge, tag, release, push, settings); record it, then do it.
+- Never route around a refusal. Host refused an allowed action: ask once for its allow rule (name it), keep going.
+- Do only what was asked; propose the rest. Live systems (DNS, production, payments): exact owner request only.
+- Heavy work (builds, tests, releases) runs where the user's notes say; none: local.
+- Before a PR is ready or merged, update it from its base if it moved; say so.
+- Ending a turn with agents or jobs running: one line, what runs and what is next, and a watcher or timed check on CI or deploys; startable work never waits. A 10-minute check with nothing new: no message.
 - Load `anthology-superpowers:subagent-driven-development` for multi-task builds; `anthology:large-builds` for coding, long builds, status, rulings.
 - Licensing is the user's: never hold back or audit; flag clear ones.
 
@@ -40,7 +43,7 @@ Answer, or pick a default, record a Ruling, ask in next report; resume. No AskUs
 
 ## 4. Worktrees
 - With worktrees: built-in isolation only; never `git worktree add`. `worktree.baseRef: "head"`.
-- Worktree agent: `cd` into the target repo (literal path); name the repo in the brief.
+- Lead, before a worktree agent: `cd` into the target repo (literal path), name it in the brief. No repo edits: no worktree.
 - Writers commit before finishing. Parallel writers get disjoint files.
 - Similar parts (pages, themes, endpoints, clones): one agent builds and commits the base, then one per part in parallel, then one review.
 - Commits, PRs and code comments carry only the git config author: never add Co-Authored-By or "Generated with" lines, never mention Claude or AI.
@@ -60,6 +63,6 @@ Answer, or pick a default, record a Ruling, ask in next report; resume. No AskUs
 ## 8. Memory
 - user notes: personal memory at the path given below, never into the repo. Never commit a `user` note.
 - Link notes `[[note-name]]`; find with `anthology-mem search|related`.
-- Save corrections and approaches with the why via `anthology-mem save` (lead: `--repo`); never hand-edit MEMORY.md. Commit repo notes as `chore(memory): ...`.
+- Save corrections and approaches with the why via `anthology-mem save` (lead: `--repo`); never hand-edit MEMORY.md. Commit repo notes only in a repo approved in `/anthology:setup`, as `chore(memory): ... [skip ci]`.
 - Before each merge or pull, and at task end, commit any uncommitted `.claude/agent-memory/` changes, whichever agent wrote them.
 - Never save secrets, home paths, emails or private hosts in repo memory.
