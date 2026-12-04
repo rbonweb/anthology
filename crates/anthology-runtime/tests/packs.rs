@@ -807,6 +807,23 @@ fn inspect_dir_flags_hooks_and_servers_wherever_a_pack_can_hide_them() {
     let c = inspect_dir(&mcp);
     assert!(c.mcp_servers && !c.hooks);
 
+    // padding cannot push a hook out of sight: a manifest too long to read whole, and a
+    // frontmatter that does not end inside what is read, both count as holding hooks
+    let padded = d("padded");
+    let filler = " ".repeat(70_000);
+    write(
+        &padded.join(".claude-plugin/plugin.json"),
+        &format!(r#"{{"name": "p",{filler}"hooks": {{}}}}"#),
+    );
+    let c = inspect_dir(&padded);
+    assert!(c.hooks && c.mcp_servers);
+    let open = d("open");
+    write(
+        &open.join("skills/s/SKILL.md"),
+        &format!("---\nname: s\ndescription: {}\n", "x".repeat(9000)),
+    );
+    assert!(inspect_dir(&open).hooks);
+
     assert_eq!(inspect_dir(&d("missing")).skills.len(), 0);
 }
 
