@@ -51,8 +51,8 @@ Pick a default, record a Ruling, ask in next report. No AskUserQuestion while ag
 - Delete literal paths only, never `rm -rf $VAR`: Claude Code asks on removals it can't prove safe.
 
 ## 6. Web
-- WebFetch/WebSearch to read; real-browser work: BrowserOS Neo (MCP), the only browser.
-- Never agent-browser, Playwright/Puppeteer, chrome-devtools or Claude in Chrome. Never launch Chrome. BrowserOS Neo unavailable: stop and ask. Never install a browser.
+- WebFetch/WebSearch to read; browser work: BrowserOS Neo (MCP), the only browser.
+- Never agent-browser, host Playwright/Puppeteer, chrome-devtools or Claude in Chrome. Never launch Chrome. BrowserOS Neo unavailable: stop and ask. Never install a browser.
 
 ## 7. ATL
 - Condensed output is complete; `cat`, `grep -o/-c`, `jq -r`, `curl -o/-w` stay exact. Never type `atl` (added for you), except `atl bypass <cmd>` when a result is unusable.
