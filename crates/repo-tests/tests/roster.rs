@@ -853,6 +853,26 @@ mod roster_test {
         );
     }
 
+    // A worktree agent whose task edits no repo files said nothing and fought the isolation
+    // (session audit 2026-12-04, task M): its Report section tells it to say so and stay put.
+    #[test]
+    fn test_worktree_agents_report_when_they_edit_no_repo_files() {
+        each_agent(
+            |s| s.worktree,
+            |spec, p| {
+                let Some((_, _, report)) = load_section(spec.name, "Report", p) else {
+                    return;
+                };
+                expect_in(
+                    p,
+                    "Edited no repo files? Say so under Changes (none) and stay in your worktree; never leave it to reach another checkout.",
+                    &report,
+                    "Report",
+                );
+            },
+        );
+    }
+
     // Every agent gets the same `## Shell` section: the shell rules (zsh, one plain command,
     // literal deletes, waiting, background jobs, durations, reports) live there once, so a rule
     // change is one edit and no agent drifts.
@@ -883,7 +903,10 @@ mod roster_test {
             "never `sleep N`",
             "never wait with Monitor (it returns at once)",
             "A foreground Bash call is moved to the background after 180 s, whatever its `timeout` says",
-            "`timeout 170 <blocking command>`",
+            // A wait that is still running exits 0 with a plain line; exit 124 showed as a red
+            // error and the owner read it as a hang (session audit 2026-12-04, task M).
+            "`timeout 170 <blocking command> || echo still running`",
+            "\"still running\" means not done yet, not a hang; a failed command prints it too, so read the output above it.",
             "`gh run watch <id>`",
             "\"no checks reported\" right after a push means CI has not started",
             "Never end your turn while a background command or Monitor you started is running.",
@@ -1025,8 +1048,9 @@ mod roster_test {
                 };
                 for needle in [
                     "Waiting: never `sleep N`, and never wait with Monitor (it returns at once).",
-                    "so block in chunks: `timeout 170 <blocking command>` (`gh pr checks <n> --watch`, \
-                     `gh run watch <id>`, `docker wait <name>`), repeated until done.",
+                    "so block in chunks: `timeout 170 <blocking command> || echo still running` \
+                     (`gh pr checks <n> --watch`, `gh run watch <id>`, `docker wait <name>`), \
+                     repeated until done.",
                 ] {
                     expect_in(p, needle, &rules, "Shell");
                 }
