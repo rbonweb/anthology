@@ -1186,13 +1186,15 @@ mod save_cli_test {
         let s = SaveCase::new();
         assert!(!s.case.anth.exists());
         let p = s.save(&[], &[]);
+        // the repo is not approved: the note is saved and kept out of git, and the save says so
         assert_eq!(
-            (p.code, p.stdout_text(), p.stderr_text()),
-            (
-                0,
-                format!("created {REL} in {}\n", s.repo_text()),
-                String::new()
-            )
+            (p.code, p.stdout_text()),
+            (0, format!("created {REL} in {}\n", s.repo_text()))
+        );
+        assert!(
+            p.stderr_text().contains("not approved") && p.stderr_text().contains("out of git"),
+            "{}",
+            p.stderr_text()
         );
         let n = notes::parse_note(&s.repo.join(REL)).expect("note");
         assert_eq!(
@@ -1738,15 +1740,8 @@ mod save_cli_test {
         let new: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
         let mut new: Vec<&str> = new.iter().map(|k| k.as_str()).collect();
         new.sort();
-        // The note, its index and the union-merge rule beside the index.
-        assert_eq!(
-            new,
-            [
-                ".claude/agent-memory/anthology-scout/.gitattributes",
-                ".claude/agent-memory/anthology-scout/MEMORY.md",
-                REL
-            ]
-        );
+        // The note and its index; the union-merge rule is in git's own folder, not the tree.
+        assert_eq!(new, [".claude/agent-memory/anthology-scout/MEMORY.md", REL]);
         for (k, v) in &before {
             assert_eq!(after.get(k), Some(v), "{k}");
         }
@@ -2091,8 +2086,10 @@ mod save_cli_test {
                 ("description", "Steps before a tag is pushed"),
             ],
         );
-        assert_eq!((p.code, p.stderr_text()), (0, String::new()));
+        assert_eq!(p.code, 0);
+        assert!(!p.stderr_text().contains("similar note"));
         let p = s.save(&["--replace"], &[("body", "Newer body.")]);
-        assert_eq!((p.code, p.stderr_text()), (0, String::new()));
+        assert_eq!(p.code, 0);
+        assert!(!p.stderr_text().contains("similar note"));
     }
 }

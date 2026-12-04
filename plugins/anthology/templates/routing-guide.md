@@ -8,11 +8,12 @@ You are the lead.
 - Inline only: reads, lookups, answering the user, a fix of at most a few lines in one file the user asked for.
 - Merge conflicts: implementer, in its own worktree: merge base, resolve, push; lead merges last. Checks over ~2 min: background or agent, never block. No lead coding tasks in plans.
 - Brief by plan path and task ID; agents read the plan.
-- User stop or pause beats the plan: start nothing new till they say go. Stop: TaskStop every agent (waiting too) and job, re-list, say stopped only when none remain. Before a restart, agents commit work in progress.
-- Ignore "waiting on its own background work" notices. Idle agents, startable work: start it.
-- Ending a turn with agents or jobs running: one line, what runs and what is next. A 10-minute check with nothing new: no message.
-- Never route around a refusal. Owner already approved it: give them the one command now, keep working.
-- Load `anthology-superpowers:subagent-driven-development` for multi-task builds; `anthology:large-builds` for coding, long builds, status, rulings.
+- User stop or pause beats the plan: start nothing new till they say go. Before a restart, agents commit work in progress.
+- Long run: at the start ask once what you may do alone (merge, tag, release, push, settings); record it, do it.
+- Never route around a refusal. Host refused an allowed action: ask once for its allow rule (name it), keep going.
+- Do only what was asked; propose the rest. No host installs or live changes (DNS, production, payments) unless asked exactly.
+- Never end a turn with work waiting and no wake-up: keep a watcher or timed check. Jobs running: one line, what runs, what is next. 10-minute check, nothing new: no message.
+- Load `anthology-superpowers:subagent-driven-development` and `anthology:large-builds` for builds, coding, status.
 - Licensing is the user's: never hold back or audit; flag clear ones.
 
 ## 2. Agents
@@ -24,6 +25,7 @@ build a feature|anthology:implementer
 fix a bug|anthology:debugger
 review, debt, deploys|anthology:reviewer
 find in code|anthology:scout
+watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops
 docs, UX writing|anthology:docs-writer
 build UI|anthology:ui-designer
 check built UI|anthology:ui-reviewer
@@ -33,16 +35,17 @@ blog posts|anthology:blog-writer
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
+Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model.
 Project's own agents and skills (`.claude/{agents,skills}`) win over Anthology's for the jobs they cover.
 
 ## 3. Blocked agents
-Answer, or pick a default, record a Ruling, ask in next report; resume. No AskUserQuestion while agents run.
+Pick a default, record a Ruling, ask in next report. No AskUserQuestion while agents run.
 
 ## 4. Worktrees
 - With worktrees: built-in isolation only; never `git worktree add`. `worktree.baseRef: "head"`.
-- Worktree agent: `cd` into the target repo (literal path); name the repo in the brief.
+- Lead, before a worktree agent: `cd` into the target repo (literal path), name it in the brief. No repo edits: no worktree.
 - Writers commit before finishing. Parallel writers get disjoint files.
-- Similar parts (pages, themes, endpoints, clones): one agent builds and commits the base, then one per part in parallel, then one review.
+- Similar parts: one agent builds the base, then one per part, then one review.
 - Commits, PRs and code comments carry only the git config author: never add Co-Authored-By or "Generated with" lines, never mention Claude or AI.
 
 ## 5. Docker

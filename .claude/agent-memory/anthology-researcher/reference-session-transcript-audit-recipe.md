@@ -3,7 +3,7 @@ name: 'How to audit a Claude Code session transcript'
 description: 'Where the useful signals live in a session JSONL and its subagents folder'
 metadata:
   type: reference
-  modified: 2026-12-02
+  modified: 2026-12-04
 ---
 
 Copy the JSONL and its sibling session folder to /tmp first; live sessions keep growing (when the brief forbids writes, read in place).
@@ -28,3 +28,7 @@ Signals worth extracting with python3 -I or jq:
 - ugrep refuses long context regexes such as .{0,200} around a match; use jq select(tostring|test(...)) with input_line_number instead.
 Why: the first audit (2026-11-22) lost time finding that queued_command and meta.json carry the key data; the 2026-11-23 audit needed entrypoint and blob references to judge host sessions; the 2026-11-28 design audit missed image-carrying owner messages until array prompts were handled; the 2026-12-02 audits hit the UTC boundary, split-message usage, keyword false positives, out-of-order queued lines and the built-in versus Anthology attribution of refusals.
 Keep audit notes generic: a transcript can belong to another project, so record kinds of problems, counts and fixes, never names, paths, quotes or IDs.
+- attachment invoked_skills (re-attached at every compaction) holds the skill text as first loaded: compare its length with the installed skill to see whether a long session runs stale rules (2026-12-04: a 14K snapshot against a 21K installed skill). Rules only in a skill are stale after a plugin upgrade; rules in the SessionStart routing guide are fresh on resume and compact.
+- Several agents silent 15 minutes between two api-request lines at the same time, plus ssh or curl cannot-resolve errors in the same minute, is a network outage on the owner machine, not slow agents. Later api-request lines at 2 to 3 s steps are normal turns.
+- Exit code 124 tool errors in a loop of equal commands are the prescribed timeout polls; count them and the model turns they cost, and check whether the owner asked what the timeout means.
+- Human messages in this host (claude-vscode) can be array content with origin.kind human; also read attachment queued_command and queue-operation lines. A queued message that lands one second after a destructive tool call is a host race, not lead error.

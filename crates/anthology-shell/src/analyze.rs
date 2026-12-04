@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::collect::{
     Ctx, calls_only_direct, data_words_blocker, evaluates_values, prefixes_allowed,
-    sets_positionals, unseen_values, with_path_regexes,
+    sets_positionals, time_demoted, unseen_values, with_path_regexes,
 };
 use crate::lexer::{Group, GroupId, Reading, Redirect, Work};
 use crate::limits::{Limits, extra_limit, work_limit};
@@ -45,6 +45,10 @@ pub struct Entry {
     pub code: Vec<String>,
     /// What the analysis could not see into (additive; the guard ignores it).
     pub opaque: Vec<Opaque>,
+    /// Audit 2 (L): for each word of `raw`, whether it was written only in single quotes, so no expansion
+    /// reached it (`Segment::single`). May be shorter than `raw` (a missing entry is `false`). Additive: the
+    /// guard rules ignore it; `evaluates_values` reads it.
+    pub single: Vec<bool>,
 }
 
 /// `analyze()`'s result. `groups` holds every group an entry may reference (ids unique, ascending).
@@ -153,6 +157,8 @@ fn run(
                 && !prefixes_allowed(command, &ctx.entries, &ctx.prefix_names))
             || evaluated
             || data_words_stop.is_some()
+            // audit 2 (L): `time (cmd)` read as a subshell, with a way to make `time` a program in the command
+            || (ctx.time_group && time_demoted(&ctx.entries))
             // review I1: a name made an integer, and an assignment whose value is not digits and signs (or a
             // name set from input)
             || (ctx.integer_declared && ctx.nonliteral_assignment.is_some());

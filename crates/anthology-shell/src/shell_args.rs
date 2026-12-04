@@ -398,6 +398,18 @@ fn psql_env(value: &str) -> bool {
 /// not plain, and any other docker command (`docker run`) is `None`: nothing is known about where the program
 /// is, or what it runs, so the caller keeps the fail-closed reading.
 fn docker_exec_psql(prog: &str, args: &[String]) -> Option<usize> {
+    let i = docker_exec_container(prog, args, psql_env)?;
+    // `args[i]` is the container or service; the word after it is the program, `psql` and nothing else
+    // (not `PSQL`, not `/usr/bin/psql`: those keep the shell reading)
+    (args.get(i + 1).map(String::as_str) == Some("psql") && psql_words_known(&args[i + 2..]))
+        .then_some(i + 1)
+}
+
+/// The index of the container word of `docker exec [options] CONTAINER ...` (`docker compose exec` and
+/// `docker-compose exec` too), after options from the lists above only, every word of it (option values
+/// included) a plain literal word, and the container word too. `env_ok` says which `-e`/`--env` values are
+/// allowed (`|_| false`: none). Anything else is `None`.
+fn docker_exec_container(prog: &str, args: &[String], env_ok: fn(&str) -> bool) -> Option<usize> {
     let mut i = match (prog, args.first().map(String::as_str)) {
         ("docker", Some("exec")) | ("docker-compose", Some("exec")) => 1,
         ("docker", Some("compose")) if args.get(1).map(String::as_str) == Some("exec") => 2,
@@ -411,7 +423,7 @@ fn docker_exec_psql(prog: &str, args: &[String]) -> Option<usize> {
         }
         let value = args.get(i + 1)?;
         let allowed = match word {
-            "-e" | "--env" => psql_env(value),
+            "-e" | "--env" => env_ok(value),
             _ => EXEC_VALUE_FLAGS.contains(&word) && literal_word(value),
         };
         if !allowed {
@@ -419,12 +431,66 @@ fn docker_exec_psql(prog: &str, args: &[String]) -> Option<usize> {
         }
         i += 2;
     }
-    // `args[i]` is the container or service; the word after it is the program, `psql` and nothing else
-    // (not `PSQL`, not `/usr/bin/psql`: those keep the shell reading)
-    (literal_word(args.get(i)?)
-        && args.get(i + 1).map(String::as_str) == Some("psql")
-        && psql_words_known(&args[i + 2..]))
-    .then_some(i + 1)
+    literal_word(args.get(i)?).then_some(i)
+}
+
+/// Audit 2 (L): the index of the program word of `docker exec [options] CONTAINER grep ...` when the program is
+/// exactly `grep` and every word after it is one grep takes as data (`grep_words_known`), else `None`. `docker
+/// exec` hands grep its words with no shell, and grep runs nothing (GNU and busybox grep have no option that
+/// does), so a word shaped like a shell flag (`-cE`) or a pattern (`^(ok|not ok)`) is no script. No `-e`/`--env`.
+fn docker_exec_grep(prog: &str, args: &[String]) -> Option<usize> {
+    let i = docker_exec_container(prog, args, |_| false)?;
+    (args.get(i + 1).map(String::as_str) == Some("grep") && grep_words_known(&args[i + 2..]))
+        .then_some(i + 1)
+}
+
+/// grep options that take no value (`-cE`, `-in`): a cluster of these letters. Not `-e`, `-f`, `-m`, `-A`, `-B`,
+/// `-C`, `-d`, `-D`, which take the next word, and not `-V`/`-y` or any letter not listed.
+const GREP_SHORT_FLAGS: &str = "EFGPiIvcnlLhHwxoqsrRaUzZ";
+
+/// grep long options that take no value.
+const GREP_LONG_FLAGS: &[&str] = &[
+    "--count",
+    "--ignore-case",
+    "--no-ignore-case",
+    "--extended-regexp",
+    "--basic-regexp",
+    "--fixed-strings",
+    "--perl-regexp",
+    "--line-number",
+    "--invert-match",
+    "--files-with-matches",
+    "--files-without-match",
+    "--quiet",
+    "--no-messages",
+    "--word-regexp",
+    "--line-regexp",
+    "--only-matching",
+    "--recursive",
+    "--with-filename",
+    "--no-filename",
+    "--text",
+];
+
+/// The words after `grep` are known: options from the lists above (anywhere before a `--`, since grep permutes
+/// its arguments), a pattern and files as plain data. A data word has no backtick, no `$` and no control
+/// character; the caller has seen that no word of the command held an expansion, a glob or a brace.
+/// Every other option (`-e`, `-f`, `--include`, an abbreviation, an attached value) keeps the caller's reading.
+fn grep_words_known(words: &[String]) -> bool {
+    let mut options = true;
+    words.iter().all(|word| {
+        if options && word == "--" {
+            options = false;
+            return true;
+        }
+        if options && word.starts_with("--") {
+            return GREP_LONG_FLAGS.contains(&word.as_str());
+        }
+        if options && word.len() > 1 && word.starts_with('-') {
+            return word[1..].chars().all(|c| GREP_SHORT_FLAGS.contains(c));
+        }
+        !word.is_empty() && !word.contains(['`', '$']) && !word.chars().any(char::is_control)
+    })
 }
 
 /// psql options that take the next word, and that word is a plain name (a user, a host, a port, a database).
@@ -476,6 +542,12 @@ fn psql_words_known(words: &[String]) -> bool {
                 return false;
             }
             i += 1;
+        } else if word == "-F" || word == "--field-separator" {
+            // audit 2 (L): the separator is text psql prints between columns, never read as a command
+            if !words.get(i).is_some_and(|v| psql_separator(v)) {
+                return false;
+            }
+            i += 1;
         } else if word == "-v" || word == "--set" || word == "--variable" {
             if !words.get(i).is_some_and(|v| psql_setting(v)) {
                 return false;
@@ -512,6 +584,17 @@ fn psql_words_known(words: &[String]) -> bool {
     }
     // a `-c` takes the next word: it must be there (`i` past the end means it was not)
     names <= 2 && i == words.len()
+}
+
+/// The value of `-F`: a column separator of plain characters, blanks and `|` among them (` | `). A word with a
+/// blank or a `|` was quoted (an unquoted one ends the word or the command), and quoted, both are text in
+/// bash and zsh. No backslash, `$`, backtick, `~`, `^`, `#` or other character an expansion could use.
+fn psql_separator(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('=')
+        && word
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_./:=,+@%- |".contains(&c))
 }
 
 /// The psql variables `-v NAME=VALUE` may set: they change how psql reports or stops, and name no file,
@@ -575,7 +658,7 @@ pub(crate) fn docker_script_starts_in(
     budget: &mut Budget,
 ) -> Option<Vec<(usize, String)>> {
     let psql_at = if literal {
-        docker_exec_psql(prog, words)
+        docker_exec_psql(prog, words).or_else(|| docker_exec_grep(prog, words))
     } else {
         None
     };
