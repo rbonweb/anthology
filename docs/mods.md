@@ -16,7 +16,7 @@ The routing guide says the main session plans, briefs agents, checks and merges,
 
   Only those three file tools are gated. A dispatch (the `Agent` tool) to any agent, a project agent included, is never refused or redirected.
 - **Allowed without a refusal.**
-  - Notes the lead keeps. Under `CLAUDE_CONFIG_DIR` (else `~/.claude`): `projects/<project>/memory/` (Claude Code's auto memory), `plans/` and `anthology/personal-memory/`. The folder in your `autoMemoryDirectory` setting, when you set one. In the project: `.claude/memory/` (the repo memory, where setup turned auto memory off), `.superpowers/` and `docs/superpowers/plans/`. `~` and `..` are folded and a relative path is taken from the session's directory before the match.
+  - Notes the lead keeps. Under `CLAUDE_CONFIG_DIR` (else `~/.claude`): `projects/<project>/memory/` (Claude Code's auto memory), `plans/` and `anthology/personal-memory/`. The folder in your `autoMemoryDirectory` setting, when you set one. In the project: `.claude/memory/` (the repo memory, where setup turned auto memory off), `.superpowers/`, `docs/superpowers/plans/`, `docs/superpowers/specs/`, `PLAN.md` at the root and the Markdown files of a `pending/` plan folder (`pending/`, `docs/pending/`, `plans/pending/` or `docs/plans/pending/`; code in them is still handed off). `~` and `..` are folded and a relative path is taken from the session's directory before the match.
   - Files that are not project code: everything in the Claude config folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`), even when a dotfiles repo holds it, and any file outside every git repo (a folder or file named `.git` in its folder or above it makes it part of a repo; when that check cannot run, the file counts as project code). Any size, no budget.
   - Local setup: a file in the repo that git ignores and does not track, such as `.env.<name>.local`. Only the main checkout holds it, and Claude Code refuses an agent in a worktree a write there, so no agent could make it. Git decides: `git check-ignore` must report it ignored and `git ls-files --error-unmatch` must find it outside the index, with the `git` found on the absolute `PATH` entries only. Nothing under `.git` counts, nor a symbolic link, and when any step fails or git is missing the file is handed off as before. Any size, no budget.
   - A tiny fix: one `Edit`, no `replace_all`, at most 3 of them per turn, all in one file. The count starts again at each turn, and an edit that failed or was refused by another hook does not count. A `Write` or `NotebookEdit` is never a tiny fix. How much it may change depends on the risk: code that is added or changed, at most 5 lines each in `old_string` and `new_string` and about 2 KB in all (2048 characters); a small config file (`.json`, `.jsonc`, `.json5`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.conf`, `.env`, `.properties`, `.plist`), 15 lines and the same 2 KB; a pure deletion (`new_string` exactly empty; blank text is a replacement), up to 30 lines and 4 KB, in any file. CI pipeline files (`.github/`, `.gitlab-ci.yml`, `.circleci/` and the like) run code, so they keep the 5-line code limit.
@@ -87,17 +87,37 @@ The mod fails open: with the binary missing or too old, an error or a timeout, C
 
 Claude may not write the marker into a file. A Write, Edit or MultiEdit whose new text contains `[masked by anthology:` is refused, with the message to write the real value from its source (an env file or `~/.config/<project>/<service>.env`) and never the marker.
 
+## Quiet check
+
+A long run keeps a recurring check (a `CronCreate` prompt, about every 10 minutes) that looks for news and starts what can start. Told only in words to say nothing when nothing changed, the lead still answered "nothing changed" on 49 of 64 checks in one project, and each answer is a full turn. The mod `hooks/mods/quietcheck.ts` does the test in code: it drops the check prompt, so no turn starts and nothing is said.
+
+- **Which prompts.** Only a prompt that Claude Code stamps as scheduled and that holds the exact marker `[anthology:quiet-check]`. The `large-builds` skill tells the lead to put the marker in its check prompt. The wording is never read: a prompt you typed, a task notification and every other scheduled prompt always go through.
+- **What is compared.** One fingerprint of the agents that hold a slot (id and status), the open pull requests (from `gh pr list`: head, draft flag, update time, merge state, review decision and each check result) and the last line of the newest SDD ledger. A check with the same fingerprint as the last one is dropped.
+- **Heartbeat.** A check goes through when 45 minutes or more have passed since the last one that entered, even if nothing changed.
+- **Fails open.** The first check always enters. With no `gh` on the `PATH`, a `gh` that fails, times out or prints anything but a list, or any other error, the check enters. News the mod cannot see is never hidden. Background shell jobs are not in the fingerprint (a mod cannot read them); a job that ends sends its own notification, which always enters.
+- **Not for one-shot wake-ups.** A dropped one-shot `ScheduleWakeup` is not re-armed, so `large-builds` says to use a recurring `CronCreate` for the check.
+
+It does nothing in an embedded host (see [Host mode](agents.md#host-mode)). `ANTHOLOGY_CHECK_GATE=0` turns it off.
+
 ## Parallel work reminder
 
-During a long build with a plan and a ledger in `.superpowers/sdd`, the lead tends to run one task at a time when more could start. The mod `hooks/mods/nudge.ts` adds one reminder to an agent's report, in the main session only, when:
+During a long build, the lead tends to run one task at a time when more could start. The mod `hooks/mods/nudge.ts` has two reminders, both in the main session only:
 
-- the repo has a `.superpowers/sdd` folder (a repo without one costs one file check);
-- the newest `progress.md` in it changed in the last 6 hours, its first line names a plan that exists, and no ledger line starts with `Serial:`;
-- tasks of the plan are not started, at most two other agents are running, and at least one task could start now.
+- **After an agent's report.** One reminder below the report. With a ledger in `.superpowers/sdd` (the newest `progress.md` changed in the last 6 hours, its first line names a plan that exists, and no ledger line starts with `Serial:`), it shows when tasks of the plan are not started, at most two other agents are running, and at least one task could start now. It says how many agents run and how many tasks are not started, and asks the lead to start each task whose inputs are published, one agent per task. If the rest must wait, the lead adds a line `Serial: <reason>` to the ledger, and the reminder stops. **Without a usable ledger** (no folder, an old one, no plan line or no plan file) it shows from the third report of the session when at most two other agents run, and asks the lead to start any task that already has its inputs, or to say what each wait depends on. A repo without a `.superpowers/sdd` folder costs one file check.
+- **When you ask.** When you ask for more parallel work ("use more agents", "only two agents?", "run them in parallel"), your prompt goes in as typed with one reminder beside it for the model: list every task whose inputs exist and start one agent for each. A bare "in parallel" counts only while agents run. No ledger is needed.
 
-The reminder says how many agents run and how many tasks are not started, and asks the lead to start each task whose inputs are published, one agent per task. If the rest must wait, the lead adds a line `Serial: <reason>` to the ledger, and the reminder stops.
+The report reminder shows at most once every 20 minutes (and, with a ledger, not again for the same number of tasks left), and at most three times in a session. Your own ask is never capped. Neither adds anything to the report of a subagent, or in an embedded host. Both fail open: an error leaves the report or the prompt as it was.
 
-It shows at most once every 20 minutes, and not again for the same number of tasks left. It adds nothing to the report of a subagent, or in an embedded host (see [Host mode](agents.md#host-mode)). It fails open: an error leaves the report as it was.
+## Dispatch check
+
+Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. It does nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and it never blocks a dispatch.
+
+- **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for planning and research", with the marker below. An error result carries no such line, since it does not say the agent ran.
+- **A model the agent already has.** A `model` that spells the same as the agent's own model is the model the agent would use anyway, so the parameter is dropped and the call is otherwise the same, with no note. Only the spelling is compared: a full model id for the same model is left as written.
+- **A general-purpose agent for an Anthology job.** When the `subagent_type` is `general-purpose`, `claude` or left out, and the description starts with the plain job of an installed Anthology agent (fix a bug, implement or build a named thing, review a diff or branch, write or update the docs, find where something is, watch CI or merge a PR), the dispatch runs as written. The result carries one line naming the agent to use next time. Only the description is read, never the prompt. A description with research, planning or design wording, or one with a "not", "never", "only" or "don't" before the verb, gets no note.
+- **Keeping a model.** Put `[keep model]` in the description and the first two rules leave the `model` as written. Use it when you asked for that model.
+
+The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A rewrite happens only when the agent's own model is `sonnet` or `haiku`. A type that is not `anthology:<name>`, an agent file that cannot be read, or any other error leaves the call as it was. Other fields of the call (`run_in_background`, `isolation`, `name` and the rest) are never changed.
 
 ## Switches
 
@@ -105,10 +125,12 @@ Set these in the environment, for example in the `env` block of `~/.claude/setti
 
 | Switch | Effect |
 |---|---|
-| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking and the parallel work reminder |
+| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking, the quiet check, the parallel work reminder and the dispatch check |
 | `ANTHOLOGY_DELEGATION=0` | Turns off strict delegation (for one approved repo only: `{"delegation": false}` in its `.claude/anthology.json`, see [Your own agents and skills](agents.md#your-own-agents-and-skills)) |
 | `ANTHOLOGY_AFTERWORK=0` | Turns off the after-work check |
 | `ANTHOLOGY_SECRET_MASK=0` | Turns off secret masking of Bash output |
 | `ANTHOLOGY_NUDGE=0` | Turns off the parallel work reminder |
+| `ANTHOLOGY_DISPATCH_CHECK=0` | Turns off the dispatch check |
+| `ANTHOLOGY_CHECK_GATE=0` | Turns off the quiet check (every scheduled check prompt then reaches the lead) |
 | `ANTHOLOGY_SLOP_GATE=0` | Turns off the slop gate (see [The slop gate](slop-gate.md)) and its part of the after-work check |
 | `ANTHOLOGY_HOST_MODE=full` | Opts back in when another program drives the session (see [Host mode](agents.md#host-mode)) |

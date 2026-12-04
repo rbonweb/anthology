@@ -406,6 +406,13 @@ const EXEMPT = [
   // the lead's own spec and plan docs (routing guide: plans are the lead's)
   `${ROOT}/docs/superpowers/specs/s.md`,
   `${ROOT}/PLAN.md`,
+  // a project's tracked plan folder, `pending/` (session audit 2): Markdown plans only
+  `${ROOT}/pending/p.md`,
+  `${ROOT}/pending/2026-12/p.md`,
+  `${ROOT}/docs/pending/p.md`,
+  `${ROOT}/plans/pending/p.md`,
+  `${ROOT}/docs/plans/pending/p.md`,
+  'docs/plans/pending/p.md',
   'docs/superpowers/specs/s.md',
   'PLAN.md',
   // repo memory and personal memory, where auto memory is off (an Anthology-approved repo)
@@ -481,6 +488,19 @@ test('look-alike folders are refused', async ($, on) => {
     `${ROOT}/PLAN.md.bak`,
     `${ROOT}/PLAN.md/x.md`,
     `${ROOT}/plan.md`,
+    // look-alikes of the pending plan folder: code in it, a folder of another name or place
+    `${ROOT}/pending/app.ts`,
+    `${ROOT}/pending/run.sh`,
+    `${ROOT}/pending/notes.md.ts`,
+    `${ROOT}/pending/../src/a.md`,
+    `${ROOT}/pending-old/a.md`,
+    `${ROOT}/pendingx/a.md`,
+    `${ROOT}/pending.md`,
+    `${ROOT}/docs/pending.md`,
+    `${ROOT}/src/pending/a.md`,
+    `${ROOT}/docs/guides/pending/a.md`,
+    `${ROOT}/docs/plans/pending-old/a.md`,
+    'relative/pending/a.md',
   ]) {
     const w = await $.tool.call({ tool: 'Write', file_path: p, content: 'x' })
     expect(w.deny).toContain('anthology:')

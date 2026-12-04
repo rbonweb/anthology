@@ -8,8 +8,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use anthology_core::Env;
+use anthology_core::git::RealGit;
+use anthology_memory::approve::approve;
 use anthology_memory::index::notes;
-use anthology_testkit::mem::{MemCase, needs_git};
+use anthology_testkit::mem::{MemCase, needs_git, try_git};
 use anthology_testkit::run::Output;
 
 const REPO_NOTE: &str = ".claude/memory/project-eval-probe.md";
@@ -29,10 +31,27 @@ struct Case {
 }
 
 impl Case {
+    /// A repo approved in `/anthology:setup`, as repo memory needs.
     fn new() -> Case {
+        let c = Case::unapproved();
+        approve(&c.repo, &c.case.env, &RealGit).expect("approve");
+        c
+    }
+
+    /// A repo that setup has not approved.
+    fn unapproved() -> Case {
         let case = MemCase::new();
         let repo = case.make_repo("repo", None);
         Case { case, repo }
+    }
+
+    fn git(&self, args: &[&str]) -> Output {
+        try_git(&self.case.env, &self.repo, args)
+    }
+
+    /// Does git ignore `rel` (`check-ignore -q` exits 0)?
+    fn ignored(&self, rel: &str) -> bool {
+        self.git(&["check-ignore", "-q", "--", rel]).code == 0
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -616,4 +635,365 @@ fn repo_commands_refuse_a_repo_that_is_the_home_folder() {
     assert!(!home.join(".claude/memory").exists());
     // Any other repo is fine.
     ok(c.save_repo(&[]));
+}
+
+mod approval {
+    //! Repo memory only where `/anthology:setup` approved the repo; agent notes stay out of git
+    //! where it did not; a git-ignored memory folder is said out loud.
+    use super::*;
+
+    const AGENT_NOTE: &str = ".claude/agent-memory/anthology-scout/feedback-terse.md";
+
+    fn exclude(c: &Case) -> String {
+        fs::read_to_string(c.repo.join(".git/info/exclude")).unwrap_or_default()
+    }
+
+    #[test]
+    fn save_repo_refuses_a_repo_that_is_not_approved() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let p = c.save_repo(&[]);
+        assert_eq!(p.code, 1, "{}", p.stdout_text());
+        let err = p.stderr_text();
+        assert!(
+            err.contains("not approved") && err.contains("/anthology:setup"),
+            "{err}"
+        );
+        assert!(!c.repo.join(".claude").exists());
+        // the same save works once the repo is approved
+        approve(&c.repo, &c.case.env, &RealGit).expect("approve");
+        ok(c.save_repo(&[]));
+    }
+
+    #[test]
+    fn reindex_repo_and_all_refuse_a_repo_that_is_not_approved() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        fs::create_dir_all(c.repo.join(".claude/memory")).expect("mkdir");
+        for flag in ["--repo", "--all"] {
+            let p = c.run(&["reindex", flag]);
+            assert_eq!(p.code, 1, "{flag}: {}", p.stdout_text());
+            assert!(p.stderr_text().contains("not approved"), "{flag}");
+        }
+        assert!(!c.repo.join(".claude/memory/MEMORY.md").exists());
+    }
+
+    #[test]
+    fn an_agent_note_in_an_unapproved_repo_is_saved_and_kept_out_of_git() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let p = ok(c.save_agent());
+        let err = p.stderr_text();
+        assert!(
+            err.contains("not approved") && err.contains("kept out of git"),
+            "{err}"
+        );
+        assert!(c.repo.join(AGENT_NOTE).is_file());
+        assert!(c.ignored(AGENT_NOTE));
+        assert!(c.ignored(".claude/agent-memory/anthology-scout/MEMORY.md"));
+        c.git(&["add", "-A"]);
+        let staged = c.git(&["diff", "--cached", "--name-only"]);
+        assert!(
+            !staged.stdout_text().contains("agent-memory"),
+            "{}",
+            staged.stdout_text()
+        );
+        // a second save adds nothing to the exclude file
+        let before = exclude(&c);
+        ok(c.run(&["reindex", "--agent", "scout"]));
+        assert_eq!(exclude(&c), before);
+        assert_eq!(before.matches("/.claude/agent-memory/").count(), 1);
+    }
+
+    #[test]
+    fn the_exclusion_is_shared_with_linked_worktrees() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        fs::write(c.repo.join("README.md"), "app\n").unwrap();
+        c.case.commit_all(&c.repo, "base");
+        ok(c.save_agent());
+        let wt = c.case.tmp.join("wt");
+        c.case
+            .git(&c.repo, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        let wt = fs::canonicalize(wt).unwrap();
+        ok(run_mem(
+            &c.case.env,
+            &wt,
+            &[
+                "save",
+                "--agent",
+                "scout",
+                "--type",
+                "feedback",
+                "--slug",
+                "other",
+                "--name",
+                "Other",
+                "--description",
+                "Other",
+                "--body",
+                "Other.",
+            ],
+        ));
+        let out = try_git(
+            &c.case.env,
+            &wt,
+            &[
+                "check-ignore",
+                "-q",
+                "--",
+                ".claude/agent-memory/anthology-scout/feedback-other.md",
+            ],
+        );
+        assert_eq!(out.code, 0);
+    }
+
+    #[test]
+    fn an_agent_note_in_an_approved_repo_is_not_excluded() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::new();
+        let p = ok(c.save_agent());
+        assert_eq!(p.stderr_text(), "");
+        assert!(!c.ignored(AGENT_NOTE));
+        assert!(!exclude(&c).contains("agent-memory"));
+    }
+
+    #[test]
+    fn approving_the_repo_lifts_the_exclusion_and_keeps_other_lines() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        fs::write(c.repo.join(".git/info/exclude"), "my-scratch/\n").unwrap();
+        ok(c.save_agent());
+        assert!(c.ignored(AGENT_NOTE));
+        approve(&c.repo, &c.case.env, &RealGit).expect("approve");
+        assert!(!c.ignored(AGENT_NOTE));
+        assert_eq!(exclude(&c), "my-scratch/\n");
+    }
+
+    #[test]
+    fn a_line_the_user_wrote_stays_when_the_repo_is_approved() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        fs::write(c.repo.join(".git/info/exclude"), "/.claude/agent-memory/\n").unwrap();
+        ok(c.save_agent());
+        assert_eq!(exclude(&c), "/.claude/agent-memory/\n");
+        approve(&c.repo, &c.case.env, &RealGit).expect("approve");
+        assert_eq!(exclude(&c), "/.claude/agent-memory/\n");
+    }
+
+    #[test]
+    fn a_symlinked_exclude_file_is_not_written_through_and_the_save_is_refused() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let elsewhere = c.case.tmp.join("elsewhere");
+        fs::write(&elsewhere, "x\n").unwrap();
+        let exclude_file = c.repo.join(".git/info/exclude");
+        fs::remove_file(&exclude_file).ok();
+        symlink(&elsewhere, &exclude_file).expect("symlink");
+        let p = c.save_agent();
+        assert_eq!(p.code, 1, "{}", p.stdout_text());
+        assert!(
+            p.stderr_text().contains("refusing to save")
+                && p.stderr_text().contains("could not be updated"),
+            "{}",
+            p.stderr_text()
+        );
+        assert!(!p.stderr_text().contains("kept out of git"));
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "x\n");
+        assert!(!c.repo.join(".claude").exists());
+    }
+
+    #[test]
+    fn a_read_only_git_info_folder_refuses_the_save_and_writes_no_note() {
+        if !needs_git() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let c = Case::unapproved();
+        let info = c.repo.join(".git/info");
+        fs::write(info.join("exclude"), "").unwrap();
+        fs::set_permissions(info.join("exclude"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&info, fs::Permissions::from_mode(0o555)).unwrap();
+        let blocked = fs::OpenOptions::new()
+            .append(true)
+            .open(info.join("exclude"))
+            .is_err();
+        let p = c.save_agent();
+        // put the modes back so the temporary folder can be removed
+        fs::set_permissions(&info, fs::Permissions::from_mode(0o755)).unwrap();
+        if !blocked {
+            return; // running as a user the modes do not bind (root): nothing to prove here
+        }
+        assert_eq!(p.code, 1, "{}", p.stdout_text());
+        assert!(p.stderr_text().contains("refusing to save"));
+        assert!(!c.repo.join(".claude").exists());
+    }
+
+    #[test]
+    fn a_tracked_note_under_the_exclusion_gets_its_own_warning() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let tracked = c.repo.join(".claude/agent-memory/anthology-scout");
+        fs::create_dir_all(&tracked).unwrap();
+        fs::write(tracked.join("project-old.md"), "old\n").unwrap();
+        c.git(&["add", "-f", ".claude/agent-memory"]);
+        let p = ok(c.save_agent());
+        let err = p.stderr_text();
+        assert!(err.contains("kept out of git"), "{err}");
+        assert!(
+            err.contains("already has files that git tracks") && err.contains("commit -a"),
+            "{err}"
+        );
+        // the new note is ignored, the tracked one is not
+        assert!(c.ignored(AGENT_NOTE));
+        assert!(!c.ignored(".claude/agent-memory/anthology-scout/project-old.md"));
+    }
+
+    #[test]
+    fn no_tracked_note_means_no_tracked_warning() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let p = ok(c.save_agent());
+        assert!(!p.stderr_text().contains("tracks"), "{}", p.stderr_text());
+    }
+
+    #[test]
+    fn approving_lifts_the_exclusion_even_when_the_root_gitattributes_is_a_symlink() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        ok(c.save_agent());
+        assert!(c.ignored(AGENT_NOTE));
+        let elsewhere = c.case.tmp.join("elsewhere");
+        fs::write(&elsewhere, "x\n").unwrap();
+        symlink(&elsewhere, c.repo.join(".gitattributes")).expect("symlink");
+        assert!(approve(&c.repo, &c.case.env, &RealGit).is_err());
+        assert!(!c.ignored(AGENT_NOTE));
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "x\n");
+    }
+
+    #[test]
+    fn a_save_in_an_approved_repo_lifts_a_pair_left_over() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        ok(c.save_agent());
+        // approved by hand (the approvals file), so approve() never lifted the pair
+        let key = anthology_memory::repo::repo_key(&c.repo, &c.case.env, &RealGit);
+        let file = anthology_memory::approve::approved_path(&c.case.env);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            format!(
+                "{{\"repos\": {{\"{key}\": {{\"approved\": \"2026-01-01\"}}}}, \"version\": 1}}\n"
+            ),
+        )
+        .unwrap();
+        assert!(c.ignored(AGENT_NOTE));
+        ok(c.run(&[
+            "save",
+            "--agent",
+            "scout",
+            "--type",
+            "feedback",
+            "--slug",
+            "two",
+            "--name",
+            "Two",
+            "--description",
+            "Two",
+            "--body",
+            "Two.",
+        ]));
+        assert!(!c.ignored(AGENT_NOTE));
+        assert!(!exclude(&c).contains("agent-memory"));
+    }
+
+    #[test]
+    fn lifting_removes_only_the_marked_pair_and_keeps_the_bytes_of_other_lines() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::unapproved();
+        let path = c.repo.join(".git/info/exclude");
+        let note =
+            "# anthology: agent notes stay out of git until /anthology:setup approves this repo";
+        assert_eq!(note, anthology_memory::approve::AGENT_EXCLUDE_NOTE);
+        // the user's own copy of the pattern, our pair, another user copy, a line that is not UTF-8
+        let mut text = b"/.claude/agent-memory/\n".to_vec();
+        text.extend_from_slice(format!("{note}\n/.claude/agent-memory/\n").as_bytes());
+        text.extend_from_slice(b"/.claude/agent-memory/\n*.\xff.tmp\r\n");
+        fs::write(&path, &text).unwrap();
+        approve(&c.repo, &c.case.env, &RealGit).expect("approve");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"/.claude/agent-memory/\n/.claude/agent-memory/\n*.\xff.tmp\r\n"
+        );
+    }
+
+    #[test]
+    fn a_git_ignored_repo_memory_folder_gets_a_warning() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::new();
+        c.overwrite(".gitignore", ".claude\n");
+        let p = ok(c.save_repo(&[]));
+        let err = p.stderr_text();
+        assert!(
+            err.contains("git-ignored")
+                && err.contains(".claude/memory")
+                && err.contains("git add -f"),
+            "{err}"
+        );
+        assert!(c.repo.join(REPO_NOTE).is_file());
+    }
+
+    #[test]
+    fn a_git_ignored_agent_folder_in_an_approved_repo_gets_a_warning() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::new();
+        c.overwrite(".gitignore", ".claude\n");
+        let p = ok(c.save_agent());
+        let err = p.stderr_text();
+        assert!(
+            err.contains("git-ignored") && err.contains(".claude/agent-memory/anthology-scout"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_folder_git_does_not_ignore_gets_no_warning() {
+        if !needs_git() {
+            return;
+        }
+        let c = Case::new();
+        c.overwrite(".gitignore", "target/\n");
+        let p = ok(c.save_repo(&[]));
+        assert_eq!(p.stderr_text(), "");
+    }
 }

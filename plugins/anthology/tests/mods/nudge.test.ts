@@ -5,7 +5,7 @@
 // beneath the plugin and stand for Claude Code: `agent.report` is the engine's delivery of the text,
 // `fs.*` the repo, `agent.list` the running agents, and `mock.clock` and `mock.env` the clock and the
 // environment. The reports are a reviewer's, which the after-work check never looks at.
-import type { AgentReportInput, On } from 'claude-code'
+import type { AgentReportInput, On, PromptSubmitInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 const T0 = Date.UTC(2026, 10, 28, 12, 0, 0)
@@ -42,6 +42,8 @@ type World = {
   consumed?: string
   /** Makes `$.fs.list` reject. */
   isListBroken?: boolean
+  /** Makes `$.agent.list` reject. */
+  isAgentListBroken?: boolean
 }
 
 const RUNNING_TWO = [['a1', 'running'], ['a2', 'running'], ['a3', 'running']] as const
@@ -52,6 +54,7 @@ function engine(on: On, w: World = {}) {
   const clock = mock.clock(on, { now: T0 })
   mock.env(on, { ANTHOLOGY_AFTERWORK: '0', ...w.env })
   on('agent.report', (_$, e) => (w.consumed === undefined ? { text: e.text } : { consumed: w.consumed }))
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
   on('session.root', () => ({ value: ROOT }))
   on('fs.exists', (_$, e) => {
     seen.exists.push(e.path)
@@ -74,6 +77,7 @@ function engine(on: On, w: World = {}) {
   })
   on('agent.list', () => {
     seen.agentLists += 1
+    if (w.isAgentListBroken) return { deny: 'agents are down' }
     return { value: (w.agents ?? RUNNING_TWO).map(([id, status]) => ({ id, status })) as never }
   })
   // `w` is the world the test may change between two reports.
@@ -218,4 +222,198 @@ for (const [name, env] of [
 test('an_error_leaves_the_report_as_it_was', async ($, on) => {
   engine(on, { isListBroken: true })
   expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+})
+
+// Without a ledger (session audit 2, task I2): leads kept theirs in a temp folder or a gitignored
+// plan, and the reminder never fired in a whole build. After a few reports in one session, with at
+// most two other agents running, the reminder asks the lead to start what can start. Quiet when a
+// ledger rules it out (a `Serial:` line, or every task has an agent).
+const IDLE =
+  `Anthology reminder: 2 agent(s) running. If any task already has its inputs, start one agent per task ` +
+  `now (large-builds, Start early). If none can start, name what each one waits on in your next report.`
+
+test('without_a_ledger_the_third_report_nudges_once_per_twenty_minutes', async ($, on) => {
+  const { clock } = engine(on, { hasSdd: false })
+  const text = async () => (await $.agent.report(report())).text
+  expect(await text()).toBe('Reviewed: no findings.')
+  expect(await text()).toBe('Reviewed: no findings.')
+  expect(await text()).toBe(`Reviewed: no findings.\n\n${IDLE}`)
+  // the same session, the same build: not again within twenty minutes
+  expect(await text()).toBe('Reviewed: no findings.')
+  await clock.advance(19 * MINUTE)
+  expect(await text()).toBe('Reviewed: no findings.')
+  await clock.advance(2 * MINUTE)
+  expect(await text()).toBe(`Reviewed: no findings.\n\n${IDLE}`)
+})
+
+test('a_session_gets_at_most_three_report_reminders', async ($, on) => {
+  const { clock } = engine(on, { hasSdd: false })
+  let reminders = 0
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(21 * MINUTE)
+    if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
+  }
+  expect(reminders).toBe(3)
+})
+
+test('the_cap_counts_ledger_reminders_too', async ($, on) => {
+  const { clock, world } = engine(on)
+  let reminders = 0
+  for (let i = 0; i < 12; i++) {
+    // one more task finished each time, so the ledger reminder is due again
+    world.ledger = ledgerWith(...Array.from({ length: i % 3 }, (_, n) => `- Task ${n}: complete`))
+    await clock.advance(21 * MINUTE)
+    if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
+  }
+  expect(reminders).toBe(3)
+})
+
+test('the_cap_does_not_stop_the_reminder_for_an_owners_ask', async ($, on) => {
+  const { clock } = engine(on, { hasSdd: false, agents: TWO })
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(21 * MINUTE)
+    await $.agent.report(report())
+  }
+  expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK])
+})
+
+test('without_a_ledger_it_is_quiet_while_more_than_two_others_run', async ($, on) => {
+  engine(on, { hasSdd: false, agents: [...RUNNING_TWO, ['a4', 'running']] })
+  for (let i = 0; i < 5; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+})
+
+test('without_a_ledger_a_stale_one_counts_as_none', async ($, on) => {
+  engine(on, { mtimeMs: T0 - 7 * HOUR })
+  await $.agent.report(report())
+  await $.agent.report(report())
+  expect((await $.agent.report(report())).text).toBe(`Reviewed: no findings.\n\n${IDLE}`)
+})
+
+test('a_serial_line_keeps_it_quiet_for_good', async ($, on) => {
+  engine(on, { ledger: ledgerWith('- Task 0: complete', 'Serial: every task edits the same file') })
+  for (let i = 0; i < 5; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+})
+
+test('a_ledger_whose_tasks_all_have_an_agent_keeps_it_quiet', async ($, on) => {
+  engine(on, { ledger: ledgerWith('- Task 0: complete', '- Task 1: complete', '- Task 2: complete') })
+  for (let i = 0; i < 5; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+})
+
+test('without_a_ledger_a_subagent_report_does_not_count', async ($, on) => {
+  engine(on, { hasSdd: false })
+  for (let i = 0; i < 5; i++) {
+    expect((await $.agent.report(report({ parentAgentId: 'lead-sub' }))).text).toBe('Reviewed: no findings.')
+  }
+  // the lead's own first and second reports are still too few
+  expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+})
+
+// The owner asks for more parallel work (krova-a issue 3: asked five times, each answered with 5 to 10
+// agents within two minutes). The prompt enters as typed, with one reminder beside it for the model.
+const ASK =
+  `Anthology reminder: the owner asked for more parallel work, with 2 agent(s) running. Before you reply, ` +
+  `list every task whose inputs exist and start one agent for each now (large-builds, Start early); say ` +
+  `which must wait and why.`
+const TWO = [['a1', 'running'], ['a2', 'running']] as const
+
+const submit = (text: string, over: Partial<PromptSubmitInput> = {}): PromptSubmitInput => ({
+  text,
+  origin: { kind: 'composer' },
+  wait: false,
+  ...over,
+})
+
+for (const text of [
+  'use multiple agents / parallel',
+  'it seems like you are using only two agents',
+  'only four agents?',
+  'Please run more agents at once',
+  'can you work in parallel on this',
+  'start several subagents',
+  'More parallel agents!',
+]) {
+  test(`an_owner_ask_adds_one_reminder: ${text}`, async ($, on) => {
+    engine(on, { hasSdd: false, agents: TWO })
+    const r = await $.prompt.submit(submit(text))
+    expect(r.text).toBe(text)
+    expect(r.context).toEqual([ASK])
+    expect(r.drop).toBeUndefined()
+  })
+}
+
+test('an_owner_ask_keeps_the_context_other_plugins_attached', async ($, on) => {
+  engine(on, { hasSdd: false, agents: TWO })
+  const r = await $.prompt.submit(submit('use more agents', { context: ['from elsewhere'] }))
+  expect(r.context).toEqual(['from elsewhere', ASK])
+})
+
+test('an_owner_ask_asks_every_time_it_is_made', async ($, on) => {
+  engine(on, { hasSdd: false, agents: TWO })
+  expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK])
+  expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK])
+})
+
+for (const text of [
+  'explain parallel arrays',
+  'fix the agent list',
+  'what is a parallel universe',
+  'only one test failed',
+  'merge it',
+  '',
+]) {
+  test(`other_prompts_get_no_reminder: ${text}`, async ($, on) => {
+    engine(on, { hasSdd: false, agents: TWO })
+    const r = await $.prompt.submit(submit(text))
+    expect(r.context).toBeUndefined()
+    expect(r.text).toBe(text)
+  })
+}
+
+test('only_the_owners_own_prompt_gets_the_reminder', async ($, on) => {
+  engine(on, { hasSdd: false, agents: TWO })
+  const quiet: PromptSubmitInput['origin'][] = [
+    { kind: 'scheduled-trigger' },
+    { kind: 'task-notification' },
+    { kind: 'peer' },
+    { kind: 'coordinator' },
+    { kind: 'plugin', name: 'other' },
+  ]
+  for (const origin of quiet) {
+    const r = await $.prompt.submit(submit('use more agents in parallel', { origin }))
+    expect(r.context).toBeUndefined()
+  }
+  // the owner's words reach the session by the terminal, the bridge or an SDK host (an editor extension)
+  for (const kind of ['composer', 'bridge', 'sdk'] as const) {
+    expect((await $.prompt.submit(submit('use more agents', { origin: { kind } }))).context).toEqual([ASK])
+  }
+})
+
+test('a_bare_in_parallel_counts_only_while_agents_run', async ($, on) => {
+  const { world } = engine(on, { hasSdd: false, agents: [] })
+  expect((await $.prompt.submit(submit('run the tests in parallel'))).context).toBeUndefined()
+  world.agents = TWO
+  expect((await $.prompt.submit(submit('run the tests in parallel'))).context).toEqual([ASK])
+  // a phrase that names agents counts at once
+  world.agents = []
+  expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK.replace('2 agent(s)', '0 agent(s)')])
+})
+
+for (const [name, env] of [
+  ['ANTHOLOGY_NUDGE=0', { ANTHOLOGY_NUDGE: '0' }],
+  ['ANTHOLOGY_MODS=0', { ANTHOLOGY_MODS: '0' }],
+  ['an embedded host (attended 0)', { CLAUDE_CODE_SESSION_ATTENDED: '0' }],
+] as const) {
+  test(`an_owner_ask_switch_and_embedded_host_off: ${name}`, async ($, on) => {
+    engine(on, { hasSdd: false, agents: TWO, env })
+    const r = await $.prompt.submit(submit('use more agents'))
+    expect(r.context).toBeUndefined()
+    expect(r.text).toBe('use more agents')
+  })
+}
+
+test('an_error_leaves_the_owners_prompt_as_it_was', async ($, on) => {
+  engine(on, { isAgentListBroken: true })
+  const r = await $.prompt.submit(submit('use more agents'))
+  expect(r.text).toBe('use more agents')
+  expect(r.context).toBeUndefined()
 })
