@@ -99,16 +99,27 @@ The reminder says how many agents run and how many tasks are not started, and as
 
 It shows at most once every 20 minutes, and not again for the same number of tasks left. It adds nothing to the report of a subagent, or in an embedded host (see [Host mode](agents.md#host-mode)). It fails open: an error leaves the report as it was.
 
+## Dispatch check
+
+Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. It does nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and it never blocks a dispatch.
+
+- **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for planning and research".
+- **A model the agent already has.** A `model` equal to the agent's own model has no effect, so it is dropped, with no note.
+- **A general-purpose agent for an Anthology job.** When the `subagent_type` is `general-purpose`, `claude` or left out, and the description or the first 300 characters of the prompt plainly matches the job of an installed Anthology agent (a bug fix, a build, a review, a documentation change, a lookup, a CI watch or merge), the dispatch runs as written. The result carries one line naming the agent to use next time. A job that no pattern plainly matches gets no note.
+
+The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A model the agent file does not name as `sonnet` or `haiku`, a type that is not `anthology:<name>`, or any error leaves the call as it was.
+
 ## Switches
 
 Set these in the environment, for example in the `env` block of `~/.claude/settings.json`, and restart the session.
 
 | Switch | Effect |
 |---|---|
-| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking and the parallel work reminder |
+| `ANTHOLOGY_MODS=0` | Turns off every Anthology mod: strict delegation, the after-work check, the status pane, the read-only commands mod, secret masking, the parallel work reminder and the dispatch check |
 | `ANTHOLOGY_DELEGATION=0` | Turns off strict delegation (for one approved repo only: `{"delegation": false}` in its `.claude/anthology.json`, see [Your own agents and skills](agents.md#your-own-agents-and-skills)) |
 | `ANTHOLOGY_AFTERWORK=0` | Turns off the after-work check |
 | `ANTHOLOGY_SECRET_MASK=0` | Turns off secret masking of Bash output |
 | `ANTHOLOGY_NUDGE=0` | Turns off the parallel work reminder |
+| `ANTHOLOGY_DISPATCH_CHECK=0` | Turns off the dispatch check |
 | `ANTHOLOGY_SLOP_GATE=0` | Turns off the slop gate (see [The slop gate](slop-gate.md)) and its part of the after-work check |
 | `ANTHOLOGY_HOST_MODE=full` | Opts back in when another program drives the session (see [Host mode](agents.md#host-mode)) |
