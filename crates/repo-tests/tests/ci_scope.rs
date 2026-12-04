@@ -913,11 +913,16 @@ fn a_job_script_switches_its_own_job_on() {
 fn the_security_jobs_and_the_gates_are_not_scoped() {
     // gitleaks, deny and shellcheck (which checks the guard's shell scripts) run on every pull
     // request, so ci.yml names no scope output for them.
+    // deny waits for `route` alone (where it runs, ci_runner.rs), never for the scope.
     for name in ["gitleaks", "deny", "shellcheck"] {
         let job = repo_tests::yaml::load_file(".github/workflows/ci.yml")["jobs"][name].clone();
         assert!(!job.is_badvalue(), "{name}");
         assert!(job["if"].is_badvalue(), "{name} has an if");
-        assert!(job["needs"].is_badvalue(), "{name} has needs");
+        let needs = job["needs"].as_str();
+        assert!(
+            needs.is_none() || (name == "deny" && needs == Some("route")),
+            "{name} has needs {needs:?}"
+        );
     }
 }
 
@@ -927,7 +932,14 @@ fn every_scoped_job_in_ci_yml_reads_the_jobs_output_by_its_own_name() {
     for name in ALL_JOBS {
         let job = &ci["jobs"][name];
         assert!(!job.is_badvalue(), "ci.yml has no job {name}");
-        assert_eq!(job["needs"].as_str(), Some("rust-scope"), "{name}");
+        // A job that runs where `route` says (ci_runner.rs) needs that job too.
+        let needs = repo_tests::yaml::strings(&job["needs"]);
+        let own = job["needs"].as_str().map(|n| vec![n.to_string()]);
+        assert!(
+            own == Some(vec!["rust-scope".to_string()])
+                || needs == ["route".to_string(), "rust-scope".to_string()],
+            "{name}: needs {needs:?}"
+        );
         let cond = job["if"]
             .as_str()
             .unwrap_or_else(|| panic!("{name} has no if"));

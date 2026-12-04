@@ -22,15 +22,44 @@ concurrency:
 # crates it builds. A push, a manual run, the `full-ci` label, a `[full-ci]` commit message and a
 # change to the test machinery run every job. gitleaks, deny and shellcheck run on every pull
 # request. A job skipped by scope shows as skipped, which a required check accepts.
+#
+# Where a job runs: the jobs that build or test Rust through the pinned image use the answer of the
+# `route` job (`runs-on: fromJSON(needs.route.outputs.runner)`): the dedicated runner for a push or
+# a pull request from a branch of this repository, GitHub-hosted for everything else. The rest stay
+# on a GitHub-hosted label. docs/ci-runners.md has the rule, and the switch back to GitHub-hosted.
 jobs:
+  route:
+    # ci/jobs/route.sh is the only place that decides (and the only file that names the runner's
+    # labels). Hosted and fast, so a job waiting on a busy runner is never the one that decides.
+    # Only the one script is checked out.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/jobs/route.sh
+          sparse-checkout-cone-mode: false
+      - name: pick the runner
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          # `github` sends every job back to GitHub-hosted runners (docs/ci-runners.md).
+          SWITCH: ${{ vars.ANTHOLOGY_CI_RUNNER }}
+        run: ci/jobs/route.sh >>"$GITHUB_OUTPUT"
+
   vendor-check:
     # Needs git and network: rebuild every vendored tree from its pinned upstream and diff it
     # against the committed tree (anthology-dev vendor check in the pinned Rust image). Reads
     # vendor/, the vendored trees (plugins/anthology-superpowers, plugins/anthology/knowledge,
     # atl) and anthology-dev.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',vendor-check,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,9 +74,9 @@ jobs:
     # tag is unreleased and not gated. Needs git history and tags (fetch-depth: 0 fetches both);
     # scripts/dev.sh runs the check in the pinned Rust image. Only a change under plugins/ (or to
     # anthology-dev, scripts/dev.sh) can fail it.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',version-bump,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,9 +135,9 @@ jobs:
     # Lists the memory notes a pull request adds, changes, renames or deletes (.claude/memory and
     # .claude/agent-memory) in the job summary: notes load into everyone's sessions, so reviewers
     # read them like code. A listing, not a gate, and it comments nothing on the PR (fork-safe).
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: github.event_name == 'pull_request' && contains(needs.rust-scope.outputs.jobs, ',memory-diff,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,9 +156,9 @@ jobs:
     # test_session_start `budget` ports, U8's 9,000 characters), in the pinned Rust image. Reads
     # the agents, the startup knowledge and skills, the routing guide, and anthology-dev,
     # anthology-runtime and the roster test.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',startup-budget,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,9 +174,9 @@ jobs:
     # The anthology plugin's Claude Code mods: `claude plugin validate --strict` and
     # `claude plugin test` with the pinned Claude Code, in the pinned node image. Reads only
     # plugins/anthology and the pins.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',mods,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,9 +210,9 @@ jobs:
   atl-test:
     # $ATL_TEST: atl's own cargo test suite in the pinned Rust image (ci/images/rust.Dockerfile).
     # Runs when atl/ or a crate atl builds changes, and on every push (rust-scope).
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: needs.rust-scope.outputs.atl == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -222,9 +251,9 @@ jobs:
   rust-lint:
     # cargo fmt --check and clippy -D warnings, in the pinned Rust image. Reads Rust files only:
     # the crates and the fuzz targets.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',rust-lint,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,9 +302,9 @@ jobs:
     # difftest golden surfaces, one test each). The shards are the rust-scope matrix; the cache
     # keeps the registry, the toolchain and the dependency build (ci/jobs/rust-cache.sh).
     name: rust-test-linux-shard (${{ matrix.name }})
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: needs.rust-scope.outputs.run_linux == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -284,11 +313,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The three cache steps and the save are for a GitHub-hosted runner, which starts empty. The
+      # dedicated runner keeps the same three volumes (and the target volume) between jobs.
       - name: cache folders
+        if: ${{ runner.environment == 'github-hosted' }}
         env:
           CACHE_DIR: ${{ runner.temp }}/rust-cache
         run: ci/jobs/rust-cache.sh dirs "$CACHE_DIR"
       - name: restore the Rust cache
+        if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -299,6 +332,7 @@ jobs:
           restore-keys: |
             rust-linux-${{ matrix.name }}-
       - name: cache volumes
+        if: ${{ runner.environment == 'github-hosted' }}
         env:
           CACHE_DIR: ${{ runner.temp }}/rust-cache
         run: ci/jobs/rust-cache.sh volumes "$CACHE_DIR"
@@ -314,7 +348,7 @@ jobs:
         run: ci/jobs/rust-test-linux.sh "$FEATURES" "$PART"
       # Only a push or a manual run saves: a pull request reads the cache of its base branch.
       - name: save the Rust cache
-        if: ${{ success() && github.event_name != 'pull_request' }}
+        if: ${{ success() && github.event_name != 'pull_request' && runner.environment == 'github-hosted' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -387,7 +421,8 @@ jobs:
 
   deny:
     # cargo deny check (advisories, bans, licenses, sources) and the serde_json tree check.
-    runs-on: ubuntu-latest
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -401,9 +436,9 @@ jobs:
     # `claude plugin validate --strict` on the anthology and anthology-guardrails plugins. Reads
     # those two plugins, the shim tests and the crates they link, the three images, and the
     # pinned Claude Code. Any change to either plugin, so to the guard's shim scripts, runs it.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',shims-distros,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -425,9 +460,9 @@ jobs:
 
   ledger:
     # anthology-dev ledger check --report (F4a). Reads every crate (the test listing) and port/.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',ledger,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -440,9 +475,9 @@ jobs:
     # Every fuzz target compiles on the pinned nightly and survives 1,000 runs (F1). The long
     # runs are fuzz.yml's, weekly. Runs when fuzz/ or a crate the targets build changes, and on
     # every push (rust-scope).
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: needs.rust-scope.outputs.fuzz == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -456,9 +491,9 @@ jobs:
     # anthology binary is built from, so it needs a new anthology-bin release before the next
     # plugin release. Never fails the PR (continue-on-error) and has no write token. Needs the
     # history and the tags (fetch-depth: 0); the check runs in the pinned Rust image.
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: contains(needs.rust-scope.outputs.jobs, ',lock-fresh,')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     continue-on-error: true
     steps:

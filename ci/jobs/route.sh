@@ -1,0 +1,42 @@
+#!/bin/sh
+# CI job `route`: where the jobs of ci.yml that use the dedicated runner run (docs/ci-runners.md).
+# This file is the one place that decides, and the one place that names the runner's labels.
+#
+# A job goes to the dedicated runner only when its code is ours:
+#   - a `push` to this repository, or
+#   - a `pull_request` whose head branch is in this repository (not a fork).
+# Anything else (a fork pull request, `pull_request_target`, a manual or scheduled run, any other
+# event, a run in another repository) stays on a GitHub-hosted runner. So does everything while the
+# repository variable ANTHOLOGY_CI_RUNNER is `github`: the switch for a runner that is down.
+#
+# Reads EVENT_NAME, REPOSITORY, HEAD_REPOSITORY (the pull request's head repository, empty for any
+# other event) and SWITCH, and prints one `runner=<JSON>` line for `runs-on: fromJSON(...)`.
+#
+#   ci/jobs/route.sh >>"$GITHUB_OUTPUT"
+set -eu
+
+event=${EVENT_NAME:?route: EVENT_NAME is not set}
+repository=${REPOSITORY:?route: REPOSITORY is not set}
+head=${HEAD_REPOSITORY:-}
+switch=${SWITCH:-}
+
+# The dedicated runner is registered to this repository only.
+ours=rbonweb/anthology
+dedicated='["self-hosted","linux","x64","anthology"]'
+hosted='"ubuntu-latest"'
+
+trusted=false
+if [ "$repository" = "$ours" ] && [ "$switch" != github ]; then
+    case $event in
+        push) trusted=true ;;
+        pull_request) [ "$head" != "$ours" ] || trusted=true ;;
+    esac
+fi
+
+if [ "$trusted" = true ]; then
+    echo "route: $event in $repository goes to the dedicated runner" >&2
+    printf 'runner=%s\n' "$dedicated"
+else
+    echo "route: $event in $repository (head '$head', switch '$switch') goes to GitHub-hosted runners" >&2
+    printf 'runner=%s\n' "$hosted"
+fi

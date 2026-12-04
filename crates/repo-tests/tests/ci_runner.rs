@@ -1,0 +1,619 @@
+//! The dedicated CI runner (docs/ci-runners.md). One rule decides where a job runs
+//! (`ci/jobs/route.sh`, the `route` job of ci.yml): only this repository's own code, a push or a
+//! pull request from a branch of this repository, goes to the runner; a fork pull request, a manual
+//! or scheduled run and every other event stay on GitHub-hosted runners. The tests hold ci.yml to
+//! that rule (no job can name the runner label itself) and run the runner's scripts with stubs.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use repo_tests::repo;
+use repo_tests::yaml::{self, Yaml};
+
+const ROUTE: &str = "ci/jobs/route.sh";
+const RUNNER: &str = "ci/runner/runner.sh";
+const ENTRYPOINT: &str = "ci/runner/entrypoint.sh";
+const HOOK: &str = "ci/runner/job-started.sh";
+const DOCKERFILE: &str = "ci/runner/Dockerfile";
+const PAGE: &str = "docs/ci-runners.md";
+const REPOSITORY: &str = "rbonweb/anthology";
+const DEDICATED_JSON: &str = r#"["self-hosted","linux","x64","anthology"]"#;
+const HOSTED_JSON: &str = r#""ubuntu-latest""#;
+const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
+
+/// The jobs of ci.yml that take the route job's answer. The rest stay on a GitHub-hosted label
+/// on purpose: the cheap ones would only queue behind long jobs on two runners, the macOS ones
+/// cannot run on Linux, and `cli-syntax` runs cargo and npm on the host, which the runner image
+/// does not carry.
+const DEDICATED: [&str; 13] = [
+    "vendor-check",
+    "version-bump",
+    "memory-diff",
+    "startup-budget",
+    "mods",
+    "atl-test",
+    "rust-lint",
+    "rust-test-linux-shard",
+    "deny",
+    "shims-distros",
+    "ledger",
+    "fuzz-build",
+    "lock-fresh",
+];
+
+fn text<'a>(y: &'a Yaml, key: &str) -> &'a str {
+    y[key].as_str().unwrap_or("")
+}
+
+fn ci() -> Yaml {
+    yaml::load_file(".github/workflows/ci.yml")
+}
+
+fn workflows() -> Vec<String> {
+    repo::list_dir(".github/workflows")
+        .into_iter()
+        .filter(|n| n.ends_with(".yml"))
+        .collect()
+}
+
+// ---- the rule: ci/jobs/route.sh ------------------------------------------------------------
+
+/// The `runner=` line `route.sh` writes for these inputs.
+fn route(event: &str, repository: &str, head: &str, switch: &str) -> String {
+    let out = Command::new("sh")
+        .arg(repo::path(ROUTE))
+        .env("EVENT_NAME", event)
+        .env("REPOSITORY", repository)
+        .env("HEAD_REPOSITORY", head)
+        .env("SWITCH", switch)
+        .output()
+        .expect("sh ran");
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    lines[0]
+        .strip_prefix("runner=")
+        .unwrap_or_else(|| panic!("no runner= in {stdout}"))
+        .to_string()
+}
+
+#[test]
+fn a_push_to_this_repository_goes_to_the_dedicated_runner() {
+    assert_eq!(route("push", REPOSITORY, "", ""), DEDICATED_JSON);
+}
+
+#[test]
+fn a_pull_request_from_a_branch_of_this_repository_goes_to_the_dedicated_runner() {
+    assert_eq!(
+        route("pull_request", REPOSITORY, REPOSITORY, ""),
+        DEDICATED_JSON
+    );
+}
+
+#[test]
+fn a_fork_pull_request_stays_on_github() {
+    assert_eq!(
+        route("pull_request", REPOSITORY, "someone/anthology", ""),
+        HOSTED_JSON
+    );
+    // The head repository is gone (a deleted fork): unknown is not trusted.
+    assert_eq!(route("pull_request", REPOSITORY, "", ""), HOSTED_JSON);
+    // A fork that looks like this repository only by a prefix or a suffix.
+    for head in ["rbonweb/anthology-x", "xrbonweb/anthology", "rbonweb/Anthology"] {
+        assert_eq!(route("pull_request", REPOSITORY, head, ""), HOSTED_JSON, "{head}");
+    }
+}
+
+#[test]
+fn every_other_event_stays_on_github() {
+    for event in [
+        "pull_request_target",
+        "workflow_dispatch",
+        "schedule",
+        "issue_comment",
+        "workflow_run",
+        "release",
+    ] {
+        // Even with a head repository that matches: only push and pull_request are ours.
+        assert_eq!(route(event, REPOSITORY, REPOSITORY, ""), HOSTED_JSON, "{event:?}");
+    }
+}
+
+#[test]
+fn a_run_in_another_repository_stays_on_github() {
+    // A fork of this repository has no dedicated runner: its jobs would wait for one forever.
+    assert_eq!(route("push", "someone/anthology", "", ""), HOSTED_JSON);
+    assert_eq!(
+        route("pull_request", "someone/anthology", "someone/anthology", ""),
+        HOSTED_JSON
+    );
+}
+
+#[test]
+fn the_switch_sends_everything_back_to_github() {
+    assert_eq!(route("push", REPOSITORY, "", "github"), HOSTED_JSON);
+    assert_eq!(
+        route("pull_request", REPOSITORY, REPOSITORY, "github"),
+        HOSTED_JSON
+    );
+    // Any other value, or none, leaves the rule alone.
+    for switch in ["dedicated", "", "GitHub"] {
+        assert_eq!(route("push", REPOSITORY, "", switch), DEDICATED_JSON, "{switch:?}");
+    }
+}
+
+#[test]
+fn route_needs_its_inputs() {
+    let out = Command::new("sh")
+        .arg(repo::path(ROUTE))
+        .env_remove("EVENT_NAME")
+        .env("REPOSITORY", REPOSITORY)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+// ---- ci.yml: nothing can name the runner label itself --------------------------------------
+
+#[test]
+fn the_route_job_is_a_hosted_job_that_reads_the_event_by_env() {
+    let ci = ci();
+    let job = &ci["jobs"]["route"];
+    assert!(!job.is_badvalue(), "ci.yml has no job route");
+    assert_eq!(text(job, "runs-on"), "ubuntu-latest");
+    assert!(job["needs"].is_badvalue(), "route waits for nothing");
+    assert!(job["if"].is_badvalue(), "route always runs");
+    assert_eq!(
+        text(&job["outputs"], "runner"),
+        "${{ steps.pick.outputs.runner }}"
+    );
+    let step = yaml::items(&job["steps"])
+        .iter()
+        .find(|s| text(s, "id") == "pick")
+        .expect("a step with id pick");
+    assert_eq!(text(step, "run").trim_end(), r#"ci/jobs/route.sh >>"$GITHUB_OUTPUT""#);
+    for (key, value) in [
+        ("EVENT_NAME", "${{ github.event_name }}"),
+        ("REPOSITORY", "${{ github.repository }}"),
+        (
+            "HEAD_REPOSITORY",
+            "${{ github.event.pull_request.head.repo.full_name }}",
+        ),
+        ("SWITCH", "${{ vars.ANTHOLOGY_CI_RUNNER }}"),
+    ] {
+        assert_eq!(text(&step["env"], key), value, "{key}");
+    }
+}
+
+#[test]
+fn a_job_runs_on_a_hosted_label_or_on_the_route_answer_and_nothing_else() {
+    let ci = ci();
+    let jobs = ci["jobs"].as_hash().expect("jobs");
+    let mut routed = BTreeSet::new();
+    for (name, job) in jobs {
+        let name = name.as_str().unwrap();
+        let runs_on = text(job, "runs-on");
+        if runs_on == ROUTED {
+            routed.insert(name.to_string());
+            let needs = yaml::strings(&job["needs"]);
+            let direct = job["needs"].as_str() == Some("route");
+            assert!(direct || needs.iter().any(|n| n == "route"), "{name} reads route without needing it");
+        } else {
+            assert!(
+                ["ubuntu-latest", "macos-15"].contains(&runs_on),
+                "{name} runs on {runs_on:?}: a job takes a hosted label or the route answer"
+            );
+        }
+    }
+    let want: BTreeSet<String> = DEDICATED.iter().map(|s| s.to_string()).collect();
+    assert_eq!(routed, want);
+}
+
+#[test]
+fn the_runner_label_is_named_in_one_place_only() {
+    // route.sh holds the label list; no workflow, and no other script, spells it.
+    let route = repo::read(ROUTE);
+    assert!(route.contains("self-hosted"), "{ROUTE} names the label");
+    for name in workflows() {
+        let text = repo::read(&format!(".github/workflows/{name}"));
+        assert!(!text.contains("self-hosted"), "{name} names self-hosted");
+        // The trigger, not a comment that explains why a workflow has none.
+        let triggers = &yaml::load_file(&format!(".github/workflows/{name}"))["on"];
+        assert!(
+            !yaml::has(triggers, "pull_request_target"),
+            "{name} uses pull_request_target"
+        );
+    }
+}
+
+#[test]
+fn no_other_workflow_can_reach_the_runner() {
+    // The release, scheduled and manual workflows hold secrets or write access: all hosted.
+    for name in workflows().into_iter().filter(|n| n != "ci.yml") {
+        let wf = yaml::load_file(&format!(".github/workflows/{name}"));
+        for (job, body) in wf["jobs"].as_hash().expect("jobs") {
+            let runs_on = text(body, "runs-on");
+            assert!(
+                runs_on.starts_with("ubuntu-") || runs_on.starts_with("macos-") || runs_on.starts_with("${{ matrix."),
+                "{name}:{}: {runs_on:?}",
+                job.as_str().unwrap_or("?")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dedicated_shard_keeps_its_cache_in_docker_volumes_and_leaves_actions_cache_to_github() {
+    let ci = ci();
+    let job = &ci["jobs"]["rust-test-linux-shard"];
+    let hosted = "runner.environment == 'github-hosted'";
+    for step in yaml::items(&job["steps"]) {
+        let run = text(step, "run");
+        let uses = text(step, "uses");
+        if run.contains("rust-cache.sh") || uses.starts_with("actions/cache/") {
+            assert!(text(step, "if").contains(hosted), "{run}{uses}: {}", text(step, "if"));
+        }
+    }
+}
+
+#[test]
+fn the_dedicated_runner_is_told_how_much_of_the_machine_it_gets() {
+    // The shards read these from the runner container's environment.
+    let script = repo::read(RUNNER);
+    for key in ["CARGO_BUILD_JOBS", "ANTHOLOGY_DOCKER_CPUS", "ANTHOLOGY_DOCKER_MEMORY"] {
+        assert!(script.contains(key), "{key}");
+    }
+}
+
+// ---- ci/runner/runner.sh -------------------------------------------------------------------
+
+/// A `docker` that records every call, one per line, and answers `stat`-free: the script reads
+/// the socket group from `stat`, which the test replaces too.
+fn stub(dir: &Path, name: &str, body: &str) {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn with_stubs(dir: &Path) -> std::ffi::OsString {
+    stub(
+        dir,
+        "docker",
+        r#"printf '%s\n' "$*" >>"$CALLS""#,
+    );
+    stub(dir, "stat", "echo 989");
+    let mut path = vec![dir.to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(path).unwrap()
+}
+
+fn runner(args: &[&str], envs: &[(&str, &str)]) -> (Output, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let mut cmd = Command::new("sh");
+    cmd.arg(repo::path(RUNNER))
+        .args(args)
+        .env("PATH", with_stubs(dir.path()))
+        .env("CALLS", &calls);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let recorded = fs::read_to_string(&calls).unwrap_or_default();
+    (out, recorded.lines().map(str::to_string).collect())
+}
+
+#[test]
+fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
+    let (out, calls) = runner(&["start", "2"], &[]);
+    assert!(out.status.success(), "{out:?}");
+    let run = calls
+        .iter()
+        .find(|c| c.starts_with("run -d"))
+        .unwrap_or_else(|| panic!("no docker run -d in {calls:?}"));
+    for part in [
+        "--name anthology-runner-2",
+        "--restart unless-stopped",
+        "--group-add 989",
+        "-v /var/run/docker.sock:/var/run/docker.sock",
+        "-v anthology-runner-2-state:/state",
+        "-v /srv/anthology-runner-2/work:/srv/anthology-runner-2/work",
+        "-e ANTHOLOGY_RUNNER_WORK=/srv/anthology-runner-2/work",
+        "--security-opt no-new-privileges",
+        "--cpus 8",
+        "--memory 14g",
+        "-e CARGO_BUILD_JOBS=8",
+        "-e ANTHOLOGY_DOCKER_CPUS=8",
+        "-e ANTHOLOGY_DOCKER_MEMORY=14g",
+    ] {
+        assert!(run.contains(part), "{part}: {run}");
+    }
+    assert!(run.ends_with(" run"), "{run}");
+    // Never root, never privileged, no host network, no token.
+    for bad in ["--privileged", "--user", "--network host", "TOKEN", "token"] {
+        assert!(!run.contains(bad), "{bad}: {run}");
+    }
+    // The work folder is made once, owned by the runner user, by a throwaway container.
+    assert!(
+        calls.iter().any(|c| c.starts_with("run --rm") && c.contains("mkdir -p /srv/anthology-runner-2/work")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn the_share_of_the_machine_follows_the_environment() {
+    let (out, calls) = runner(
+        &["start", "1"],
+        &[("ANTHOLOGY_RUNNER_CPUS", "4"), ("ANTHOLOGY_RUNNER_MEMORY", "9g")],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let run = calls.iter().find(|c| c.starts_with("run -d")).unwrap();
+    for part in ["--cpus 4", "--memory 9g", "-e CARGO_BUILD_JOBS=4", "-e ANTHOLOGY_DOCKER_CPUS=4", "-e ANTHOLOGY_DOCKER_MEMORY=9g"] {
+        assert!(run.contains(part), "{part}: {run}");
+    }
+}
+
+#[test]
+fn a_runner_number_is_a_small_whole_number() {
+    for bad in ["", "0", "x", "1;rm", "../1", "10"] {
+        let (out, calls) = runner(&["start", bad], &[]);
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(calls.is_empty(), "{bad:?}: {calls:?}");
+    }
+    let (out, _) = runner(&["frobnicate", "1"], &[]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn stop_removes_only_the_named_runner_container() {
+    let (out, calls) = runner(&["stop", "2"], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(calls, ["rm -f anthology-runner-2"]);
+}
+
+#[test]
+fn the_runner_script_writes_no_file_and_names_no_host() {
+    let script = repo::read(RUNNER);
+    assert!(!script.contains(">>") && !script.contains("tee "), "no file writes on the host");
+    assert!(!script.contains("ssh "), "the script runs where Docker is");
+}
+
+// ---- ci/runner/entrypoint.sh ----------------------------------------------------------------
+
+struct Entry {
+    home: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+impl Entry {
+    fn new() -> Entry {
+        let e = Entry {
+            home: tempfile::tempdir().unwrap(),
+            state: tempfile::tempdir().unwrap(),
+        };
+        // Stand-ins for the runner's own scripts: config.sh makes the three files it makes, after
+        // recording what it was given; run.sh records its environment.
+        stub(
+            e.home.path(),
+            "config.sh",
+            r#"{ echo "args: $*"; echo "token-env: ${ACTIONS_RUNNER_INPUT_TOKEN:-}"; } >"$RUNNER_HOME/config.log"
+echo runner >"$RUNNER_HOME/.runner"
+echo creds >"$RUNNER_HOME/.credentials"
+echo rsa >"$RUNNER_HOME/.credentials_rsaparams""#,
+        );
+        stub(
+            e.home.path(),
+            "run.sh",
+            r#"echo "hook: $ACTIONS_RUNNER_HOOK_JOB_STARTED" >"$RUNNER_HOME/run.log"
+cat "$RUNNER_HOME/.runner" >>"$RUNNER_HOME/run.log""#,
+        );
+        e
+    }
+
+    fn run(&self, args: &[&str], stdin: &str) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("sh")
+            .arg(repo::path(ENTRYPOINT))
+            .args(args)
+            .env("RUNNER_HOME", self.home.path())
+            .env("RUNNER_STATE", self.state.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+
+#[test]
+fn register_takes_the_token_from_stdin_and_keeps_only_the_runner_files() {
+    let e = Entry::new();
+    let out = e.run(&["register", "anthology-runner-1"], "TOKEN-VALUE-123\n");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = fs::read_to_string(e.home.path().join("config.log")).unwrap();
+    // The token reaches config.sh by its environment, never by an argument.
+    assert!(log.contains("token-env: TOKEN-VALUE-123"), "{log}");
+    let args = log.lines().next().unwrap();
+    assert!(!args.contains("TOKEN-VALUE-123"), "{args}");
+    for want in [
+        "--unattended",
+        "--url https://github.com/rbonweb/anthology",
+        "--name anthology-runner-1",
+        "--labels anthology",
+        "--work /srv/anthology-runner-1/work",
+    ] {
+        assert!(args.contains(want), "{want}: {args}");
+    }
+    // What the runner needs to come back is in the state folder; the token is nowhere on disk.
+    for file in [".runner", ".credentials", ".credentials_rsaparams"] {
+        assert!(e.state.path().join(file).is_file(), "{file}");
+    }
+    for dir in [e.home.path(), e.state.path()] {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            // config.log is the stub's own record of what it was given, not the entrypoint's.
+            if path.is_file() && path.file_name().unwrap() != "config.log" {
+                assert!(
+                    !fs::read_to_string(&path).unwrap_or_default().contains("TOKEN-VALUE-123"),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn register_refuses_an_empty_token_and_a_bad_name() {
+    let e = Entry::new();
+    assert!(!e.run(&["register", "anthology-runner-1"], "").status.success());
+    assert!(!e.run(&["register", "not-ours"], "T\n").status.success());
+    assert!(!e.run(&["register"], "T\n").status.success());
+    assert!(!e.home.path().join("config.log").exists());
+}
+
+#[test]
+fn run_restores_the_registration_sets_the_job_hook_and_starts_the_runner() {
+    let e = Entry::new();
+    assert!(e.run(&["register", "anthology-runner-1"], "T\n").status.success());
+    fs::remove_file(e.home.path().join(".runner")).unwrap();
+    let out = e.run(&["run"], "");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = fs::read_to_string(e.home.path().join("run.log")).unwrap();
+    assert!(log.contains("hook: /usr/local/bin/anthology-job-started"), "{log}");
+    assert!(log.contains("runner"), "the registration came back: {log}");
+}
+
+#[test]
+fn run_without_a_registration_says_so() {
+    let e = Entry::new();
+    let out = e.run(&["run"], "");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("register"));
+    assert!(!e.home.path().join("run.log").exists());
+}
+
+// ---- ci/runner/job-started.sh ---------------------------------------------------------------
+
+/// A `docker` for the hook: `ps` lists three containers (the runner itself, a job's container
+/// that mounts the work folder, and one that has nothing to do with it), `inspect` describes
+/// them, and every other call is recorded. `PS_IDS` overrides the list.
+fn hook_docker(dir: &Path) -> std::ffi::OsString {
+    stub(
+        dir,
+        "docker",
+        r#"case "$1" in
+    ps) for id in ${PS_IDS-aaa bbb ccc}; do echo "$id"; done ;;
+    inspect)
+        case "$4:$3" in
+            aaa:*Name*) echo /anthology-runner-1 ;;
+            bbb:*Name*) echo /job-container ;;
+            ccc:*Name*) echo /elsewhere ;;
+            aaa:*|bbb:*) echo "$WORK/anthology/anthology" ;;
+            ccc:*) echo /somewhere/else ;;
+        esac ;;
+    *) printf '%s\n' "$*" >>"$CALLS" ;;
+esac"#,
+    );
+    let mut path = vec![dir.to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(path).unwrap()
+}
+
+fn hook_command(dir: &Path, work: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.arg(repo::path(HOOK))
+        .env("PATH", hook_docker(dir))
+        .env("CALLS", dir.join("calls"))
+        .env("WORK", work)
+        .env("ANTHOLOGY_RUNNER_WORK", work)
+        .env("ANTHOLOGY_RUNNER_IMAGE", "anthology-ci-runner");
+    cmd
+}
+
+#[test]
+fn the_job_hook_removes_stray_job_containers_then_empties_the_workspace_as_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let ws = work.join("anthology").join("anthology");
+    fs::create_dir_all(&ws).unwrap();
+    let out = hook_command(dir.path(), work.to_str().unwrap())
+        // A job's own idea of its workspace is not what the hook empties.
+        .env("GITHUB_WORKSPACE", dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let recorded = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls: Vec<&str> = recorded.lines().collect();
+    // The job container goes; the runner's own container and the unrelated one stay.
+    assert_eq!(calls[0], "rm -f bbb", "{calls:?}");
+    let find = calls[1];
+    assert!(find.starts_with("run --rm --user 0 --entrypoint find"), "{find}");
+    assert!(find.contains(&format!("-v {}:/ws", ws.display())), "{find}");
+    assert!(find.contains("/ws -mindepth 1 -delete"), "{find}");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+}
+
+#[test]
+fn the_job_hook_does_nothing_without_a_workspace_and_refuses_a_bad_work_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let hook = |work: &str| {
+        hook_command(dir.path(), work)
+            .env("PS_IDS", "")
+            .output()
+            .unwrap()
+    };
+    // The first job on a new runner has no workspace yet.
+    assert!(hook(work.to_str().unwrap()).status.success());
+    // A work folder that is not an absolute path, or climbs out, is never handed to a container.
+    for bad in ["", "work", "../work", "/srv/../etc", "/srv/x/.."] {
+        assert!(!hook(bad).status.success(), "{bad:?}");
+    }
+    assert!(!calls.exists(), "docker was called");
+}
+
+// ---- the image and the page ----------------------------------------------------------------
+
+#[test]
+fn the_image_is_pinned_and_runs_as_the_runner_user() {
+    let file = repo::read(DOCKERFILE);
+    let from: Vec<&str> = file.lines().filter(|l| l.starts_with("FROM ")).collect();
+    assert_eq!(from.len(), 1, "{file}");
+    assert!(
+        from[0].starts_with("FROM ghcr.io/actions/actions-runner:") && from[0].contains("@sha256:"),
+        "{}",
+        from[0]
+    );
+    // The last USER is the non-root one; root is only for the package install.
+    let users: Vec<&str> = file.lines().filter(|l| l.starts_with("USER ")).collect();
+    assert_eq!(users.last().copied(), Some("USER runner"), "{file}");
+    assert!(file.contains("ENTRYPOINT"));
+}
+
+#[test]
+fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
+    let page = repo::read(PAGE);
+    for needle in [
+        "ANTHOLOGY_CI_RUNNER",
+        "fork",
+        "ci/jobs/route.sh",
+        "ci/runner/runner.sh",
+        "registration-token",
+        "all_external_contributors",
+    ] {
+        assert!(page.contains(needle), "{PAGE} lacks {needle}");
+    }
+    for line in page.lines() {
+        assert!(!line.contains("ssh -i"), "{line}");
+        assert!(!line.contains(".ssh/"), "{line}");
+    }
+}
