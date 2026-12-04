@@ -6,8 +6,12 @@
 #   - a `push` to this repository, or
 #   - a `pull_request` whose head branch is in this repository (not a fork).
 # Anything else (a fork pull request, `pull_request_target`, a manual or scheduled run, any other
-# event, a run in another repository) stays on a GitHub-hosted runner. So does everything while the
-# repository variable ANTHOLOGY_CI_RUNNER is `github`: the switch for a runner that is down.
+# event, a run in another repository) stays on a GitHub-hosted runner.
+#
+# And all of it is off unless the repository variable ANTHOLOGY_CI_RUNNER is exactly `dedicated`:
+# in the last measured run the dedicated machine was not as fast as GitHub (docs/ci-runners.md), so
+# it stays registered and idle by default. Delete the variable to turn it off again, for example
+# while the machine is down.
 #
 # Reads EVENT_NAME, REPOSITORY, HEAD_REPOSITORY (the pull request's head repository, empty for any
 # other event) and SWITCH, and prints one `runner=<JSON>` line for `runs-on: fromJSON(...)`.
@@ -26,7 +30,7 @@ dedicated='["self-hosted","linux","x64","anthology"]'
 hosted='"ubuntu-latest"'
 
 trusted=false
-if [ "$repository" = "$ours" ] && [ "$switch" != github ]; then
+if [ "$repository" = "$ours" ] && [ "$switch" = dedicated ]; then
     case $event in
         push) trusted=true ;;
         pull_request) [ "$head" != "$ours" ] || trusted=true ;;

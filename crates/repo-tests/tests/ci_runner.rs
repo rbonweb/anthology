@@ -90,15 +90,20 @@ fn route(event: &str, repository: &str, head: &str, switch: &str) -> String {
         .to_string()
 }
 
+/// The value of the repository variable `ANTHOLOGY_CI_RUNNER` that turns the dedicated runner on.
+/// The machine measured slower than GitHub for a full run, so the default is GitHub-hosted: it
+/// stays registered, and unused until the variable says `dedicated`.
+const ON: &str = "dedicated";
+
 #[test]
-fn a_push_to_this_repository_goes_to_the_dedicated_runner() {
-    assert_eq!(route("push", REPOSITORY, "", ""), DEDICATED_JSON);
+fn a_push_to_this_repository_goes_to_the_dedicated_runner_when_it_is_switched_on() {
+    assert_eq!(route("push", REPOSITORY, "", ON), DEDICATED_JSON);
 }
 
 #[test]
-fn a_pull_request_from_a_branch_of_this_repository_goes_to_the_dedicated_runner() {
+fn a_pull_request_from_a_branch_of_this_repository_goes_to_the_dedicated_runner_when_on() {
     assert_eq!(
-        route("pull_request", REPOSITORY, REPOSITORY, ""),
+        route("pull_request", REPOSITORY, REPOSITORY, ON),
         DEDICATED_JSON
     );
 }
@@ -106,11 +111,11 @@ fn a_pull_request_from_a_branch_of_this_repository_goes_to_the_dedicated_runner(
 #[test]
 fn a_fork_pull_request_stays_on_github() {
     assert_eq!(
-        route("pull_request", REPOSITORY, "someone/anthology", ""),
+        route("pull_request", REPOSITORY, "someone/anthology", ON),
         HOSTED_JSON
     );
     // The head repository is gone (a deleted fork): unknown is not trusted.
-    assert_eq!(route("pull_request", REPOSITORY, "", ""), HOSTED_JSON);
+    assert_eq!(route("pull_request", REPOSITORY, "", ON), HOSTED_JSON);
     // A fork that looks like this repository only by a prefix or a suffix.
     for head in [
         "rbonweb/anthology-x",
@@ -118,7 +123,7 @@ fn a_fork_pull_request_stays_on_github() {
         "rbonweb/Anthology",
     ] {
         assert_eq!(
-            route("pull_request", REPOSITORY, head, ""),
+            route("pull_request", REPOSITORY, head, ON),
             HOSTED_JSON,
             "{head}"
         );
@@ -137,7 +142,7 @@ fn every_other_event_stays_on_github() {
     ] {
         // Even with a head repository that matches: only push and pull_request are ours.
         assert_eq!(
-            route(event, REPOSITORY, REPOSITORY, ""),
+            route(event, REPOSITORY, REPOSITORY, ON),
             HOSTED_JSON,
             "{event:?}"
         );
@@ -147,26 +152,31 @@ fn every_other_event_stays_on_github() {
 #[test]
 fn a_run_in_another_repository_stays_on_github() {
     // A fork of this repository has no dedicated runner: its jobs would wait for one forever.
-    assert_eq!(route("push", "someone/anthology", "", ""), HOSTED_JSON);
+    assert_eq!(route("push", "someone/anthology", "", ON), HOSTED_JSON);
     assert_eq!(
-        route("pull_request", "someone/anthology", "someone/anthology", ""),
+        route("pull_request", "someone/anthology", "someone/anthology", ON),
         HOSTED_JSON
     );
 }
 
 #[test]
-fn the_switch_sends_everything_back_to_github() {
-    assert_eq!(route("push", REPOSITORY, "", "github"), HOSTED_JSON);
-    assert_eq!(
-        route("pull_request", REPOSITORY, REPOSITORY, "github"),
-        HOSTED_JSON
-    );
-    // Any other value, or none, leaves the rule alone.
-    for switch in ["dedicated", "", "GitHub"] {
+fn the_default_is_github_and_only_the_word_dedicated_turns_the_runner_on() {
+    // The variable is unset (empty in the workflow): everything stays on GitHub, for our own code
+    // too. The runner is registered and unused.
+    for (event, head) in [("push", ""), ("pull_request", REPOSITORY)] {
+        assert_eq!(route(event, REPOSITORY, head, ""), HOSTED_JSON, "{event}");
+        // Any other value is not the switch: `github` is the old off value and stays off.
+        for switch in ["github", "GitHub", "Dedicated", "true", "1", " dedicated"] {
+            assert_eq!(
+                route(event, REPOSITORY, head, switch),
+                HOSTED_JSON,
+                "{event} {switch:?}"
+            );
+        }
         assert_eq!(
-            route("push", REPOSITORY, "", switch),
+            route(event, REPOSITORY, head, ON),
             DEDICATED_JSON,
-            "{switch:?}"
+            "{event}"
         );
     }
 }
@@ -523,12 +533,8 @@ cat "$RUNNER_HOME/.runner" >>"$RUNNER_HOME/run.log""#,
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        // The script may refuse a bad name and exit before it reads stdin: a broken pipe is fine.
+        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         child.wait_with_output().unwrap()
     }
 }
@@ -790,6 +796,7 @@ fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
         "all_external_contributors",
         // What a person approving a fork PR's run has to read first.
         "before approving a fork pull request's workflow run",
+        "gh variable set ANTHOLOGY_CI_RUNNER --body dedicated",
         "net.core.fb_tunnels_only_for_init_net",
         "ANTHOLOGY_PERF_FACTOR",
     ] {

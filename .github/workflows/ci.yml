@@ -27,7 +27,8 @@ concurrency:
 # eight Linux shards) use the answer of the `route` job (`fromJSON(needs.route.outputs.runner)`):
 # the dedicated runner for a push or a pull request from a branch of this repository, GitHub-hosted
 # for everything else. The rest stay on a GitHub-hosted label. docs/ci-runners.md has the rule, the
-# measured numbers behind the split, and the switch back to GitHub-hosted.
+# measured numbers behind the split, and the switch: everything stays on GitHub-hosted runners
+# unless the repository variable ANTHOLOGY_CI_RUNNER is `dedicated`.
 jobs:
   route:
     # ci/jobs/route.sh is the only place that decides (and the only file that names the runner's
@@ -49,7 +50,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          # `github` sends every job back to GitHub-hosted runners (docs/ci-runners.md).
+          # The dedicated runner is used only when this is `dedicated` (docs/ci-runners.md).
           SWITCH: ${{ vars.ANTHOLOGY_CI_RUNNER }}
         run: ci/jobs/route.sh >>"$GITHUB_OUTPUT"
 

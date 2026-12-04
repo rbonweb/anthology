@@ -1,6 +1,6 @@
 # Dedicated CI runners
 
-Pull request CI runs the Rust jobs on one dedicated machine with warm caches instead of on fresh GitHub-hosted runners. The machine runs four runners, each in a Docker container, and only ever runs this repository's own code.
+A dedicated machine with warm caches can run part of the Rust CI jobs instead of fresh GitHub-hosted runners. It is switched off by default (see [the switch](#the-fallback-switch)): in the last measurement it was not faster. The machine runs four runners, each in a Docker container, and only ever runs this repository's own code.
 
 ## The trust rule
 
@@ -45,17 +45,19 @@ Moving a job is a one-line change to its `runs-on` (and its `needs`, which gains
 
 ## The fallback switch
 
-If the machine is down, jobs for the runner wait in the queue. Send everything back to GitHub-hosted runners with one repository variable:
+**The default is GitHub-hosted.** The routing above is switched off unless the repository variable `ANTHOLOGY_CI_RUNNER` is exactly `dedicated`. The machine stays registered and idle. The reason: the last measured hybrid run (four shards and the proven jobs on the runner, the rest on GitHub) had its Linux gate finish 15.2 minutes after the run began, against about 8.5 for all-GitHub, because the four dedicated shards waited for slots behind `startup-budget`, `shims-distros` and `atl-test` (one shard started 9 minutes late and ran 5.6) and the runner's CPUs are slower. To turn the routing on:
 
 ```sh
-gh variable set ANTHOLOGY_CI_RUNNER --body github
+gh variable set ANTHOLOGY_CI_RUNNER --body dedicated
 ```
 
-Delete it, or set it to anything else, to return to the dedicated runner:
+To turn it off again (any other value, or none, is off):
 
 ```sh
 gh variable delete ANTHOLOGY_CI_RUNNER
 ```
+
+If the machine is down while it is on, jobs for the runner wait in the queue: delete the variable, which sends everything to GitHub-hosted runners.
 
 The variable is read when a run starts, so re-run the checks of a pull request that already queued. A hosted run saves and restores the Rust cache with `actions/cache`; the dedicated runner uses its Docker volumes instead.
 
