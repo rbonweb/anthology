@@ -326,6 +326,28 @@ fn write_setting_keeps_other_keys_and_refuses_a_non_object() {
     }
 }
 
+/// A cloned repo can plant a link where setup writes; the write must not reach the target.
+#[test]
+fn write_setting_never_writes_through_a_link() {
+    let m = MemCase::new();
+    let outside = m.fake_repo("elsewhere");
+    let target = outside.join("settings.json");
+    fs::write(&target, "{\"theirs\": true}").unwrap();
+    // The file is a link to another JSON object.
+    let repo = m.fake_repo("linked-file");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    symlink(&target, repo.join(".claude/anthology.json")).unwrap();
+    assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
+    assert_eq!(read(&target), "{\"theirs\": true}");
+    // The .claude folder is a link to another folder.
+    let repo = m.fake_repo("linked-dir");
+    let folder = outside.join("dot-claude");
+    fs::create_dir_all(&folder).unwrap();
+    symlink(&folder, repo.join(".claude")).unwrap();
+    assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
+    assert!(!folder.join("anthology.json").exists());
+}
+
 #[test]
 fn write_setting_refuses_a_config_that_is_not_a_regular_file() {
     let m = MemCase::new();

@@ -1188,7 +1188,7 @@ mod files_test {
         let mut names: Vec<&str> = inner.iter().map(|(k, _)| k).collect();
         names.sort_unstable();
         // No Notification: the plugin sends no alert of its own (crates/repo-tests/tests/notify.rs).
-        assert_eq!(names, ["PreToolUse", "SessionStart"]);
+        assert_eq!(names, ["PreToolUse", "SessionStart", "SubagentStart"]);
         let want = json::loads(
             r#"[{"matcher": "Bash", "hooks": [
                 {"type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/atl-hook"],
