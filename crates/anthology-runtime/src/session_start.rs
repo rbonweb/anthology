@@ -1008,10 +1008,14 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
 }
 
 /// What follows the guide for this repo, as blocks separated by a blank line: its own agents
-/// and skills ([`project::section`]), and, for an approved repo, [`MAP_LINE`]. Empty for none.
-fn repo_extras(env: &Env, cwd: &Path, repo: &Path) -> String {
+/// and skills with the agent choice ([`project::section`]), and, for an approved repo,
+/// [`MAP_LINE`]. Empty for none. A choice the repo's file made but is not approved to make is
+/// ignored, and the note for it goes to `warnings`.
+fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -> String {
     let mut blocks = Vec::new();
-    blocks.extend(project::section(repo, &compat::config_dir(env)));
+    let (choice, ignored) = project::agent_choice(env, cwd);
+    warnings.extend(ignored);
+    blocks.extend(project::section(repo, &compat::config_dir(env), &choice));
     if project::repo_approved(env, cwd) {
         blocks.push(MAP_LINE.to_string());
     }
@@ -1424,9 +1428,9 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
                 let extras = step(
                     &mut warnings,
                     label::PROJECT,
-                    |_| {
+                    |w| {
                         fault(deps, "_repo_extras")?;
-                        Ok(repo_extras(env, &cwd, &repo))
+                        Ok(repo_extras(env, &cwd, &repo, w))
                     },
                     String::new(),
                 );
