@@ -22,7 +22,9 @@
 # installs test-only tools from the image's own Debian release (never shipped) and runs the
 # command as a non-root user. Named volumes keep the cargo registry, the toolchain components
 # from rust-toolchain.toml (per image digest) and a target directory per checkout, so parallel
-# checkouts do not share build artifacts. CARGO_BUILD_JOBS passes through when it is set.
+# checkouts do not share build artifacts. CARGO_BUILD_JOBS passes through when it is set, and
+# ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY (for example 8 and 14g) become the container's
+# --cpus and --memory: the dedicated CI runners (docs/ci-runners.md) set them to split one machine.
 #
 # The target volume of a checkout (anthology-rust-target-N) is kept for as long as the checkout
 # exists, so that repeated runs from it stay incremental: downloading and rebuilding it costs
@@ -298,7 +300,10 @@ if [ "$mode" = session-start ]; then
     # A container that only waits, and only for 4 hours, so one that its owner never removed (a
     # killed release, a crashed host) ends by itself; --rm then deletes it. The setup runs in it
     # once, here, and a failed setup removes it.
-    docker run -d --rm --name "$2" "${volumes[@]}" -w /w "$image" sleep 14400 >/dev/null
+    docker run -d --rm --name "$2" \
+        ${ANTHOLOGY_DOCKER_CPUS:+--cpus "$ANTHOLOGY_DOCKER_CPUS"} \
+        ${ANTHOLOGY_DOCKER_MEMORY:+--memory "$ANTHOLOGY_DOCKER_MEMORY"} \
+        "${volumes[@]}" -w /w "$image" sleep 14400 >/dev/null
     if ! docker exec "$2" sh -c "$setup" >&2; then
         docker rm -f "$2" >/dev/null 2>&1 || true
         drop_target
@@ -323,6 +328,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 ran=0
 docker run --rm $interactive \
+    ${ANTHOLOGY_DOCKER_CPUS:+--cpus "$ANTHOLOGY_DOCKER_CPUS"} \
+    ${ANTHOLOGY_DOCKER_MEMORY:+--memory "$ANTHOLOGY_DOCKER_MEMORY"} \
     -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-}" \
     -e RUST_TEST_SCOPE="$scope" \
     -e SCCACHE_ON="$sccache" \

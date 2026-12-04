@@ -1,0 +1,14 @@
+FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+# The official runner image (Ubuntu 24.04; git, curl, jq, the Docker CLI) plus node and npm, which
+# shims-distros uses on the host side. Nothing else is installed on the machine.
+USER root
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends nodejs npm \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir /state \
+    && chown runner:runner /state
+COPY entrypoint.sh /usr/local/bin/anthology-runner
+COPY job-started.sh /usr/local/bin/anthology-job-started
+RUN chmod 755 /usr/local/bin/anthology-runner /usr/local/bin/anthology-job-started
+USER runner
+ENTRYPOINT ["/usr/local/bin/anthology-runner"]

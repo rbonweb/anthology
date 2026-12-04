@@ -278,6 +278,8 @@ fn go(args: &[&str], rig: &Rig) -> Session {
         .env_remove("ANTHOLOGY_KEEP_TARGET")
         .env_remove("ANTHOLOGY_GC_HOURS")
         .env_remove("ANTHOLOGY_SCCACHE")
+        .env_remove("ANTHOLOGY_DOCKER_CPUS")
+        .env_remove("ANTHOLOGY_DOCKER_MEMORY")
         .env_remove("CI")
         .envs(rig.env.iter().copied());
     for (on, var) in [
@@ -563,6 +565,31 @@ fn a_run_survives_docker_refusing_to_remove_the_volume() {
 fn a_one_shot_run_does_not_run_gc() {
     let s = session(&["lint"], &[], false);
     assert!(!s.calls.iter().any(|c| c[..2] == ["volume", "ls"]));
+}
+
+// ---- the share of the machine: the dedicated runner's two runners split one host -----------
+
+#[test]
+fn a_container_takes_the_cpu_and_memory_share_the_environment_names() {
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("ANTHOLOGY_DOCKER_CPUS", "8"),
+        ("ANTHOLOGY_DOCKER_MEMORY", "14g"),
+    ];
+    // Both ways a container starts: a one-shot run and a session.
+    for args in [&["run", "echo", "hi"][..], &["session-start", NAME]] {
+        let s = session(args, env, false);
+        let run = s.calls.iter().find(|c| c[0] == "run").unwrap();
+        assert!(run.windows(2).any(|w| w[0] == "--cpus" && w[1] == "8"), "{run:?}");
+        assert!(run.windows(2).any(|w| w[0] == "--memory" && w[1] == "14g"), "{run:?}");
+    }
+}
+
+#[test]
+fn without_a_share_a_container_has_no_limit() {
+    let s = session(&["run", "echo", "hi"], &[("ANTHOLOGY_KEEP_TARGET", "1")], false);
+    let run = &s.calls[0];
+    assert!(!run.iter().any(|a| a == "--cpus" || a == "--memory"), "{run:?}");
 }
 
 // ---- sccache: one compile cache for the dependencies, shared by every checkout -------------

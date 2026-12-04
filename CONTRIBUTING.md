@@ -87,6 +87,8 @@ The remote folder is a copy without git history, so checks that read it (for exa
 
 ### What CI runs
 
+The Rust jobs of a push, or of a pull request from a branch of this repository, run on a dedicated machine with warm caches; a fork pull request and everything else runs on GitHub-hosted runners. [docs/ci-runners.md](docs/ci-runners.md) has the rule, how to add or remove a runner, and the one repository variable that sends CI back to GitHub-hosted runners.
+
 | Check | What it proves |
 |---|---|
 | `rust-lint` | `cargo fmt --check` and `clippy -D warnings` |
