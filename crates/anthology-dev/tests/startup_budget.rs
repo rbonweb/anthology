@@ -376,8 +376,8 @@ mod lead_extras {
             [
                 ("researcher", 59014),
                 ("architect", 24682), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02)
-                ("implementer", 27306), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule
-                ("debugger", 23479), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule
+                ("implementer", 27351), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +45 report at push (audit 2 task N)
+                ("debugger", 23524), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +45 report at push (audit 2 task N)
                 ("reviewer", 37538), // measured 32641, copy plan 2026-11-28
                 ("scout", 8314), // GC-13 5944, plus the Shell section; +393 credential path rule, +86 US English line (owner, 2026-11-28); +551 audit B
                 ("docs-writer", 56465),
@@ -386,6 +386,7 @@ mod lead_extras {
                 ("product-planner", 63990),
                 ("marketer", 72817),
                 ("blog-writer", 73948),
+                ("ops", 10708), // measured 9311, new agent, audit 2 task N
             ]
         );
     }
