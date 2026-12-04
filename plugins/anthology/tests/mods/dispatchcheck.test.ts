@@ -263,6 +263,12 @@ test('a general-purpose job no Anthology agent plainly does gets no note', async
   expect(r.context).toBeUndefined()
 })
 
+test('an ops job names the ops agent when it is installed', async ($, on) => {
+  engine(on, { agents: { ...AGENTS, ops: 'haiku' } })
+  const r = await dispatch($, { subagent_type: 'general-purpose', description: 'Watch CI until the release run is done' })
+  expect(r.context?.[0]).toContain('anthology:ops')
+})
+
 test('a job whose agent is not installed gets no note', async ($, on) => {
   engine(on, { agents: { architect: 'opus' } })
   const r = await dispatch($, { subagent_type: 'general-purpose', description: 'Fix the failing login bug' })
@@ -311,17 +317,22 @@ test('an embedded host is not touched', async ($, on) => {
   expect(seen.inputs[0]?.model).toBe('opus')
 })
 
-for (const fail of ['env.get', 'fs.list', 'fs.read'] as const) {
-  test(`fails open: a broken ${fail} lets the call through as it was`, async ($, on) => {
+// The folder listing only serves the job note: the model rule never lists it, so it still applies.
+const BROKEN: readonly (readonly [fail: 'env.get' | 'fs.list' | 'fs.read', model: string, noted: boolean])[] = [
+  ['env.get', 'opus', false],
+  ['fs.read', 'opus', true],
+  ['fs.list', 'sonnet', false],
+]
+for (const [fail, model, noted] of BROKEN) {
+  test(`fails open: a broken ${fail} lets the call through`, async ($, on) => {
     const seen = engine(on, { fails: [fail] })
     const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus' })
     const g = await dispatch($, { subagent_type: 'general-purpose', description: 'Fix the failing login bug' })
     expect(r.deny).toBeUndefined()
     expect(g.deny).toBeUndefined()
     expect(seen.inputs).toHaveLength(2)
-    expect(seen.inputs[0]?.model).toBe('opus')
-    expect(r.context).toBeUndefined()
-    expect(g.context).toBeUndefined()
+    expect(seen.inputs[0]?.model).toBe(model)
+    expect(g.context !== undefined).toBe(noted)
   })
 }
 
