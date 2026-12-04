@@ -1536,6 +1536,61 @@ fn refuse_home_repo(root: &Path, env: &Env, out: &mut Out) -> bool {
     is_home
 }
 
+/// Has `/anthology:setup` approved the repo at `root`? Only then do its repo notes load.
+fn repo_approved(root: &Path, env: &Env, deps: &MemDeps) -> bool {
+    approve::is_approved(&repo::repo_key(root, env, deps.git), env)
+}
+
+/// Writes the refusal to `out` and says so when `root` is not an approved repo: repo memory
+/// (`.claude/memory`) belongs to approved repos only, since its notes would not load elsewhere and
+/// are committed with the repo.
+fn refuse_unapproved_repo(approved: bool, out: &mut Out) -> bool {
+    if !approved {
+        out.err(
+            "anthology-mem: refusing to use repo memory: this repo is not approved in \
+             /anthology:setup, so repo notes would not load and could end up in commits. Run \
+             /anthology:setup first. Agent notes (--agent) need no approval",
+        );
+    }
+    !approved
+}
+
+/// The warning after a save into a repo's memory, or `None` when there is nothing to say. In a
+/// repo that is not approved only agent notes get here (`--repo` was refused): they are kept out
+/// of every commit through the repo's `info/exclude`. In an approved repo a git-ignored folder is
+/// named, because `git add` skips it and the notes would never be committed.
+fn commit_warning(
+    root: &Path,
+    relative: &str,
+    approved: bool,
+    env: &Env,
+    deps: &MemDeps,
+) -> Option<String> {
+    if !approved {
+        return Some(match approve::exclude_agent_memory(root, env, deps.git) {
+            Ok(_) => "anthology-mem: warning: this repo is not approved in /anthology:setup, so \
+                      agent notes are kept out of git (a line in the repo's info/exclude) and \
+                      `git add` skips them. Run /anthology:setup to commit them"
+                .to_string(),
+            Err(_) => "anthology-mem: warning: this repo is not approved in /anthology:setup and \
+                       its info/exclude could not be updated, so do not commit \
+                       .claude/agent-memory"
+                .to_string(),
+        });
+    }
+    let ignored = deps
+        .git
+        .run(env, root, &["check-ignore", "-q", "--", relative])
+        .is_some_and(|o| o.code == 0);
+    let folder = Path::new(relative).parent()?.to_string_lossy().into_owned();
+    ignored.then(|| {
+        format!(
+            "anthology-mem: warning: {folder} is git-ignored here, so `git add` skips these \
+             notes; use `git add -f` to commit them, or keep them local"
+        )
+    })
+}
+
 fn run_reindex(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
     let mut out = Out {
         stdout: String::new(),
@@ -1544,7 +1599,12 @@ fn run_reindex(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
     let Some((_, root)) = cwd_and_repo_root(env, deps, &mut out) else {
         return out.done(1);
     };
-    if (p.flag("repo") || p.flag("all")) && refuse_home_repo(&root, env, &mut out) {
+    let repo_target = p.flag("repo") || p.flag("all");
+    if repo_target && refuse_home_repo(&root, env, &mut out) {
+        return out.done(1);
+    }
+    let approved = repo_approved(&root, env, deps);
+    if repo_target && refuse_unapproved_repo(approved, &mut out) {
         return out.done(1);
     }
     let agent = arg_str(p, "agent");
@@ -1555,9 +1615,13 @@ fn run_reindex(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
     } else {
         save::ReindexTarget::Agent(&agent)
     };
-    match save::reindex(&root, target, &save::SaveDeps::default()) {
+    match save::reindex(&root, target, env, &save::SaveDeps::default()) {
         Ok(done) if done.is_empty() => out.line("nothing to reindex: no memory folder yet"),
         Ok(done) => {
+            if !approved {
+                // Best effort and silent: `save` already said why agent notes stay out of git.
+                let _ = approve::exclude_agent_memory(&root, env, deps.git);
+            }
             for (path, wrote) in done {
                 out.line(&format!(
                     "{} {path}",
@@ -1582,6 +1646,10 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
         return out.done(1);
     };
     if p.flag("repo") && refuse_home_repo(&root, env, &mut out) {
+        return out.done(1);
+    }
+    let approved = repo_approved(&root, env, deps);
+    if p.flag("repo") && refuse_unapproved_repo(approved, &mut out) {
         return out.done(1);
     }
     // An explicit `--slug` is used as given (even an empty one, which `save` refuses); without
@@ -1662,6 +1730,9 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
         out.err(&format!(
             "anthology-mem: note saved, but MEMORY.md was not regenerated: {w}"
         ));
+    }
+    if let Some(w) = commit_warning(&root, &saved.relative, approved, env, deps) {
+        out.err(&w);
     }
     if !saved.similar.is_empty() {
         out.err(&format!(

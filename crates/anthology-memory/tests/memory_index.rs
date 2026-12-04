@@ -1186,13 +1186,15 @@ mod save_cli_test {
         let s = SaveCase::new();
         assert!(!s.case.anth.exists());
         let p = s.save(&[], &[]);
+        // the repo is not approved: the note is saved and kept out of git, and the save says so
         assert_eq!(
-            (p.code, p.stdout_text(), p.stderr_text()),
-            (
-                0,
-                format!("created {REL} in {}\n", s.repo_text()),
-                String::new()
-            )
+            (p.code, p.stdout_text()),
+            (0, format!("created {REL} in {}\n", s.repo_text()))
+        );
+        assert!(
+            p.stderr_text().contains("not approved") && p.stderr_text().contains("out of git"),
+            "{}",
+            p.stderr_text()
         );
         let n = notes::parse_note(&s.repo.join(REL)).expect("note");
         assert_eq!(
@@ -2091,8 +2093,10 @@ mod save_cli_test {
                 ("description", "Steps before a tag is pushed"),
             ],
         );
-        assert_eq!((p.code, p.stderr_text()), (0, String::new()));
+        assert_eq!(p.code, 0);
+        assert!(!p.stderr_text().contains("similar note"));
         let p = s.save(&["--replace"], &[("body", "Newer body.")]);
-        assert_eq!((p.code, p.stderr_text()), (0, String::new()));
+        assert_eq!(p.code, 0);
+        assert!(!p.stderr_text().contains("similar note"));
     }
 }
