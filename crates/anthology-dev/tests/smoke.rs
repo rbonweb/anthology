@@ -66,7 +66,7 @@ type RosterRow = (
 );
 /// The always reads only: the taste, system, handoff and clone skills are conditional lines.
 const UI_KNOWLEDGE: [&str; 2] = ["frontend-design", "avoid-ai-design"];
-const EXPECTED_ROSTER: [RosterRow; 12] = [
+const EXPECTED_ROSTER: [RosterRow; 13] = [
     ("researcher", "opus", false, &[], &["synthesize-research"]),
     (
         "architect",
@@ -91,17 +91,17 @@ const EXPECTED_ROSTER: [RosterRow; 12] = [
     ),
     (
         "reviewer",
-        "opus",
+        "sonnet",
         false,
         &[],
         &["code-review-checklist", "karpathy-guidelines"],
     ),
     ("scout", "haiku", false, &[], &[]),
-    ("docs-writer", "sonnet", true, &[], &["documentation"]),
+    ("docs-writer", "haiku", true, &[], &["documentation"]),
     ("ui-designer", "sonnet", true, &[], &UI_KNOWLEDGE),
     (
         "ui-reviewer",
-        "opus",
+        "sonnet",
         false,
         &[],
         &[
@@ -115,6 +115,7 @@ const EXPECTED_ROSTER: [RosterRow; 12] = [
     ("product-planner", "opus", false, &[], &["write-spec"]),
     ("marketer", "sonnet", false, &[], &["product-marketing"]),
     ("blog-writer", "sonnet", false, &[], &["blog-write"]),
+    ("ops", "haiku", false, &[], &[]),
 ];
 
 // ---- helpers ------------------------------------------------------------------------------

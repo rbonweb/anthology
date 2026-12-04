@@ -1,4 +1,4 @@
-//! `tests/test_roster.py`: the 12-agent roster (frontmatter, Startup, rules and startup budget).
+//! `tests/test_roster.py`: the 13-agent roster (frontmatter, Startup, rules and startup budget).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -295,7 +295,64 @@ mod roster_test {
             .map(|a| a.name.to_string())
             .collect();
         assert_eq!(stems, want);
-        assert_eq!(repo::expected_roster().len(), 12);
+        assert_eq!(repo::expected_roster().len(), 13);
+    }
+
+    // Model tiers (owner, 2026-12-04): Opus only plans and researches, Sonnet builds, fixes and
+    // reviews, Haiku does the small and mechanical work. Read from the agent files, so a changed
+    // frontmatter fails here even when `expected_roster` is edited to match.
+    #[test]
+    fn test_model_tiers() {
+        let tiers: [(&str, &[&str]); 3] = [
+            ("opus", &["architect", "researcher", "product-planner"]),
+            (
+                "sonnet",
+                &[
+                    "implementer",
+                    "debugger",
+                    "ui-designer",
+                    "reviewer",
+                    "ui-reviewer",
+                    "marketer",
+                    "blog-writer",
+                ],
+            ),
+            ("haiku", &["scout", "docs-writer", "ops"]),
+        ];
+        let mut seen = 0;
+        for (model, names) in tiers {
+            for name in names {
+                let (meta, _) = agent(name).unwrap();
+                assert_eq!(text_of(&meta["model"]), Some(model), "{name}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, repo::expected_roster().len());
+    }
+
+    // The ops agent carries out mechanical jobs the lead decides on: it never decides a merge,
+    // never fixes code and never routes around a refusal.
+    #[test]
+    fn test_ops_agent_does_only_what_the_lead_hands_off() {
+        let (meta, body) = agent("ops").unwrap();
+        assert!(meta["isolation"].is_badvalue() || meta["isolation"].is_null());
+        let do_section = section(&body, "Do").unwrap().to_lowercase();
+        let dont = section(&body, "Don't").unwrap();
+        for needle in [
+            "watch ci or a release run",
+            "merge only a pr the lead names",
+            "version and lock-file bumps",
+            "run a named test command",
+        ] {
+            assert!(do_section.contains(needle), "Do lacks {needle:?}");
+        }
+        for needle in [
+            "Do not decide to merge",
+            "Do not fix code",
+            "Do not route around a refusal",
+        ] {
+            assert!(dont.contains(needle), "Don't lacks {needle:?}");
+        }
     }
 
     #[test]
@@ -1007,7 +1064,7 @@ mod roster_test {
     #[test]
     fn test_saving_agents_keep_memory_small() {
         each_agent(
-            |s| s.name != "scout",
+            |s| s.name != "scout" && s.name != "ops",
             |spec, p| {
                 let Some((_, _, memory)) = load_section(spec.name, "Memory", p) else {
                     return;
@@ -1163,6 +1220,40 @@ mod roster_test {
             "anthology-mem search",
         ] {
             assert!(skill.contains(needle), "{needle}");
+        }
+    }
+
+    // Model tiers and cost (owner, 2026-12-04): the detail behind the guide's Models line.
+    #[test]
+    fn test_large_builds_skill_has_the_models_and_cost_rules() {
+        let skill = std::fs::read_to_string(repo::path(&format!(
+            "{PLUGIN}/skills/large-builds/SKILL.md"
+        )))
+        .expect("the large-builds skill");
+        for needle in [
+            "## Models and cost",
+            "Opus only for planning and research",
+            "Sonnet for building, fixing and reviews",
+            "Haiku for small work",
+            "mechanical",
+            "never polls CI in its own turns",
+            "anthology:ops",
+            "never poll CI",
+        ] {
+            assert!(skill.contains(needle), "{needle}");
+        }
+    }
+
+    // Writers report at push and leave CI to the lead's watcher (owner, 2026-12-04).
+    #[test]
+    fn test_builders_report_at_push_and_never_poll_ci() {
+        for name in ["implementer", "debugger"] {
+            let (_, body) = agent(name).unwrap();
+            let rules = section(&body, "Do").unwrap();
+            assert!(
+                rules.contains("Report at push; never poll CI or wait on it."),
+                "{name}"
+            );
         }
     }
 
