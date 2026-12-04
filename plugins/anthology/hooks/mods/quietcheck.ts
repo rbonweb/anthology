@@ -6,15 +6,20 @@
 // scheduled check prompt, with `{ drop }`, when what the check watches is the same as at the last
 // check. A dropped prompt never enters the session, so no turn starts and nothing is said.
 //
-// A check prompt is one the engine stamps `scheduled-trigger` (CronCreate, ScheduleWakeup, /loop)
-// whose text holds both "nothing changed" and "no message". A prompt the person typed, a task
-// notification or a scheduled prompt that is not such a check is never touched.
+// Only a prompt the engine stamps `scheduled-trigger` (a recurring CronCreate) that holds the exact
+// marker QUIET_CHECK_MARKER is eligible. large-builds tells the lead to put the marker in its
+// check prompt; the repo-tests pin `quiet_check_marker` ties that text to the constant below. The
+// wording of the prompt is never read, so a prompt the person typed, a task notification and every
+// other scheduled prompt (a report, a reminder) pass untouched.
 //
 // What the check watches, hashed into one fingerprint kept in `$.state` (key `check`):
 //   - the agents that hold a slot (id and status);
-//   - the open PRs, read with `gh pr list`: head, merge state, review decision and each check result;
+//   - the open PRs, read with `gh pr list`: head, draft flag, update time, merge state, review
+//     decision and each check result;
 //   - the newest SDD ledger's last line (`.superpowers/sdd/<folder>/progress.md`), when there is one.
-// The first check, and any check whose fingerprint differs, enters and records its fingerprint.
+// The first check, and any check whose fingerprint differs, enters and records its fingerprint. A
+// check whose fingerprint matches is dropped, except that one enters when HEARTBEAT_MS or more have
+// passed since the last check that entered: a long quiet stretch still gets a look.
 //
 // It fails open. A `gh` that is missing, fails, times out or prints something else, or any other
 // error, leaves the prompt as it is (it enters, nothing is recorded): news the mod cannot see is
@@ -37,14 +42,16 @@ const MAX_PRS = 100
 const MAX_GHS = 3
 const BUSY: ReadonlySet<string> = new Set(['pending', 'running', 'waiting'])
 
-const NOTHING_CHANGED = /\bnothing (?:has |is )?(?:changed|new)\b/i
-const NO_MESSAGE = /\bno message\b/i
+/** The token a check prompt must hold to be eligible for a drop; plugins/anthology/skills/large-builds/SKILL.md names it. */
+export const QUIET_CHECK_MARKER = '[anthology:quiet-check]'
+/** A check that enters at least this long after the last one that entered is let through, changed or not. */
+const HEARTBEAT_MS = 45 * 60_000
 
 export const DROP_REASON = 'Anthology: scheduled check skipped, nothing changed since the last one.'
 
-/** Whether the prompt is the lead's recurring check: scheduled by the engine and worded as one. */
+/** Whether the prompt is the lead's recurring check: scheduled by the engine and holding the marker. */
 function isCheckPrompt(e: PromptSubmitInput): boolean {
-  return e.origin.kind === 'scheduled-trigger' && NOTHING_CHANGED.test(e.text) && NO_MESSAGE.test(e.text)
+  return e.origin.kind === 'scheduled-trigger' && e.text.includes(QUIET_CHECK_MARKER)
 }
 
 /** A 53-bit hash of `text` (cyrb53), as hex. A match is the only thing it is used for. */
@@ -72,7 +79,10 @@ function prLine(pr: unknown): string {
       return `${text(r.name) || text(r.context)}=${text(r.status)}/${text(r.conclusion)}/${text(r.state)}`
     })
     .sort()
-  return [String(p.number), text(p.headRefOid), text(p.mergeable), text(p.reviewDecision), ...checks].join(' ')
+  return [
+    String(p.number), text(p.headRefOid), text(p.mergeable), text(p.reviewDecision), text(p.updatedAt),
+    String(p.isDraft), ...checks,
+  ].join(' ')
 }
 
 /**
@@ -87,7 +97,7 @@ async function openPrs($: EngineInterface): Promise<string | undefined> {
       const run = await $.process.run(
         [
           bin, 'pr', 'list', '--state', 'open', '--limit', String(MAX_PRS),
-          '--json', 'number,headRefOid,mergeable,reviewDecision,statusCheckRollup',
+          '--json', 'number,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup',
         ],
         {
           cwd: await $.session.cwd(),
@@ -135,12 +145,15 @@ export async function quietCheck($: EngineInterface, e: PromptSubmitInput): Prom
   if (!isCheckPrompt(e)) return undefined
   if ((await modsOff($)) || (await $.env.get('ANTHOLOGY_CHECK_GATE')) === '0' || (await isEmbeddedHost($))) return undefined
 
-  const now = await fingerprint($)
-  if (now === undefined) return undefined
+  const print = await fingerprint($)
+  if (print === undefined) return undefined
+  const at = await $.clock.now()
+  const isQuiet = (s: { fingerprint: string; at: number } | undefined) =>
+    s?.fingerprint === print && at - s.at < HEARTBEAT_MS
   const { value: before, version } = await $.state.get(last)
-  if (before?.fingerprint === now) return DROP_REASON
+  if (isQuiet(before)) return DROP_REASON
   // Compare and set: of two checks that arrive together, the one that loses the race looks again.
-  const set = await $.state.set(last, { fingerprint: now, at: await $.clock.now() }, { ifVersion: version })
-  if (!set.isSet && (await $.state.get(last)).value?.fingerprint === now) return DROP_REASON
+  const set = await $.state.set(last, { fingerprint: print, at }, { ifVersion: version })
+  if (!set.isSet && isQuiet((await $.state.get(last)).value)) return DROP_REASON
   return undefined
 }

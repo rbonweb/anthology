@@ -1,8 +1,9 @@
 // quietcheck.ts (session audit 2, task I1): on `prompt.submit`, a scheduled check prompt (the lead's
-// recurring "check, and when nothing changed send no message" wakeup) is dropped, so no lead turn
-// starts, when what the check watches is the same as at the last check. What it watches: the busy
-// agents, the open PRs (head, merge state, check results; read with `gh`) and the newest SDD
-// ledger's last line. The test's own hooks sit beneath the plugin and stand for Claude Code:
+// recurring wakeup, which holds the marker `[anthology:quiet-check]`) is dropped, so no lead turn
+// starts, when what the check watches is the same as at the last check, unless 45 minutes have
+// passed since the last check that entered. What it watches: the busy agents, the open PRs (head,
+// draft flag, update time, merge state, check results; read with `gh`) and the newest SDD ledger's
+// last line. The test's own hooks sit beneath the plugin and stand for Claude Code:
 // `prompt.submit` is the engine entering the prompt (so a prompt that reaches it was not dropped),
 // `agent.list` the agents, `process.run` the one `gh` call, `fs.*` the repo and `env.get` the
 // environment. The prompt's `origin` is set here, as the engine sets it at each call site.
@@ -16,13 +17,18 @@ const FOLDER = '2026-12-04-build'
 const LEDGER = `${SDD}/${FOLDER}/progress.md`
 const GH = '/usr/bin/gh'
 
-const CHECK = 'Check the build: open PRs, CI and agents. Start what can start. When nothing changed, send no message at all.'
+/** The marker large-builds tells the lead to put in its check prompt; the only thing a drop is gated on. */
+const MARK = '[anthology:quiet-check]'
+const CHECK = `${MARK} Check the build: open PRs, CI and agents. Start what can start. When nothing changed, send no message at all.`
+const MINUTE = 60_000
 
 type Pr = {
   number: number
   headRefOid: string
   mergeable?: string
   reviewDecision?: string
+  updatedAt?: string
+  isDraft?: boolean
   statusCheckRollup?: { name?: string; context?: string; status?: string; conclusion?: string; state?: string }[]
 }
 
@@ -45,7 +51,7 @@ type World = {
 function engine(on: On, w: World = {}) {
   const entered: string[] = []
   const ghRuns: (readonly string[])[] = []
-  mock.clock(on, { now: T0 })
+  const clock = mock.clock(on, { now: T0 })
   mock.env(on, { PATH: '/usr/bin', ...w.env })
   on('prompt.submit', (_$, e) => {
     entered.push(e.text)
@@ -82,7 +88,7 @@ function engine(on: On, w: World = {}) {
     if (w.gh === 'junk') return done(0, 'not json')
     return done(0, JSON.stringify(w.prs ?? []))
   })
-  return { entered, ghRuns, world: w }
+  return { entered, ghRuns, world: w, clock }
 }
 
 const prompt = (over: Partial<PromptSubmitInput> = {}): PromptSubmitInput => ({
@@ -196,25 +202,74 @@ test('a prompt the person typed is never dropped, whatever it says', async ($, o
   expect(entered).toHaveLength(6)
 })
 
-test('a scheduled prompt that is not a "nothing changed, no message" check is never dropped', async ($, on) => {
+test('only the exact marker makes a scheduled prompt eligible: phrases alone never do', async ($, on) => {
   const { entered } = engine(on, { agents: AGENTS, prs: [PR()] })
   await $.prompt.submit(prompt())
-  for (const text of ['Run the nightly report.', 'Check the build.', 'When nothing changed, say so.', 'Send no message to the team.']) {
-    expect((await $.prompt.submit(prompt({ text }))).drop).toBeUndefined()
-  }
-  expect(entered).toHaveLength(5)
+  const texts = [
+    'Run the nightly report.',
+    'Check the build. When nothing changed, send no message at all.',
+    'If nothing changed, send no message.',
+    '[anthology:quiet check] nothing changed, no message',
+    '[Anthology:Quiet-Check] When nothing changed, send no message.',
+    'anthology:quiet-check',
+    '[anthology:quiet-check',
+  ]
+  for (const text of texts) expect((await $.prompt.submit(prompt({ text }))).drop).toBeUndefined()
+  expect(entered).toHaveLength(1 + texts.length)
 })
 
-test('check wordings that carry both parts are recognized', async ($, on) => {
+test('the marker is enough wherever it stands, whatever else the prompt says', async ($, on) => {
   engine(on, { agents: AGENTS, prs: [PR()] })
   await $.prompt.submit(prompt())
-  for (const text of [
-    'Status check. If nothing changed, send no message.',
-    'Nothing has changed? Then send no message at all.',
-    'check agents.\nWhen NOTHING CHANGED, SEND NO MESSAGE AT ALL.',
-  ]) {
+  for (const text of [`${MARK}`, `Check the build ${MARK}`, `check\n${MARK}\nand report`]) {
     expect((await $.prompt.submit(prompt({ text }))).drop).toContain('nothing changed')
   }
+})
+
+test('a typed prompt with the marker is never dropped', async ($, on) => {
+  const { entered } = engine(on, { agents: AGENTS, prs: [PR()] })
+  await $.prompt.submit(prompt())
+  for (const kind of ['composer', 'bridge', 'sdk'] as const) {
+    expect((await $.prompt.submit(prompt({ origin: { kind } }))).drop).toBeUndefined()
+  }
+  expect(entered).toHaveLength(4)
+})
+
+test('a check enters when 45 minutes have passed since the last one that entered, nothing changed', async ($, on) => {
+  const { entered, clock } = engine(on, { agents: AGENTS, prs: [PR()] })
+  await $.prompt.submit(prompt())
+  await clock.advance(44 * MINUTE)
+  expect((await $.prompt.submit(prompt())).drop).toContain('nothing changed')
+  await clock.advance(1 * MINUTE)
+  expect((await $.prompt.submit(prompt())).drop).toBeUndefined()
+  expect(entered).toHaveLength(2)
+  // the heartbeat counts from the check that entered: dropped again right after it
+  await clock.advance(10 * MINUTE)
+  expect((await $.prompt.submit(prompt())).drop).toContain('nothing changed')
+  await clock.advance(34 * MINUTE)
+  expect((await $.prompt.submit(prompt())).drop).toContain('nothing changed')
+  await clock.advance(1 * MINUTE)
+  expect((await $.prompt.submit(prompt())).drop).toBeUndefined()
+  expect(entered).toHaveLength(3)
+})
+
+test('the PR call asks for the update time and the draft flag too', async ($, on) => {
+  const { ghRuns } = engine(on, { agents: AGENTS, prs: [PR()] })
+  await $.prompt.submit(prompt())
+  const fields = ghRuns[0]?.[ghRuns[0].indexOf('--json') + 1] ?? ''
+  for (const f of ['number', 'headRefOid', 'mergeable', 'reviewDecision', 'statusCheckRollup', 'updatedAt', 'isDraft']) {
+    expect(fields.split(',')).toContain(f)
+  }
+})
+
+test('a changed updatedAt or isDraft is news', async ($, on) => {
+  const { world } = engine(on, { agents: AGENTS, prs: [PR({ updatedAt: '2026-12-04T10:00:00Z', isDraft: false })] })
+  await $.prompt.submit(prompt())
+  world.prs = [PR({ updatedAt: '2026-12-04T10:05:00Z', isDraft: false })]
+  expect((await $.prompt.submit(prompt())).drop).toBeUndefined()
+  world.prs = [PR({ updatedAt: '2026-12-04T10:05:00Z', isDraft: true })]
+  expect((await $.prompt.submit(prompt())).drop).toBeUndefined()
+  expect((await $.prompt.submit(prompt())).drop).toContain('nothing changed')
 })
 
 for (const gh of ['fails', 'timeout', 'junk'] as const) {
