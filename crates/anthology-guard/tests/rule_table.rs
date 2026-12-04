@@ -76,7 +76,17 @@ mod rule_table_test {
         assert_eq!(got, names, "{method}: the rows name other cases");
     }
 
-    /// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a regression.
+    /// How many times the timing bounds are stretched: `ANTHOLOGY_PERF_FACTOR`, a whole number of
+    /// at least 1, and 1 when it is unset or anything else. The dedicated CI runner sets it,
+    /// because its CPUs are slower than GitHub's; GitHub-hosted runs and local runs keep 1.
+    fn perf_factor(raw: Option<&str>) -> u32 {
+        raw.and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or(1)
+    }
+
+    /// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a
+    /// regression, and then multiplied by `ANTHOLOGY_PERF_FACTOR`.
     fn assert_quick(what: &str, bound: Duration, f: impl FnOnce()) {
         // the x86_64 macOS CI runner is about 4x slower than the others (9 to 11 s on a case that
         // takes 2 s elsewhere), so it gets 3x the bound; a real blow-up is far past even that
@@ -85,11 +95,22 @@ mod rule_table_test {
         } else {
             1
         };
-        let bound = bound.max(Duration::from_secs(8)) * slow_runner;
+        let factor = perf_factor(std::env::var("ANTHOLOGY_PERF_FACTOR").ok().as_deref());
+        let bound = bound.max(Duration::from_secs(8)) * slow_runner * factor;
         let start = Instant::now();
         f();
         let took = start.elapsed();
         assert!(took < bound, "{what}: {took:?} (bound {bound:?})");
+    }
+
+    #[test]
+    fn perf_factor_is_one_unless_the_variable_holds_a_whole_number_of_at_least_one() {
+        assert_eq!(perf_factor(None), 1);
+        assert_eq!(perf_factor(Some("2")), 2);
+        assert_eq!(perf_factor(Some(" 3 ")), 3);
+        for junk in ["", "0", "-1", "1.5", "x", "99999999999999999999"] {
+            assert_eq!(perf_factor(Some(junk)), 1, "{junk:?}");
+        }
     }
 
     // ------------------------------------------------------------------ blocked

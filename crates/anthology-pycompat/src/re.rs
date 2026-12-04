@@ -1745,6 +1745,16 @@ mod tests {
     }
 
     #[test]
+    fn perf_factor_is_one_unless_the_variable_holds_a_whole_number_of_at_least_one() {
+        assert_eq!(perf_factor(None), 1);
+        assert_eq!(perf_factor(Some("2")), 2);
+        assert_eq!(perf_factor(Some(" 3 ")), 3);
+        for junk in ["", "0", "-1", "1.5", "x", "99999999999999999999"] {
+            assert_eq!(perf_factor(Some(junk)), 1, "{junk:?}");
+        }
+    }
+
+    #[test]
     fn rejected_long_superset_matches_stay_linear() {
         // Review R3-1: the superset (`\b` dropped) matches to the end of the text from every
         // start and the confirm rejects each one; asking `find_at` again from each next start
@@ -1773,8 +1783,19 @@ mod tests {
                 assert_eq!(groups[0][2], Some((160_002, 160_002)));
             }
         }
-        // Seconds in a debug build; the quadratic loop took minutes.
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        // Seconds in a debug build; the quadratic loop took minutes. A slower machine says so with
+        // ANTHOLOGY_PERF_FACTOR, which stretches the bound.
+        let factor = perf_factor(std::env::var("ANTHOLOGY_PERF_FACTOR").ok().as_deref());
+        let bound = 20 * u64::from(factor);
+        assert!(start.elapsed().as_secs() < bound, "{:?}", start.elapsed());
+    }
+
+    /// How many times the timing bound is stretched: a whole number of at least 1 (the dedicated
+    /// CI runner sets it, because its CPUs are slower than GitHub's), else 1.
+    fn perf_factor(raw: Option<&str>) -> u32 {
+        raw.and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or(1)
     }
 
     #[test]

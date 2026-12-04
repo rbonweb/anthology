@@ -280,6 +280,7 @@ fn go(args: &[&str], rig: &Rig) -> Session {
         .env_remove("ANTHOLOGY_SCCACHE")
         .env_remove("ANTHOLOGY_DOCKER_CPUS")
         .env_remove("ANTHOLOGY_DOCKER_MEMORY")
+        .env_remove("ANTHOLOGY_PERF_FACTOR")
         .env_remove("CI")
         .envs(rig.env.iter().copied());
     for (on, var) in [
@@ -589,6 +590,50 @@ fn a_container_takes_the_cpu_and_memory_share_the_environment_names() {
             "{run:?}"
         );
     }
+}
+
+#[test]
+fn the_perf_factor_reaches_the_cargo_process_in_a_run_and_in_a_session() {
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("ANTHOLOGY_PERF_FACTOR", "2"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("2")
+    );
+    // The container runs cargo under `env -i`, so the script has to name the variable too.
+    assert!(
+        script_of(&run.calls[0]).contains(r#"ANTHOLOGY_PERF_FACTOR="$ANTHOLOGY_PERF_FACTOR""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let exec = session(
+        &["lint"],
+        &[
+            ("ANTHOLOGY_RUST_SESSION", NAME),
+            ("ANTHOLOGY_PERF_FACTOR", "2"),
+        ],
+        false,
+    );
+    assert_eq!(
+        container_env(&exec.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("2")
+    );
+}
+
+#[test]
+fn without_a_perf_factor_the_variable_is_empty_and_not_passed_on() {
+    let s = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&s.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("")
+    );
 }
 
 #[test]
