@@ -41,7 +41,7 @@ pub const BUDGET: [(&str, u64); 13] = [
     ("product-planner", 63990), // measured 55643 after audit B (write-spec always; was 126918): always + largest conditional (humanizer)
     ("marketer", 72817), // measured 63319 after audit B (product-marketing always; was 96338): always + largest conditional (ai-seo)
     ("blog-writer", 73948), // measured 64302 after audit B (blog-write always; was 96174): always + largest conditional (humanizer)
-    ("ops", 10708), // measured 9311 (caveman only), new agent, audit 2 task N
+    ("ops", 10708),         // measured 9311 (caveman only), new agent, audit 2 task N
 ];
 
 /// What follows the closing backtick of the last path on a conditional Startup line.

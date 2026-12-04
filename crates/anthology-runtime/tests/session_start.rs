@@ -2918,7 +2918,11 @@ mod guide_test {
     #[test]
     fn test_guide_routes_ops_and_states_the_model_tiers() {
         let text = guide();
-        assert!(text.contains("watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops"));
+        assert!(
+            text.contains(
+                "watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops"
+            )
+        );
         assert!(text.contains(
             "Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model."
         ));
