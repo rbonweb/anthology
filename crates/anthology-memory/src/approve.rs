@@ -87,9 +87,10 @@ pub fn approve(root: &Path, env: &Env, git: &dyn Git) -> Result<String, PyExc> {
         repos_mut(&mut data).insert(key.clone(), Value::Object(entry));
         save_approved(&data, env)?;
     }
-    ensure_union_attrs(root)?;
-    // Best effort: an approved repo commits its agent notes again; a refusal never fails setup.
+    // Best effort, and before the `.gitattributes` write below can fail: an approved repo commits
+    // its agent notes again; a refusal never fails setup.
     let _ = lift_agent_memory_exclude(root, env, git);
+    ensure_union_attrs(root)?;
     Ok(key)
 }
 
@@ -160,33 +161,54 @@ pub fn info_union_rule(root: &Path, env: &Env, git: &dyn Git) -> bool {
 /// What `save` and `reindex` do about the union rule once they have written an index in `dir`:
 /// put it in the repo's `info/attributes` ([`ensure_info_union_attrs`]) and, only when that is in
 /// place, remove the [`FOLDER_UNION_LINE`] an older version kept in `<dir>/.gitattributes`
-/// ([`remove_folder_union_attr`]). Best effort: the rule only spares a merge conflict, so a
-/// refusal never fails the save.
+/// ([`remove_folder_union_attr`]). A file git tracks is left alone (a removal would show up as a
+/// change in the user's tree), and so is one whose state git cannot tell. Best effort: the rule
+/// only spares a merge conflict, so a refusal never fails the save.
 pub fn settle_union_rule(root: &Path, dir: &Path, env: &Env, git: &dyn Git) {
-    if ensure_info_union_attrs(root, env, git).is_ok() && info_union_rule(root, env, git) {
+    if ensure_info_union_attrs(root, env, git).is_ok()
+        && info_union_rule(root, env, git)
+        && untracked(root, &dir.join(".gitattributes"), env, git)
+    {
         let _ = remove_folder_union_attr(dir);
     }
 }
 
+/// Is `path` (below `root`) known to git as not tracked? `git ls-files --error-unmatch` exits 1
+/// for an untracked path; any other answer, or no answer, counts as "do not touch".
+fn untracked(root: &Path, path: &Path, env: &Env, git: &dyn Git) -> bool {
+    let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    git.run(env, root, &["ls-files", "--error-unmatch", "--", rel])
+        .is_some_and(|o| o.code == 1)
+}
+
+/// The text of one line of a file, for comparing: whitespace collapsed, bytes that are not UTF-8
+/// replaced. Used to read only; a file is never written from this text.
+fn line_text(line: &[u8]) -> String {
+    split_ws(&String::from_utf8_lossy(line)).join(" ")
+}
+
 /// Removes the [`FOLDER_UNION_LINE`] line (whitespace collapsed) from `<dir>/.gitattributes`,
-/// keeping every other line as it is, and the file itself when nothing else is left; returns
+/// keeping every other line byte for byte, and the file itself when nothing else is left; returns
 /// whether it changed anything. Refuses a symlinked or special file (`UnsafeTarget`) and never
 /// writes through it.
 pub fn remove_folder_union_attr(dir: &Path) -> Result<bool, PyExc> {
     let path = dir.join(".gitattributes");
     let existing = fsx::read_regular(&path, None)?;
-    let text = String::from_utf8_lossy(&existing);
-    let kept: String = text
-        .split_inclusive('\n')
-        .filter(|l| split_ws(l).join(" ") != FOLDER_UNION_LINE)
+    let kept: Vec<u8> = existing
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|l| line_text(l) != FOLDER_UNION_LINE)
+        .flatten()
+        .copied()
         .collect();
-    if kept.len() == text.len() {
+    if kept.len() == existing.len() {
         return Ok(false);
     }
-    if split_ws(&kept).is_empty() {
+    if line_text(&kept).is_empty() {
         std::fs::remove_file(&path).map_err(PyExc::from)?;
     } else {
-        fsx::atomic_write(&path, kept.as_bytes(), 0o644, ".tmp-", ".part")?;
+        fsx::atomic_write(&path, &kept, 0o644, ".tmp-", ".part")?;
     }
     Ok(true)
 }
@@ -209,26 +231,50 @@ pub fn exclude_agent_memory(root: &Path, env: &Env, git: &dyn Git) -> Result<boo
     Ok(true)
 }
 
-/// Undoes [`exclude_agent_memory`] once the repo is approved: removes [`AGENT_EXCLUDE_LINE`] and
-/// the [`AGENT_EXCLUDE_NOTE`] above it, only when the note is there, so a line the user wrote
-/// themselves stays. Returns whether it changed anything.
+/// Whether the repo's `info/exclude` verifiably has [`AGENT_EXCLUDE_LINE`] (a line the user wrote
+/// counts). Reads only; `false` when git cannot say where the file is or it cannot be read.
+pub fn agent_memory_excluded(root: &Path, env: &Env, git: &dyn Git) -> bool {
+    git_path(root, env, git, "info/exclude")
+        .and_then(|path| fsx::read_regular(&path, None).ok())
+        .is_some_and(|bytes| has_line(&String::from_utf8_lossy(&bytes), AGENT_EXCLUDE_LINE))
+}
+
+/// [`exclude_agent_memory`], then a second look: `true` only when the line is verifiably in the
+/// file afterwards. A write that failed, or git that could not resolve the path, gives `false`,
+/// so nothing may claim the notes are kept out of git.
+pub fn ensure_agent_memory_excluded(root: &Path, env: &Env, git: &dyn Git) -> bool {
+    exclude_agent_memory(root, env, git).is_ok() && agent_memory_excluded(root, env, git)
+}
+
+/// Undoes [`exclude_agent_memory`] once the repo is approved: removes each
+/// [`AGENT_EXCLUDE_NOTE`] line together with the [`AGENT_EXCLUDE_LINE`] line right below it, and
+/// nothing else, so a line the user wrote themselves stays, even a copy of the pattern. Other
+/// lines are kept byte for byte. Returns whether it changed anything.
 pub fn lift_agent_memory_exclude(root: &Path, env: &Env, git: &dyn Git) -> Result<bool, PyExc> {
     let Some(path) = git_path(root, env, git, "info/exclude") else {
         return Ok(false);
     };
-    let text = String::from_utf8_lossy(&fsx::read_regular(&path, None)?).into_owned();
-    if !has_line(&text, AGENT_EXCLUDE_NOTE) {
-        return Ok(false);
+    let bytes = fsx::read_regular(&path, None)?;
+    let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+    let mut kept: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let pair = i + 1 < lines.len()
+            && line_text(lines[i]) == AGENT_EXCLUDE_NOTE
+            && line_text(lines[i + 1]) == AGENT_EXCLUDE_LINE;
+        if pair {
+            changed = true;
+            i += 2;
+        } else {
+            kept.extend_from_slice(lines[i]);
+            i += 1;
+        }
     }
-    let kept: String = text
-        .split_inclusive('\n')
-        .filter(|l| {
-            let l = split_ws(l).join(" ");
-            l != AGENT_EXCLUDE_NOTE && l != AGENT_EXCLUDE_LINE
-        })
-        .collect();
-    fsx::atomic_write(&path, kept.as_bytes(), 0o644, ".tmp-", ".part")?;
-    Ok(true)
+    if changed {
+        fsx::atomic_write(&path, &kept, 0o644, ".tmp-", ".part")?;
+    }
+    Ok(changed)
 }
 
 /// Does `text` have `line` as one of its lines (whitespace collapsed)?

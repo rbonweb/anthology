@@ -222,9 +222,9 @@ fn a_repo_from_before_the_fix_merges_once_both_branches_saved() {
     let case = MemCase::new();
     let (root, merged) = merge_two_agents(&case, Rule::SavedAfterUpgrade, true);
     assert_both_lines_kept(&root, &merged);
-    // the rule file an older save committed is gone from the tree, and the rule is in git's own
-    // folder instead
-    assert!(!root.join(AGENT_ATTRS).exists());
+    // the rule file an older save committed stays (git tracks it, so removing it would be a change
+    // in the user's tree), and the rule is in git's own folder as well
+    assert!(root.join(AGENT_ATTRS).is_file());
     assert_eq!(
         fs::read_to_string(root.join(".git/info/attributes")).unwrap(),
         format!("{}\n{}\n", UNION_LINES[0], UNION_LINES[1])
@@ -489,6 +489,74 @@ mod info_rule {
         std::os::unix::fs::symlink(&elsewhere, info(&root)).unwrap();
         save(&case, &root, "a");
         assert!(root.join(AGENT_ATTRS).is_file());
+    }
+
+    #[test]
+    fn a_tracked_folder_rule_is_left_alone() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        let dir = root.join(".claude/agent-memory/anthology-implementer");
+        fs::create_dir_all(&dir).unwrap();
+        write_legacy_folder_rule(&root);
+        case.commit_all(&root, "old rule file");
+        save(&case, &root, "a");
+        assert_eq!(
+            fs::read_to_string(root.join(AGENT_ATTRS)).unwrap(),
+            format!("{FOLDER_UNION_LINE}\n")
+        );
+        let status = case.git(&root, &["status", "--porcelain", "--", AGENT_ATTRS]);
+        assert_eq!(status.stdout_text(), "");
+        assert_eq!(fs::read_to_string(info(&root)).unwrap(), rules());
+    }
+
+    #[test]
+    fn a_crlf_info_attributes_with_the_rule_is_not_changed() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        let crlf = format!("*.png binary\r\n{}\r\n{}\r\n", UNION_LINES[0], UNION_LINES[1]);
+        fs::write(info(&root), &crlf).unwrap();
+        save(&case, &root, "a");
+        assert_eq!(fs::read_to_string(info(&root)).unwrap(), crlf);
+    }
+
+    #[test]
+    fn a_crlf_folder_file_keeps_its_other_lines_byte_for_byte() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        let dir = root.join(".claude/agent-memory/anthology-implementer");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            root.join(AGENT_ATTRS),
+            b"*.png binary\r\nMEMORY.md merge=union\r\n*.md \xff text\r\n",
+        )
+        .unwrap();
+        save(&case, &root, "a");
+        // the line that is not UTF-8 comes back as it was: no U+FFFD is ever written
+        assert_eq!(
+            fs::read(root.join(AGENT_ATTRS)).unwrap(),
+            b"*.png binary\r\n*.md \xff text\r\n"
+        );
+    }
+
+    #[test]
+    fn a_missing_info_folder_is_created() {
+        if !needs_git() {
+            return;
+        }
+        let case = MemCase::new();
+        let root = case.make_repo("repo", None);
+        fs::remove_dir_all(root.join(".git/info")).unwrap();
+        save(&case, &root, "a");
+        assert_eq!(fs::read_to_string(info(&root)).unwrap(), rules());
     }
 
     #[test]
