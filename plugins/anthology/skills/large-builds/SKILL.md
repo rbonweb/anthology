@@ -162,7 +162,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 ## Long runs
 
-- Set a recurring ~10-minute check (CronCreate) at the start of a long run, and delete it (CronDelete) when the run ends. Word its prompt: "When nothing changed, send no message at all."
+- Set a recurring ~10-minute check (CronCreate) at the start of a long run, and delete it (CronDelete) when the run ends. Never use ScheduleWakeup or a dynamic `/loop` for it: a dropped one-shot wake-up is not re-armed, and the run goes quiet. Put the marker `[anthology:quiet-check]` in the check prompt, and word the prompt: "When nothing changed, send no message at all." Why: a hook drops a scheduled prompt only when it holds that exact marker and the busy agents, the open PRs and the ledger are the same as at the last check (a check that has not entered for 45 minutes goes through anyway); no other prompt is ever dropped. A prompt-only rule failed: 49 of 64 checks in one project still sent "nothing changed".
 - At the start, ask the owner once which actions the lead may take alone
   (merge, tag, release, push, repo settings) and record the answer in the
   ledger. Then take those actions without handing the steps back. Why: in
