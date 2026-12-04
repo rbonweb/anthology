@@ -30,11 +30,14 @@ const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
 ///   cost a minute on GitHub, off the critical path, and would only take one of two runner slots;
 /// - the macOS ones cannot run on Linux;
 /// - `cli-syntax` and `fuzz-build` run cargo, rustup and npm on the host, which the runner image
-///   does not carry;
-/// - `atl-test` runs `scripts/atl-net-test.sh`, which expects a container with no network to hold
-///   only `lo`, and this machine's kernel adds tunnel devices to every new network namespace.
-const DEDICATED: [&str; 5] = [
+///   does not carry.
+///
+/// `atl-test` is here since the machine sets `net.core.fb_tunnels_only_for_init_net=2`
+/// (docs/ci-runners.md): without it a container with no network holds tunnel devices besides `lo`,
+/// and `scripts/atl-net-test.sh` fails.
+const DEDICATED: [&str; 6] = [
     "startup-budget",
+    "atl-test",
     "rust-lint",
     "rust-test-linux-shard",
     "shims-distros",
@@ -349,11 +352,14 @@ fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
         "-v /srv/anthology-runner-2/work:/srv/anthology-runner-2/work",
         "-e ANTHOLOGY_RUNNER_WORK=/srv/anthology-runner-2/work",
         "--security-opt no-new-privileges",
-        "--cpus 8",
-        "--memory 14g",
-        "-e CARGO_BUILD_JOBS=8",
-        "-e ANTHOLOGY_DOCKER_CPUS=8",
-        "-e ANTHOLOGY_DOCKER_MEMORY=14g",
+        // Four runners share the machine: 4 CPUs and 7 GB each by default.
+        "--cpus 4",
+        "--memory 7g",
+        "-e CARGO_BUILD_JOBS=4",
+        "-e ANTHOLOGY_DOCKER_CPUS=4",
+        "-e ANTHOLOGY_DOCKER_MEMORY=7g",
+        // The machine's CPUs are slower than GitHub's: the timing tests stretch their bounds.
+        "-e ANTHOLOGY_PERF_FACTOR=2",
     ] {
         assert!(run.contains(part), "{part}: {run}");
     }
@@ -377,18 +383,20 @@ fn the_share_of_the_machine_follows_the_environment() {
     let (out, calls) = runner(
         &["start", "1"],
         &[
-            ("ANTHOLOGY_RUNNER_CPUS", "4"),
-            ("ANTHOLOGY_RUNNER_MEMORY", "9g"),
+            ("ANTHOLOGY_RUNNER_CPUS", "8"),
+            ("ANTHOLOGY_RUNNER_MEMORY", "14g"),
+            ("ANTHOLOGY_PERF_FACTOR", "3"),
         ],
     );
     assert!(out.status.success(), "{out:?}");
     let run = calls.iter().find(|c| c.starts_with("run -d")).unwrap();
     for part in [
-        "--cpus 4",
-        "--memory 9g",
-        "-e CARGO_BUILD_JOBS=4",
-        "-e ANTHOLOGY_DOCKER_CPUS=4",
-        "-e ANTHOLOGY_DOCKER_MEMORY=9g",
+        "--cpus 8",
+        "--memory 14g",
+        "-e CARGO_BUILD_JOBS=8",
+        "-e ANTHOLOGY_DOCKER_CPUS=8",
+        "-e ANTHOLOGY_DOCKER_MEMORY=14g",
+        "-e ANTHOLOGY_PERF_FACTOR=3",
     ] {
         assert!(run.contains(part), "{part}: {run}");
     }
@@ -684,6 +692,10 @@ fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
         "ci/runner/runner.sh",
         "registration-token",
         "all_external_contributors",
+        // What a person approving a fork PR's run has to read first.
+        "before approving a fork pull request's workflow run",
+        "net.core.fb_tunnels_only_for_init_net",
+        "ANTHOLOGY_PERF_FACTOR",
     ] {
         assert!(page.contains(needle), "{PAGE} lacks {needle}");
     }

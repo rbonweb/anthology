@@ -210,9 +210,9 @@ jobs:
   atl-test:
     # $ATL_TEST: atl's own cargo test suite in the pinned Rust image (ci/images/rust.Dockerfile).
     # Runs when atl/ or a crate atl builds changes, and on every push (rust-scope).
-    needs: rust-scope
+    needs: [route, rust-scope]
     if: needs.rust-scope.outputs.atl == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

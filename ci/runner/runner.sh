@@ -15,15 +15,17 @@
 # anthology-runner-<n>-state). Jobs that need Docker use the host's socket, which is acceptable
 # only because ci/jobs/route.sh sends nothing but this repository's own code here.
 #
-# The share of the machine: each runner gets about half. The container's own limit covers the
+# The share of the machine: four runners, each a quarter (4 CPUs, 7 GB). The container's own limit covers the
 # runner and its steps; the Rust containers that scripts/rust-test.sh starts through the socket are
 # the machine's siblings, not its children, so the same share reaches them as
 # ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY, and cargo as CARGO_BUILD_JOBS.
 set -eu
 
 image=${ANTHOLOGY_RUNNER_IMAGE:-anthology-ci-runner}
-cpus=${ANTHOLOGY_RUNNER_CPUS:-8}
-memory=${ANTHOLOGY_RUNNER_MEMORY:-14g}
+cpus=${ANTHOLOGY_RUNNER_CPUS:-4}
+memory=${ANTHOLOGY_RUNNER_MEMORY:-7g}
+# The machine's CPUs are slower than GitHub's: the timing tests multiply their bounds by this.
+perf_factor=${ANTHOLOGY_PERF_FACTOR:-2}
 
 usage() {
     echo "usage: sh runner.sh start N | stop N | status    (N is 1 to 9)" >&2
@@ -62,6 +64,7 @@ case ${1:-} in
             -e "CARGO_BUILD_JOBS=$cpus" \
             -e "ANTHOLOGY_DOCKER_CPUS=$cpus" \
             -e "ANTHOLOGY_DOCKER_MEMORY=$memory" \
+            -e "ANTHOLOGY_PERF_FACTOR=$perf_factor" \
             "$image" run
         ;;
     stop)

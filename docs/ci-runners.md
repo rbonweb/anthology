@@ -1,6 +1,6 @@
 # Dedicated CI runners
 
-Pull request CI runs the Rust jobs on one dedicated machine with warm caches instead of on fresh GitHub-hosted runners. The machine runs two runners, each in a Docker container, and only ever runs this repository's own code.
+Pull request CI runs the Rust jobs on one dedicated machine with warm caches instead of on fresh GitHub-hosted runners. The machine runs four runners, each in a Docker container, and only ever runs this repository's own code.
 
 ## The trust rule
 
@@ -17,20 +17,21 @@ That test guards against a mistake, not against a malicious pull request: a pull
 gh api -X PUT repos/rbonweb/anthology/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
 ```
 
+Read the changes to `.github/` and `ci/` before approving a fork pull request's workflow run: an approved run uses the pull request's own `ci.yml`, so it could ask for the dedicated label.
+
 The machine holds no GitHub token. A runner has only its own registration, in a Docker volume. Jobs that need Docker use the host's Docker socket, which gives them root on the machine. That is acceptable only because of the rule above.
 
 ## What runs where
 
-On the dedicated runner (`DEDICATED` in `ci_runner.rs`): `rust-test-linux-shard`, `rust-lint`, `ledger`, `shims-distros` and `startup-budget`. These build or test Rust in the pinned image and are the long ones, so they gain from the warm caches.
+On the dedicated runner (`DEDICATED` in `ci_runner.rs`): `rust-test-linux-shard`, `rust-lint`, `ledger`, `shims-distros`, `startup-budget` and `atl-test`. These build or test Rust in the pinned image and are the long ones, so they gain from the warm caches.
 
 On GitHub-hosted runners:
 
 - `route`, `rust-scope` and the two gates `rust-test-linux` and `rust-test-macos`.
 - The macOS jobs.
 - `plugin-validate`, `gitleaks` and `shellcheck`.
-- The short jobs `version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods` and `deny`. Each takes about a minute on GitHub, off the critical path, and on the dedicated runner would only take one of two slots from a shard.
+- The short jobs `version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods` and `deny`. Each takes about a minute on GitHub, off the critical path, and on the dedicated runner would only take a slot from a shard.
 - `cli-syntax` and `fuzz-build`, which run cargo, rustup and npm on the host, and the runner image carries none of them.
-- `atl-test`, whose `scripts/atl-net-test.sh` expects a container with no network to hold only `lo`. The kernel of the dedicated machine adds tunnel devices to every new network namespace, so the check fails there.
 - The release, scheduled and manual workflows.
 
 Moving a job is a one-line change to its `runs-on` (and its `needs`, which gains `route`) plus the `DEDICATED` list in the test.
@@ -53,7 +54,11 @@ The variable is read when a run starts, so re-run the checks of a pull request t
 
 ## The runners
 
-Each runner is a container of the image built from `ci/runner/Dockerfile` (the official runner image, pinned by digest, plus node and npm), named `anthology-runner-<n>`, with the labels `self-hosted`, `linux`, `x64` and `anthology`. It runs as the image's non-root user, restarts unless stopped, and gets about half of the machine: 8 CPUs and 14 GB. The container limit covers the runner and its steps. The Rust containers that `scripts/rust-test.sh` starts through the socket are siblings, not children, so the same share reaches them as `ANTHOLOGY_DOCKER_CPUS` and `ANTHOLOGY_DOCKER_MEMORY`, and cargo as `CARGO_BUILD_JOBS`.
+Each runner is a container of the image built from `ci/runner/Dockerfile` (the official runner image, pinned by digest, plus node and npm), named `anthology-runner-<n>`, with the labels `self-hosted`, `linux`, `x64` and `anthology`. It runs as the image's non-root user, restarts unless stopped, and gets a quarter of the machine: 4 CPUs and 7 GB. The container limit covers the runner and its steps. The Rust containers that `scripts/rust-test.sh` starts through the socket are siblings, not children, so the same share reaches them as `ANTHOLOGY_DOCKER_CPUS` and `ANTHOLOGY_DOCKER_MEMORY`, and cargo as `CARGO_BUILD_JOBS`.
+
+The machine's CPUs are slower than GitHub's, so the runner container also sets `ANTHOLOGY_PERF_FACTOR=2`. The timing tests (`assert_quick` in `crates/anthology-guard/tests/rule_table.rs` and the linear-time test in `crates/anthology-pycompat/src/re.rs`) multiply their bounds by it. It is a whole number, 1 when unset, which is what GitHub-hosted and local runs use. `scripts/rust-test.sh` passes it on into the container.
+
+One host setting is not in the image: `net.core.fb_tunnels_only_for_init_net=2`, kept in `/etc/sysctl.d/90-anthology-ci.conf` on the machine. Without it every new network namespace holds tunnel devices (`tunl0`, `gre0` and others) besides `lo`, and `scripts/atl-net-test.sh`, which runs a container with no network and expects only `lo`, fails. Set it again if the machine is rebuilt.
 
 Run these from a checkout, with `<machine>` standing for whatever shell access you have to it. Nothing but Docker is used on the machine.
 
@@ -77,7 +82,7 @@ Start it (`ci/runner/runner.sh` runs where Docker is, so it goes over stdin as w
 
 `gh api repos/rbonweb/anthology/actions/runners` lists the runners and whether they are online. `<machine> 'sh -s -- status' < ci/runner/runner.sh` shows the containers and the disk.
 
-To add a runner, repeat with the next number (the number is 1 to 9; mind the share of the machine: set `ANTHOLOGY_RUNNER_CPUS` and `ANTHOLOGY_RUNNER_MEMORY` when you start more than two).
+To add a runner, repeat with the next number (the number is 1 to 9; mind the share of the machine: set `ANTHOLOGY_RUNNER_CPUS` and `ANTHOLOGY_RUNNER_MEMORY` when you start more than four).
 
 To remove runner `n`, stop its container, remove it from the repository, then remove its volumes:
 
