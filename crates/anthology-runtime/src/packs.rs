@@ -3,10 +3,13 @@
 //!
 //! - The `claude` binary is `$CLAUDE_BIN` if set, else `claude` ([`claude_bin`]). Arguments go to
 //!   it as argv, never through a shell, and a pack or search word is checked first.
-//! - Inspecting a pack ([`inspect_dir`]) reads `skills/*/SKILL.md`, `agents/*.md`, `hooks/`,
-//!   `.mcp.json` and the plugin manifest as data; it never runs anything a pack ships. A pack
-//!   that brings hooks or MCP servers, or whose folder cannot be read before install, needs the
-//!   user's yes before `attach` installs it (exit 3).
+//! - Inspecting a pack ([`inspect_dir`]) reads the pack folder as data, never following a
+//!   symlink and never running anything a pack ships. Anything the inspection cannot prove
+//!   harmless makes the pack need the user's confirmation before `attach` installs it (exit 3):
+//!   hooks, MCP servers, dependencies, parts that run code on their own (`runs_code`), a folder
+//!   that cannot be read in full, or a contents list that is not complete.
+//! - The confirmation is a digest of what was inspected: the exit-3 object carries `digest` and
+//!   `attach --confirm <digest>` installs only while the contents still hash to it.
 //! - Output is one JSON object on stdout. Exit codes: 0 done; 1 `claude` failed or is missing,
 //!   or nothing to detach; 2 usage; 3 confirmation needed.
 //!
@@ -16,24 +19,25 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anthology_core::Env;
+use anthology_core::{Env, sys};
 use anthology_memory::notes::parse_text_ok;
 use anthology_pycompat::json::{self, Int, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::compat;
 use crate::project;
 
-/// Printed with exit 3: the pack needs the user's yes before it is installed.
-pub const CONFIRM: &str = "This pack brings hooks or MCP servers, or its contents could not be read before install. Ask the user, then run attach again with --yes.";
+/// Printed with exit 3: the pack needs the user's confirmation before it is installed.
+pub const CONFIRM: &str = "This pack brings hooks, MCP servers, dependencies or code that runs on its own, or its contents could not be read in full before install. Ask the user, then run attach again with --confirm and the digest in this object.";
 /// Printed after attach and detach.
 pub const RELOAD_NOTE: &str = "Restart Claude Code (or reload plugins) so new agents see the change; running agents keep what they loaded.";
 /// Printed when the `claude` binary cannot be started.
@@ -43,8 +47,12 @@ pub const NOT_FOUND: &str = "claude not found (install Claude Code, or set CLAUD
 const CLAUDE_LIMIT: Duration = Duration::from_secs(180);
 /// How long to wait for the pipes after the child has gone (a grandchild may hold them open).
 const PIPE_GRACE: Duration = Duration::from_secs(1);
-/// Names looked at in one folder.
-const MAX_SCAN: usize = 200;
+/// Names listed from one folder; a folder with more counts as holding hooks.
+pub const MAX_SCAN: usize = 200;
+/// Entries the walk of a pack folder looks at; a folder with more counts as holding hooks.
+pub const MAX_WALK: usize = 5000;
+/// Folder depth the walk goes to; a deeper folder counts as holding hooks.
+pub const MAX_DEPTH: usize = 16;
 /// Bytes read of a skill, an agent file or a frontmatter.
 const MAX_FILE: u64 = 8192;
 /// Bytes read of a plugin manifest; a longer one is not trusted to be free of hooks.
@@ -136,16 +144,17 @@ impl Capture {
     }
 }
 
-/// Runs `bin args` in `dir` with the caller's environment and no stdin, killing it at `limit`.
+/// Runs `bin args` in `dir` with the caller's environment and no stdin, killing it, and
+/// everything it started, at `limit`. The child leads its own session, so its group is its own.
 pub fn run_claude(bin: &str, args: &[String], dir: &Path, limit: Duration) -> RunOut {
-    let spawned = Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
+        .stderr(Stdio::piped());
+    sys::new_session(&mut cmd);
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
             return RunOut {
@@ -163,6 +172,8 @@ pub fn run_claude(bin: &str, args: &[String], dir: &Path, limit: Duration) -> Ru
             Ok(Some(status)) => break status.code().unwrap_or(1),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             other => {
+                // the child has not been reaped, so its pid still names its group
+                sys::kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break if matches!(other, Ok(None)) { 124 } else { 1 };
@@ -185,19 +196,31 @@ pub struct SkillInfo {
     pub description: String,
 }
 
-/// What a pack folder holds, read from files only.
+/// What a pack folder holds, read from files only. `hooks` and `mcp_servers` are also true when
+/// the folder could not be read in full, so a true flag is never a proof of what the pack has,
+/// only that nothing here proves it has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contents {
     pub skills: Vec<SkillInfo>,
     pub agents: Vec<String>,
     pub hooks: bool,
     pub mcp_servers: bool,
+    /// The names of the packs it depends on (a dependency is installed with it).
+    pub dependencies: Vec<String>,
+    /// What runs code on its own besides hooks and MCP servers: `bin`, `channels`,
+    /// `experimental`, `lsp`, `monitors`, `workflows`; sorted.
+    pub runs_code: Vec<String>,
 }
 
 /// At most `max` bytes of a regular file, as text; `None` when it is not a regular file (a pipe
-/// would block) or cannot be read.
-fn read_prefix(path: &Path, max: u64) -> Option<String> {
-    if !fs::metadata(path).ok()?.is_file() {
+/// would block), cannot be read, or is a symlink and `follow` is off.
+fn read_prefix(path: &Path, max: u64, follow: bool) -> Option<String> {
+    let meta = if follow {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    };
+    if !meta.ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
@@ -209,18 +232,34 @@ fn read_prefix(path: &Path, max: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The names of a folder, sorted, at most [`MAX_SCAN`] (reading stops at the limit).
-fn names_in(dir: &Path) -> Vec<String> {
-    let Ok(read) = fs::read_dir(dir) else {
-        return Vec::new();
+/// The names of a folder, sorted, and whether the list is incomplete: more than [`MAX_SCAN`]
+/// names, a name that is not UTF-8, an entry or folder that cannot be read, or (with `follow`
+/// off) a symlink in place of the folder, whose target is then not read. A folder that does not
+/// exist, or is not a folder, is complete and empty.
+fn names_in(dir: &Path, follow: bool) -> (Vec<String>, bool) {
+    let meta = if follow {
+        fs::metadata(dir)
+    } else {
+        fs::symlink_metadata(dir)
     };
-    let mut names: Vec<String> = read
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .take(MAX_SCAN)
-        .collect();
+    match meta {
+        Err(e) => return (Vec::new(), e.kind() != ErrorKind::NotFound),
+        Ok(m) if m.file_type().is_symlink() => return (Vec::new(), true),
+        Ok(m) if !m.is_dir() => return (Vec::new(), false),
+        Ok(_) => {}
+    }
+    let Ok(read) = fs::read_dir(dir) else {
+        return (Vec::new(), true);
+    };
+    let (mut names, mut incomplete) = (Vec::new(), false);
+    for entry in read.take(MAX_SCAN + 1) {
+        match entry.map(|e| e.file_name().into_string()) {
+            Ok(Ok(name)) if names.len() < MAX_SCAN => names.push(name),
+            _ => incomplete = true,
+        }
+    }
     names.sort();
-    names
+    (names, incomplete)
 }
 
 /// A skill, agent or pack part: ASCII letters and digits, `-`, `_`, `.` and `:`, no spaces.
@@ -259,8 +298,33 @@ fn clean(text: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
-/// Whether the frontmatter of `text` declares `hooks:`. A frontmatter that does not end inside
-/// the text read cannot be checked, so it counts as declaring them.
+/// Whether one frontmatter line could declare a `hooks` key, in any spelling YAML allows: plain,
+/// quoted, with spaces before the colon, in a flow mapping, as `? hooks`, or hidden behind an
+/// escape. There is no YAML reader in this crate, so the check errs toward yes; a sentence that
+/// merely mentions hooks (`runs git hooks`) is not a key and passes.
+fn hooks_key(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    if line.contains("\\u") || line.contains("\\x") {
+        return true;
+    }
+    if line.trim_start().starts_with('?') && line.contains("hooks") {
+        return true;
+    }
+    let mut rest = line.as_str();
+    while let Some(at) = rest.find("hooks") {
+        rest = &rest[at + "hooks".len()..];
+        if rest
+            .trim_start_matches(['"', '\'', ' ', '\t'])
+            .starts_with(':')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the frontmatter of `text` could declare hooks ([`hooks_key`]). A frontmatter that does
+/// not end inside the text read cannot be checked, so it counts as declaring them.
 fn declares_hooks(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
@@ -271,75 +335,326 @@ fn declares_hooks(text: &str) -> bool {
         if line.trim_end() == "---" {
             return false;
         }
-        if line.starts_with("hooks:") {
+        if hooks_key(line) {
             return true;
         }
     }
     true
 }
 
-/// The skills under `dir` (one folder each, with a `SKILL.md`) and whether any declares hooks.
-fn skills_in(dir: &Path) -> (Vec<SkillInfo>, bool) {
-    let (mut skills, mut hooks) = (Vec::new(), false);
-    for folder in names_in(dir) {
-        let Some(text) = read_prefix(&dir.join(&folder).join("SKILL.md"), MAX_FILE) else {
-            continue;
-        };
-        hooks |= declares_hooks(&text);
-        let (info, _) = parse_text_ok(&text, &folder);
-        if is_name(&info.name) {
-            skills.push(SkillInfo {
-                name: info.name,
-                description: clean(&info.description),
-            });
-        }
-    }
-    (skills, hooks)
+/// The skill a `SKILL.md` text gives; `folder` names it when the frontmatter does not.
+fn skill_from(text: &str, folder: &str) -> Option<SkillInfo> {
+    let (info, _) = parse_text_ok(text, folder);
+    is_name(&info.name).then(|| SkillInfo {
+        name: info.name,
+        description: clean(&info.description),
+    })
 }
 
-/// What the pack folder `dir` holds, read as files only: its skills and agents, whether it
-/// brings hooks (a `hooks/hooks.json`, a `hooks` key in `.claude-plugin/plugin.json`, or a
-/// `hooks:` in the frontmatter of an agent or a skill) and whether it brings MCP servers (a
-/// `.mcp.json`, or `mcpServers` in the manifest). A manifest that cannot be parsed is searched
-/// as text, and one too long to read whole counts as holding both.
-pub fn inspect_dir(dir: &Path) -> Contents {
-    let (skills, mut hooks) = skills_in(&dir.join("skills"));
-    let mut found = Contents {
-        skills,
-        ..Contents::default()
-    };
-    let agents = dir.join("agents");
-    for file in names_in(&agents) {
-        let Some(stem) = file.strip_suffix(".md") else {
-            continue;
+/// The skills under `dir` (one folder each, with a `SKILL.md`) and whether the list of folders
+/// is incomplete ([`names_in`]).
+fn skills_in(dir: &Path, follow: bool) -> (Vec<SkillInfo>, bool) {
+    let (folders, incomplete) = names_in(dir, follow);
+    let skills = folders
+        .iter()
+        .filter_map(|folder| {
+            let file = dir.join(folder).join("SKILL.md");
+            skill_from(&read_prefix(&file, MAX_FILE, follow)?, folder)
+        })
+        .collect();
+    (skills, incomplete)
+}
+
+/// Whether a walk of the folder `root` cannot say it holds no hooks: it found a symlink or an
+/// entry that is neither a file nor a folder, could not read something, met a name that is not
+/// UTF-8, went past [`MAX_WALK`] entries or [`MAX_DEPTH`] levels, or found a Markdown file whose
+/// frontmatter could declare hooks. Links are never followed. The `.git` folder at the top is git
+/// bookkeeping that Claude Code never loads, and is skipped.
+fn walk_finds_hooks(root: &Path) -> bool {
+    let (mut seen, mut stack) = (0usize, vec![(root.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(read) = fs::read_dir(&dir) else {
+            return true;
         };
-        if let Some(text) = read_prefix(&agents.join(&file), MAX_FILE) {
-            hooks |= declares_hooks(&text);
-        }
-        if is_name(stem) {
-            found.agents.push(stem.to_string());
+        for entry in read {
+            let Ok(entry) = entry else { return true };
+            let Ok(name) = entry.file_name().into_string() else {
+                return true;
+            };
+            if depth == 0 && name == ".git" {
+                continue;
+            }
+            seen += 1;
+            let Ok(kind) = entry.file_type() else {
+                return true;
+            };
+            if seen > MAX_WALK || kind.is_symlink() {
+                return true;
+            }
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth + 1 > MAX_DEPTH {
+                    return true;
+                }
+                stack.push((path, depth + 1));
+            } else if !kind.is_file() {
+                return true;
+            } else if name.to_ascii_lowercase().ends_with(".md") {
+                match read_prefix(&path, MAX_FILE, false) {
+                    Some(text) if !declares_hooks(&text) => {}
+                    _ => return true,
+                }
+            }
         }
     }
-    hooks |= dir.join("hooks/hooks.json").is_file();
-    let mut mcp = dir.join(".mcp.json").exists();
+    false
+}
+
+/// Everything a manifest or a marketplace entry says that matters here.
+#[derive(Default)]
+struct Found {
+    hooks: bool,
+    mcp: bool,
+    dependencies: Vec<String>,
+    runs: BTreeSet<&'static str>,
+    skill_paths: Vec<String>,
+    agent_paths: Vec<String>,
+    command_paths: Vec<String>,
+}
+
+/// A dependency's name; `?` when the entry does not give one.
+fn dependency_name(v: &Value) -> String {
+    let name = match v {
+        Value::Str(s) => clean(s),
+        Value::Object(o) => o
+            .get("name")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    if name.is_empty() { "?".into() } else { name }
+}
+
+/// The paths of a `skills`, `agents` or `commands` field: a string or a list of strings; `None`
+/// for anything else.
+fn paths_of(v: &Value) -> Option<Vec<String>> {
+    match v {
+        Value::Str(s) => Some(vec![s.clone()]),
+        Value::Array(items) => items
+            .iter()
+            .map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        _ => None,
+    }
+}
+
+/// Reads the keys of a manifest or a marketplace entry into `f`. A key counts by being there,
+/// whatever its value: only `dependencies` with nothing in it is left out.
+fn scan_fields(m: &Map, f: &mut Found) {
+    f.hooks |= m.contains_key("hooks");
+    f.mcp |= m.contains_key("mcpServers");
+    match m.get("dependencies") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => f.dependencies.extend(items.iter().map(dependency_name)),
+        Some(Value::Object(o)) => f.dependencies.extend(o.iter().map(|(k, _)| clean(k))),
+        Some(other) => f.dependencies.push(dependency_name(other)),
+    }
+    for (key, what) in [
+        ("monitors", "monitors"),
+        ("lspServers", "lsp"),
+        ("channels", "channels"),
+    ] {
+        if m.contains_key(key) {
+            f.runs.insert(what);
+        }
+    }
+    match m.get("experimental") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(o)) => {
+            for (key, _) in o.iter() {
+                f.runs.insert(match key {
+                    "monitors" => "monitors",
+                    "channels" => "channels",
+                    _ => "experimental",
+                });
+            }
+        }
+        Some(_) => {
+            f.runs.insert("experimental");
+        }
+    }
+    for (key, into) in [
+        ("skills", &mut f.skill_paths),
+        ("agents", &mut f.agent_paths),
+        ("commands", &mut f.command_paths),
+    ] {
+        match m.get(key).map(paths_of) {
+            None => {}
+            Some(Some(paths)) => into.extend(paths),
+            Some(None) => f.hooks = true,
+        }
+    }
+}
+
+/// A path a manifest names, inside the pack folder `dir`: `Ok(Some)` for an existing one,
+/// `Ok(None)` for one that is not there, `Err` for one that is absolute, leaves the folder with
+/// `..`, goes through a symlink or cannot be looked at.
+fn custom_path(dir: &Path, rel: &str) -> Result<Option<PathBuf>, ()> {
+    let rel = Path::new(rel);
+    if rel.is_absolute() {
+        return Err(());
+    }
+    let mut path = dir.to_path_buf();
+    for part in rel.components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => continue,
+            _ => return Err(()),
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => return Err(()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(Some(path))
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn push_skill(skills: &mut Vec<SkillInfo>, skill: SkillInfo) {
+    if !skills.iter().any(|s| s.name == skill.name) {
+        skills.push(skill);
+    }
+}
+
+/// What the pack folder `dir` holds, with the keys of its marketplace entry `entry` (a
+/// marketplace can describe a plugin that has no `plugin.json`). Either may be missing.
+fn scan(dir: Option<&Path>, entry: Option<&Map>) -> Contents {
+    let mut found = Found::default();
+    let mut c = Contents::default();
+    if let Some(entry) = entry {
+        scan_fields(entry, &mut found);
+    }
+    if let Some(dir) = dir {
+        scan_folder(dir, &mut c, &mut found);
+    }
+    c.hooks |= found.hooks;
+    c.mcp_servers |= found.mcp;
+    c.dependencies = found.dependencies;
+    c.runs_code = found.runs.iter().map(|s| s.to_string()).collect();
+    c
+}
+
+/// The files and folders of the pack folder `dir`, into `c` and `f`.
+fn scan_folder(dir: &Path, c: &mut Contents, f: &mut Found) {
+    let (skills, incomplete) = skills_in(&dir.join("skills"), false);
+    f.hooks |= incomplete;
+    for skill in skills {
+        push_skill(&mut c.skills, skill);
+    }
+    let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
+    if let Some(text) = read_prefix(&dir.join("SKILL.md"), MAX_FILE, false)
+        && let Some(skill) = skill_from(&text, folder)
+    {
+        push_skill(&mut c.skills, skill);
+    }
+    let (files, incomplete) = names_in(&dir.join("agents"), false);
+    f.hooks |= incomplete;
+    c.agents = files
+        .iter()
+        .filter_map(|file| file.strip_suffix(".md"))
+        .filter(|stem| is_name(stem))
+        .map(str::to_string)
+        .collect();
+    f.hooks |= exists(&dir.join("hooks/hooks.json"));
+    f.mcp |= exists(&dir.join(".mcp.json"));
+    for (rel, what) in [
+        (".lsp.json", "lsp"),
+        ("monitors/monitors.json", "monitors"),
+        ("bin", "bin"),
+        ("workflows", "workflows"),
+    ] {
+        if exists(&dir.join(rel)) {
+            f.runs.insert(what);
+        }
+    }
+
     let manifest = dir.join(".claude-plugin/plugin.json");
-    if fs::metadata(&manifest).is_ok_and(|m| m.len() > MAX_DOC) {
-        (hooks, mcp) = (true, true);
-    } else if let Some(text) = read_prefix(&manifest, MAX_DOC) {
-        match json::loads(&text).ok().and_then(Value::into_object) {
-            Some(m) => {
-                hooks |= m.contains_key("hooks");
-                mcp |= m.contains_key("mcpServers");
-            }
-            None => {
-                hooks |= text.contains("\"hooks\"");
-                mcp |= text.contains("\"mcpServers\"");
+    match fs::symlink_metadata(&manifest) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Ok(m) if m.is_file() && m.len() <= MAX_DOC => {
+            let parsed = read_prefix(&manifest, MAX_DOC, false)
+                .and_then(|t| json::loads(&t).ok())
+                .and_then(Value::into_object);
+            match parsed {
+                Some(map) => scan_fields(&map, f),
+                None => (f.hooks, f.mcp) = (true, true),
             }
         }
+        _ => (f.hooks, f.mcp) = (true, true),
     }
-    found.hooks = hooks;
-    found.mcp_servers = mcp;
-    found
+
+    // paths the manifest or entry names: listed when they hold skills or agents, and anything
+    // that leaves the folder or cannot be looked at is not provable
+    for rel in std::mem::take(&mut f.skill_paths) {
+        match custom_path(dir, &rel) {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                let (skills, incomplete) = skills_in(&path, false);
+                f.hooks |= incomplete;
+                let own = read_prefix(&path.join("SKILL.md"), MAX_FILE, false);
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
+                let own = own.and_then(|t| skill_from(&t, name));
+                for skill in skills.into_iter().chain(own) {
+                    push_skill(&mut c.skills, skill);
+                }
+            }
+            Err(()) => f.hooks = true,
+        }
+    }
+    for rel in std::mem::take(&mut f.agent_paths) {
+        match custom_path(dir, &rel) {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                let (files, incomplete) = names_in(&path, false);
+                f.hooks |= incomplete;
+                let own = path.file_name().and_then(|n| n.to_str()).map(str::to_string);
+                for file in files.into_iter().chain(own) {
+                    let Some(stem) = file.strip_suffix(".md") else {
+                        continue;
+                    };
+                    if is_name(stem) && !c.agents.iter().any(|a| a == stem) {
+                        c.agents.push(stem.to_string());
+                    }
+                }
+            }
+            Err(()) => f.hooks = true,
+        }
+    }
+    for rel in std::mem::take(&mut f.command_paths) {
+        f.hooks |= custom_path(dir, &rel).is_err();
+    }
+
+    f.hooks |= walk_finds_hooks(dir);
+}
+
+/// What the pack folder `dir` holds, read as files only and never through a symlink: its skills
+/// and agents (also at the paths the manifest names, and a `SKILL.md` at the top), whether it
+/// brings hooks or MCP servers, the packs it depends on, and what else runs code on its own.
+///
+/// Hooks and servers are declared in `hooks/hooks.json` or `.mcp.json`, in the manifest
+/// (`.claude-plugin/plugin.json`), or in the frontmatter of any Markdown file under the folder.
+/// A flag is also set when the inspection cannot prove there is none: a manifest that cannot be
+/// read or parsed, a symlink, a folder or name list that is cut short or odd ([`MAX_SCAN`],
+/// [`MAX_WALK`], [`MAX_DEPTH`]), a path in the manifest that leaves the folder, or a Markdown
+/// frontmatter that does not end in the first 8 KiB.
+pub fn inspect_dir(dir: &Path) -> Contents {
+    scan(Some(dir), None)
 }
 
 // --- JSON out ---------------------------------------------------------------------------
@@ -380,7 +695,13 @@ fn contents_pairs(c: &Contents) -> Vec<(&'static str, Value)> {
         ),
         ("hooks", Value::Bool(c.hooks)),
         ("mcp_servers", Value::Bool(c.mcp_servers)),
+        ("dependencies", strings_value(&c.dependencies)),
+        ("runs_code", strings_value(&c.runs_code)),
     ]
+}
+
+fn strings_value(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|s| text(s)).collect())
 }
 
 /// A failed or unfinished command: its exit code and the JSON it prints.
@@ -431,22 +752,44 @@ fn valid_word(word: &str) -> bool {
 
 struct Args {
     words: Vec<String>,
-    yes: bool,
+    /// The digest after `--confirm`, lower case.
+    confirm: Option<String>,
     just_me: bool,
 }
 
-/// Splits `argv` into words and flags. `--json` is always accepted (it is the only format).
+/// A digest as [`Inspected::digest`] prints it: 64 hex digits.
+fn checked_digest(value: &str) -> Result<String, Fail> {
+    if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err(fail(
+            2,
+            "--confirm needs the digest an earlier attach printed (64 hex digits)",
+        ))
+    }
+}
+
+/// Splits `argv` into words and flags. `--json` is always accepted (it is the only format);
+/// `--confirm <digest>` (or `--confirm=<digest>`) and `--just-me` only where `flags` lists them.
 fn parse(argv: &[String], flags: &[&str]) -> Result<Args, Fail> {
     let mut args = Args {
         words: Vec::new(),
-        yes: false,
+        confirm: None,
         just_me: false,
     };
-    for arg in argv {
+    let mut rest = argv.iter();
+    while let Some(arg) = rest.next() {
+        let confirm_ok = flags.contains(&"--confirm");
         match arg.as_str() {
             "--json" => {}
-            "--yes" if flags.contains(&"--yes") => args.yes = true,
             "--just-me" if flags.contains(&"--just-me") => args.just_me = true,
+            "--confirm" if confirm_ok => match rest.next() {
+                Some(value) => args.confirm = Some(checked_digest(value)?),
+                None => return Err(checked_digest("").unwrap_err()),
+            },
+            other if confirm_ok && other.starts_with("--confirm=") => {
+                args.confirm = Some(checked_digest(&other["--confirm=".len()..])?);
+            }
             other if other.starts_with("--") => {
                 return Err(fail(2, &format!("unknown option: {}", clean(other))));
             }
@@ -633,7 +976,8 @@ fn list(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
         pairs.extend(contents_pairs(&contents));
         packs.push(object(pairs));
     }
-    let (own, _) = skills_in(&top.join(".claude/skills"));
+    // the project's own folder is the user's: its links are followed, as Claude Code does
+    let (own, _) = skills_in(&top.join(".claude/skills"), true);
     Ok(object(vec![
         ("packs", Value::Array(packs)),
         ("project_skills", skills_value(&own)),
@@ -731,7 +1075,18 @@ struct Inspected {
     name: String,
     marketplace: String,
     inspectable: bool,
+    /// The marketplace lists this name more than once; every entry was looked at and the
+    /// contents are the sum, because there is no telling which one Claude Code installs.
+    duplicate: bool,
     contents: Contents,
+}
+
+fn add_new<T: PartialEq>(into: &mut Vec<T>, items: Vec<T>) {
+    for item in items {
+        if !into.contains(&item) {
+            into.push(item);
+        }
+    }
 }
 
 impl Inspected {
@@ -739,18 +1094,59 @@ impl Inspected {
         format!("{}@{}", self.name, self.marketplace)
     }
 
+    /// Anything the inspection cannot show to be harmless.
     fn needs_confirmation(&self) -> bool {
-        self.contents.hooks || self.contents.mcp_servers || !self.inspectable
+        let c = &self.contents;
+        c.hooks
+            || c.mcp_servers
+            || !c.dependencies.is_empty()
+            || !c.runs_code.is_empty()
+            || !self.inspectable
+            || self.duplicate
     }
 
-    fn pairs(&self) -> Vec<(&'static str, Value)> {
+    /// Adds what `other` (another entry of the same name) holds.
+    fn merge(mut self, other: Inspected) -> Inspected {
+        let (mine, theirs) = (&mut self.contents, other.contents);
+        add_new(&mut mine.skills, theirs.skills);
+        add_new(&mut mine.agents, theirs.agents);
+        add_new(&mut mine.dependencies, theirs.dependencies);
+        add_new(&mut mine.runs_code, theirs.runs_code);
+        mine.runs_code.sort();
+        mine.hooks |= theirs.hooks;
+        mine.mcp_servers |= theirs.mcp_servers;
+        self.inspectable &= other.inspectable;
+        self
+    }
+
+    /// A SHA-256 of what was inspected (everything but the verdict), as 64 hex digits. The user's
+    /// yes is for these contents, and `attach --confirm` checks it against the contents of the
+    /// moment, so a pack that changed after the user looked asks again.
+    fn digest(&self) -> String {
+        let seen = object(self.facts());
+        let bytes = json::dumps(&seen, &json::PY_DEFAULT_SORTED);
+        Sha256::digest(bytes.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn facts(&self) -> Vec<(&'static str, Value)> {
         let mut pairs = vec![
             ("id", text(&self.id())),
             ("marketplace", text(&self.marketplace)),
             ("inspectable", Value::Bool(self.inspectable)),
         ];
         pairs.extend(contents_pairs(&self.contents));
+        pairs.push(("duplicate_entries", Value::Bool(self.duplicate)));
+        pairs
+    }
+
+    /// The inspect object: the facts, the verdict and the digest.
+    fn pairs(&self) -> Vec<(&'static str, Value)> {
+        let mut pairs = self.facts();
         pairs.push(("needs_confirmation", Value::Bool(self.needs_confirmation())));
+        pairs.push(("digest", text(&self.digest())));
         pairs
     }
 }
@@ -800,7 +1196,7 @@ fn look_up(ctx: &Ctx, spec: &str) -> Result<Inspected, Fail> {
                 Some(location),
             )
         };
-        let Some(doc) = read_prefix(&manifest, MAX_MARKET) else {
+        let Some(doc) = read_prefix(&manifest, MAX_MARKET, false) else {
             continue;
         };
         let Some(doc) = json::loads(&doc).ok().and_then(Value::into_object) else {
@@ -811,29 +1207,39 @@ fn look_up(ctx: &Ctx, spec: &str) -> Result<Inspected, Fail> {
             .and_then(Value::as_object)
             .and_then(|m| m.get("pluginRoot")?.as_str())
             .map(str::to_string);
-        let plugin = doc
+        let entries: Vec<&Map> = doc
             .get("plugins")
             .and_then(Value::as_array)
-            .and_then(|all| {
-                all.iter()
-                    .filter_map(Value::as_object)
-                    .find(|p| p.get("name").and_then(Value::as_str) == Some(name))
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter(|p| p.get("name").and_then(Value::as_str) == Some(name))
+            .collect();
+        let mut sum: Option<Inspected> = None;
+        for plugin in entries.iter().copied() {
+            let dir = match (plugin.get("source"), root) {
+                (Some(Value::Str(rel)), Some(root)) => {
+                    plugin_dir(root, plugin_root.as_deref(), rel)
+                }
+                _ => None,
+            };
+            // the entry's own keys count too: a plugin may have no plugin.json
+            let one = Inspected {
+                name: name.to_string(),
+                marketplace: market.to_string(),
+                inspectable: dir.is_some(),
+                duplicate: false,
+                contents: scan(dir.as_deref(), Some(plugin)),
+            };
+            sum = Some(match sum {
+                Some(earlier) => earlier.merge(one),
+                None => one,
             });
-        let Some(plugin) = plugin else { continue };
-        let dir = match (plugin.get("source"), root) {
-            (Some(Value::Str(rel)), Some(root)) => plugin_dir(root, plugin_root.as_deref(), rel),
-            _ => None,
-        };
-        let mut contents = dir.as_deref().map(inspect_dir).unwrap_or_default();
-        // a marketplace entry can carry hooks and servers inline, whatever the folder holds
-        contents.hooks |= plugin.contains_key("hooks");
-        contents.mcp_servers |= plugin.contains_key("mcpServers");
-        hits.push(Inspected {
-            name: name.to_string(),
-            marketplace: market.to_string(),
-            inspectable: dir.is_some(),
-            contents,
-        });
+        }
+        if let Some(mut found) = sum {
+            found.duplicate = entries.len() > 1;
+            hits.push(found);
+        }
     }
     match hits.len() {
         0 => Err(fail(
@@ -869,9 +1275,17 @@ fn scope_of(args: &Args) -> &'static str {
 
 fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
     let spec = one_pack(args, "attach")?;
+    if is_ours(&spec) {
+        return Err(fail(
+            2,
+            "attach refuses anthology's own plugins: they are not skill packs",
+        ));
+    }
     let top = ctx.git_top("attach")?;
     let pack = look_up(ctx, &spec)?;
-    if pack.needs_confirmation() && !args.yes {
+    // a digest that was given must match what is inspected now; one that is needed must be given
+    let confirmed = args.confirm.as_deref() == Some(pack.digest().as_str());
+    if (pack.needs_confirmation() || args.confirm.is_some()) && !confirmed {
         let mut pairs = pack.pairs();
         pairs.push(("confirm", text(CONFIRM)));
         return Err(Fail {
@@ -891,6 +1305,8 @@ fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
         ("skills", skills_value(&c.skills)),
         ("hooks", Value::Bool(c.hooks)),
         ("mcp_servers", Value::Bool(c.mcp_servers)),
+        ("dependencies", strings_value(&c.dependencies)),
+        ("runs_code", strings_value(&c.runs_code)),
         ("note", text(RELOAD_NOTE)),
     ]))
 }
@@ -952,7 +1368,7 @@ fn run(argv: &[String], cwd: &Path, deps: &PackDeps<'_>) -> Result<Value, Fail> 
         "list" => list(&ctx, &parse(rest, &[])?),
         "find" => find(&ctx, &parse(rest, &[])?),
         "inspect" => inspect(&ctx, &parse(rest, &[])?),
-        "attach" => attach(&ctx, &parse(rest, &["--just-me", "--yes"])?),
+        "attach" => attach(&ctx, &parse(rest, &["--just-me", "--confirm"])?),
         "detach" => detach(&ctx, &parse(rest, &["--just-me"])?),
         other => Err(fail(
             2,
