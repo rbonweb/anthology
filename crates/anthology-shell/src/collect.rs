@@ -1428,9 +1428,6 @@ fn syntax_check(entry: &Entry) -> bool {
 fn run_words(entry: &Entry) -> &[String] {
     let args = entry.args.as_slice();
     let prog = entry.prog.as_str();
-    if syntax_check(entry) {
-        return &[];
-    }
     if SHELLS.contains(&prog) {
         let parsed = shell_parse(prog, args, 0);
         if parsed.mode == ShellMode::File {
@@ -2144,9 +2141,28 @@ impl<'a> Ctx<'a> {
             .filter(|r| writes_file(r))
             .map(|r| r.target.as_str())
             .collect();
+        // audit 2 (L): a syntax check runs nothing, unless the name `bash` may be bound to something else in this
+        // command (`PATH=.:$PATH`, `hash -p`, an alias, a trap or a file written under the shell's own name)
+        let rebinding = || {
+            entries.iter().any(|&e| {
+                self.entries[e].raw.iter().any(|w| {
+                    w.contains("PATH")
+                        || matches!(
+                            w.as_str(),
+                            "hash" | "alias" | "enable" | "trap" | "eval" | "function" | "emulate"
+                        )
+                })
+            }) || written
+                .iter()
+                .any(|t| SHELLS.contains(&prog_name(t).as_str()))
+        };
         !written.is_empty()
             && consumers.iter().any(|&c| {
-                run_words(&self.entries[c])
+                let entry = &self.entries[c];
+                if syntax_check(entry) && !rebinding() {
+                    return false;
+                }
+                run_words(entry)
                     .iter()
                     .any(|a| written.contains(a.as_str()))
             })

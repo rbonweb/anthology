@@ -240,6 +240,12 @@ fn a_shell_that_runs_a_written_script_still_blocks_beside_a_syntax_check() {
         "printf 'ls\\n' > s.sh; fish -n s.sh",
         "printf 'ls\\n' > s.sh; ksh -n s.sh",
         "printf 'ls\\n' > s.sh; BASH -n s.sh",
+        // the name `bash` bound to something else in the same command
+        "printf 'ls\\n' > s.sh; printf 'sh s.sh\\n' > bash; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; export PATH=.:/usr/bin; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; hash -p ./x bash; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; alias bash=./x; bash -n s.sh",
+        "printf 'ls\\n' > s.sh; trap 'sh s.sh' DEBUG; bash -n s.sh",
         "printf 'ls\\n' > s.sh; bash -n < s.sh; bash s.sh",
     ]);
 }
