@@ -20,7 +20,10 @@ fn mod_marker() -> String {
 #[test]
 fn quiet_check_marker_in_large_builds_is_the_constant_in_quietcheck() {
     let marker = mod_marker();
-    assert_eq!(marker, "[anthology:quiet-check]", "{MOD}: the marker changed; update the skill, docs/mods.md and this pin together");
+    assert_eq!(
+        marker, "[anthology:quiet-check]",
+        "{MOD}: the marker changed; update the skill, docs/mods.md and this pin together"
+    );
     let skill = repo::read(SKILL);
     assert!(
         skill.contains(&format!("the marker `{marker}`")),
@@ -31,6 +34,12 @@ fn quiet_check_marker_in_large_builds_is_the_constant_in_quietcheck() {
 #[test]
 fn large_builds_arms_the_check_with_a_recurring_cron_never_a_wakeup() {
     let skill = repo::read(SKILL);
-    assert!(skill.contains("recurring ~10-minute check (CronCreate)"), "{SKILL}: the check is a recurring CronCreate");
-    assert!(skill.contains("Never use ScheduleWakeup or a dynamic `/loop`"), "{SKILL}: no ScheduleWakeup or dynamic /loop");
+    assert!(
+        skill.contains("recurring ~10-minute check (CronCreate)"),
+        "{SKILL}: the check is a recurring CronCreate"
+    );
+    assert!(
+        skill.contains("Never use ScheduleWakeup or a dynamic `/loop`"),
+        "{SKILL}: no ScheduleWakeup or dynamic /loop"
+    );
 }

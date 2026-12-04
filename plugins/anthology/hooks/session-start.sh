@@ -23,7 +23,7 @@ trap anth_load_failed EXIT
 # After a compact or a resume the host re-attaches each skill the lead invoked as it was when first
 # invoked, which can be older than the installed plugin. This line is JSON-safe (ASCII, no quote or
 # backslash but the two \n escapes) so it can be spliced into the binary's line.
-ANTH_REINVOKE_HINT='Anthology: this session was compacted or resumed, so a skill you invoked earlier may be an older copy than the installed plugin. Re-invoke anthology:large-builds now, and any other skill you are still using, before you rely on its rules.\n\n'
+ANTH_REINVOKE_HINT='Anthology: this session was compacted or resumed, and a skill copy attached before that can be older than the installed plugin. Re-invoke the skills you were using (large-builds if you used it) before you rely on their rules.\n\n'
 # anth_reinvoke INPUT: true when the hook input says source compact or resume and names no
 # agent_id (a subagent after its own compact gets the short subagent context, not the lead's).
 # A quote inside a JSON string is escaped, so a path or a name cannot spell these keys.
