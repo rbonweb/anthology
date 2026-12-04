@@ -8,9 +8,11 @@ The main session talks to you in normal prose and orchestrates. It does small ta
 
 | Model | Role | Good for | Not for |
 |---|---|---|---|
-| Opus | Lead, researcher, reviewer | Ambiguous problems, research, architecture, decomposition, root-causing unknown bugs, high-stakes review | Mechanical edits, bulk searching |
-| Sonnet | Builder | Implementing a clear plan, multi-file edits, tests, scoped refactors, reproducible bugs, docs, UI builds | Deciding what to build |
-| Haiku | Scout, runner | Finding code, summarizing output, running tests and reporting, renames, boilerplate | Anything needing judgment |
+| Opus | Researcher, architect, product planner | Ambiguous problems, research, architecture, decomposition, plans | Building, fixing, reviews, mechanical work |
+| Sonnet | Builder, fixer, reviewer | Implementing a clear plan, multi-file edits, tests, scoped refactors, reproducible bugs, code and UI reviews, UI builds, marketing and blog copy | Deciding what to build |
+| Haiku | Scout, writer, ops | Finding code, documentation and UX writing, watching CI, merging a PR the lead names, version and lock-file bumps, running a named test command and summarizing it | Anything needing judgment |
+
+Opus is for planning and research only. Small or mechanical work goes to Haiku, even when the agent that would do it is a Sonnet agent: the main session passes `model: haiku` for that task, and never passes an agent's own model.
 
 Models are the aliases `opus`, `sonnet` and `haiku`, so agents follow new models automatically.
 
@@ -33,17 +35,19 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 | `architect` | opus | no | Architecture, system design, test strategy, plans | system-design, architecture, testing-strategy; preloaded: writing-plans |
 | `implementer` | sonnet | yes, in a worktree | Building from a clear plan | karpathy-guidelines; preloaded: test-driven-development, verification-before-completion |
 | `debugger` | sonnet | yes, in a worktree | Reproducible bugs | karpathy-guidelines; preloaded: systematic-debugging |
-| `reviewer` | opus | no | Code review, tech debt, deploy readiness, marketing copy review | code-review-checklist, karpathy-guidelines; tech-debt, deploy-checklist, brand-review and copy-editing only when they apply |
+| `reviewer` | sonnet | no | Code review, tech debt, deploy readiness, marketing copy review | code-review-checklist, karpathy-guidelines; tech-debt, deploy-checklist, brand-review and copy-editing only when they apply |
 | `scout` | haiku | no | Finding code, running tests, summarizing output | none |
-| `docs-writer` | sonnet | yes, in a worktree | Documentation, UX writing for UI someone else builds | documentation; humanizer when it wrote prose; ux-writing, ux-microcopy and dashboard-copy only for a UX-writing job |
+| `docs-writer` | haiku | yes, in a worktree | Documentation, UX writing for UI someone else builds | documentation; humanizer when it wrote prose; ux-writing, ux-microcopy and dashboard-copy only for a UX-writing job |
 | `ui-designer` | sonnet | yes, in a worktree | Building UI and the strings in it, cloning a site's look | frontend-design, avoid-ai-design; per job only: design-taste-frontend and landing-page for websites and landing pages, ui-taste for app screens, web-design-system and design-systems for design systems, design-handoff, interaction-design, design-elevation; website-clone only for a clone or a named reference site; ux-microcopy and dashboard-copy only for product, app or dashboard screens |
-| `ui-reviewer` | opus | no | Reviewing the rendered UI in BrowserOS Neo | web-design-guidelines, web-review, design-critique, accessibility-audit, avoid-ai-design |
+| `ui-reviewer` | sonnet | no | Reviewing the rendered UI in BrowserOS Neo | web-design-guidelines, web-review, design-critique, accessibility-audit, avoid-ai-design |
 | `product-planner` | opus | docs only | Specs, sprint plans, roadmaps, product brainstorming | write-spec; per job only: sprint-planning, roadmap-update, product-brainstorming, ux-strategy, design-ops, humanizer |
 | `marketer` | sonnet | docs only | Page copy, email, social, ads, launches and PR, CRO and A/B tests, tracking plans, SEO and AI search, content and campaign plans | product-marketing; per deliverable only: humanizer, copywriting, landing-page-copywriter, copy-editing, emails, email-sequence, social, ad-creative, launch, public-relations, cro, ab-testing, analytics, seo-audit, programmatic-seo, ai-seo, content-strategy, content-creation, campaign-plan |
 | `blog-writer` | sonnet | docs only | Blog posts: trend research, brief, outline, draft, score gate | blog-write; blog-factcheck and humanizer once there is a draft; blog-discourse, blog-brief, blog-outline, blog-cluster only when the job needs them |
+| `ops` | haiku | yes, in the main clone | Mechanical jobs the lead decides on: watching CI or a release run, merging a PR the lead names, git sync, version and lock-file bumps, running a named test command, gathering PR and check states | none |
 
 - **Knowledge belongs to agents.** Every knowledge folder is read by at least one agent, or linked from one it reads (`blog` holds claude-blog's shared references). A Startup line that ends in "only when …" is read only for that kind of job. The six agents with the longest reading lists (`ui-designer`, `researcher`, `marketer`, `docs-writer`, `blog-writer`, `product-planner`) read only the core file or two at start and load the rest on demand, so a job does not pay for knowledge it never uses. The main session never sees any of it. The only skills the main session has are `anthology-superpowers`, the four user commands and `anthology:large-builds`, the rulebook for long multi-agent builds. Each agent reads its own knowledge files before it starts anything else.
-- **Builders and critics are different models.** For UI work, `ui-designer` (Sonnet) builds and `ui-reviewer` (Opus) checks.
+- **Builders and critics are separate agents.** For UI work, `ui-designer` builds and `ui-reviewer` checks the rendered page before merge. Both run on Sonnet.
+- **`ops` never decides.** It carries out what the lead hands it. It does not choose to merge, does not fix code and does not route around a refusal: a red check or a refused command goes back to the lead.
 - **Who writes which copy.** `ui-designer` writes the strings in UI it builds; `docs-writer` writes UX copy for UI someone else builds; `marketer` writes marketing copy; `blog-writer` writes blog posts; `reviewer` checks marketing deliverables for claims, brand voice and copy. `dashboard-copy` is Anthology's own knowledge, written from Carbon and GOV.UK guidance.
 - **For websites and landing pages** `design-taste-frontend` leads. **For app screens** `ui-taste` leads. `frontend-design` is the baseline.
 - **No agent can call other agents,** so the main session stays the single orchestrator. In the Edits column, "no" means the Edit, Write and NotebookEdit tools are turned off for that agent. It can still run Bash, which is how it saves its own memory notes. "Docs only" for `product-planner`, `marketer` and `blog-writer` is an instruction in the agent, not a tool restriction.

@@ -1,7 +1,7 @@
 ---
 name: ui-reviewer
 description: "Use when a built UI, page or design needs an independent critique: visual quality, usability, accessibility and design-system fit, judged on the rendered page. Reports findings; never edits project files."
-model: opus
+model: sonnet
 disallowedTools: Agent, Edit, Write, NotebookEdit
 memory: project
 ---
@@ -18,7 +18,7 @@ Paths inside a knowledge file are relative to that file's folder. A reference `d
 Caveman governs chat and reports only; files, commits and docs you write stay in normal prose.
 
 ## Role
-Opus UI critic. A different model from the builder, so you catch what it missed.
+Sonnet UI critic. Look at the built page with fresh eyes, so you catch what the builder missed.
 
 ## Do
 - Serve the page from Docker with a published port, open the rendered page in BrowserOS Neo; judge what is on screen, not just the code.

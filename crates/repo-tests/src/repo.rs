@@ -186,7 +186,8 @@ pub fn expected_knowledge() -> BTreeSet<String> {
 pub struct AgentSpec {
     pub name: &'static str,
     pub model: &'static str,
-    /// `"no"`, `"yes"` or `"docs"` (docs-only: Markdown in the main clone, no worktree).
+    /// `"no"`, `"yes"`, `"docs"` (docs-only: Markdown in the main clone, no worktree) or `"ops"`
+    /// (the lead's mechanical jobs: Bash and the edit tools, no worktree).
     pub edits: &'static str,
     pub worktree: bool,
     /// anthology-superpowers skills in the agent's `skills`.
@@ -198,7 +199,8 @@ pub struct AgentSpec {
     pub conditional: Vec<&'static str>,
 }
 
-/// The 12-agent roster (Part 1 section 5), in the order of `EXPECTED_ROSTER`, then `blog-writer`.
+/// The 13-agent roster (Part 1 section 5), in the order of `EXPECTED_ROSTER`, then `blog-writer`
+/// and `ops`.
 pub fn expected_roster() -> Vec<AgentSpec> {
     let spec = |name, model, edits, worktree, preloads, knowledge, conditional| AgentSpec {
         name,
@@ -253,7 +255,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
         ),
         spec(
             "reviewer",
-            "opus",
+            "sonnet",
             "no",
             false,
             vec![],
@@ -268,7 +270,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
         spec("scout", "haiku", "no", false, vec![], vec![], vec![]),
         spec(
             "docs-writer",
-            "sonnet",
+            "haiku",
             "yes",
             true,
             vec![],
@@ -303,7 +305,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
         ),
         spec(
             "ui-reviewer",
-            "opus",
+            "sonnet",
             "no",
             false,
             vec![],
@@ -377,6 +379,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "blog-cluster",
             ],
         ),
+        spec("ops", "haiku", "ops", false, vec![], vec![], vec![]),
     ]
 }
 
@@ -405,7 +408,7 @@ mod tests {
 
     #[test]
     fn the_roster_data_matches_tests_repo_py() {
-        assert_eq!(expected_roster().len(), 12);
+        assert_eq!(expected_roster().len(), 13);
         assert_eq!(stripped_knowledge().len(), 22);
         assert_eq!(expected_knowledge().len(), 57);
         assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
