@@ -23,11 +23,18 @@ The machine holds no GitHub token. A runner has only its own registration, in a 
 
 ## What runs where
 
-On the dedicated runner (`DEDICATED` in `ci_runner.rs`): `rust-test-linux-shard`, `rust-lint`, `ledger`, `shims-distros`, `startup-budget` and `atl-test`. These build or test Rust in the pinned image and are the long ones, so they gain from the warm caches.
+The routing is a hybrid, so that no job waits for a slot and CI is not slower than all-hosted. On the dedicated runner (`DEDICATED` and `DEDICATED_SHARDS` in `ci_runner.rs`):
+
+- `ledger`, `startup-budget` and `shims-distros`, where it measured at least as fast as GitHub.
+- `atl-test`, which needs the host sysctl below.
+- Four of the eight Linux shards: `plain-rest-2`, `all-rest-2`, `plain-rest-3` and `all-rest-3`, the lightest four. The other four (`plain-rest-1`, `all-rest-1`, `plain-replay` and `all-replay`) run on GitHub-hosted runners, in parallel with them. The list is in the `runs-on` of `rust-test-linux-shard` in `ci.yml`; a shard name that is not listed is hosted.
+
+Why not all of it: the machine has 16 vCPUs at 2.1 GHz, about four GitHub-hosted runners, and a full run has eight shards that GitHub runs at once. In the full run measured with four runners (shards on 4 CPUs each) the shards took 6.3 to 13.2 minutes against 3.1 to 8.4 on GitHub, `rust-lint` 98 s against 81 s, and the Linux gate finished 33.6 minutes after the run began. `ledger` (160 s against 212 s), `startup-budget` (111 s against 120 s) and `shims-distros` (224 s against 228 s) were as fast or faster.
 
 On GitHub-hosted runners:
 
 - `route`, `rust-scope` and the two gates `rust-test-linux` and `rust-test-macos`.
+- `rust-lint` (98 s on the dedicated runner, 81 s on GitHub) and the other four Linux shards.
 - The macOS jobs.
 - `plugin-validate`, `gitleaks` and `shellcheck`.
 - The short jobs `version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods` and `deny`. Each takes about a minute on GitHub, off the critical path, and on the dedicated runner would only take a slot from a shard.

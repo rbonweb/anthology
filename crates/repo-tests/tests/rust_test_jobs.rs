@@ -664,14 +664,12 @@ fn the_scope_job_reads_the_pull_request_range_and_labels() {
     assert_eq!(checkout["with"]["fetch-depth"].as_i64(), Some(0));
 }
 
-/// The runner of a job that takes the answer of the `route` job (ci_runner.rs holds the rule).
-const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
-
 /// A shard job: gated on a scope output, with its matrix read from another. `runner` is the
-/// `runs-on` text; a routed job also needs the `route` job.
+/// `runs-on` text; a job that does not run on a macOS label also needs the `route` job (the
+/// Linux shards take the route answer for the shards ci_runner.rs lists, which pins the text).
 fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &str) -> Yaml {
     let job = job(name);
-    if runner == ROUTED {
+    if runner != "macos-15" {
         assert_eq!(
             yaml::strings(&job["needs"]),
             ["route", "rust-scope"],
@@ -706,7 +704,15 @@ fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &s
 
 #[test]
 fn the_linux_shards_come_from_the_scope_matrix() {
-    let job = check_shard_job("rust-test-linux-shard", ROUTED, "run_linux", "linux_matrix");
+    let runner = job("rust-test-linux-shard")["runs-on"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        runner.starts_with("${{ contains(fromJSON('[") && runner.contains("needs.route.outputs.runner"),
+        "{runner}"
+    );
+    let job = check_shard_job("rust-test-linux-shard", &runner, "run_linux", "linux_matrix");
     let run = r#"ci/jobs/rust-test-linux.sh "$FEATURES" "$PART""#;
     let step = step_running(&job, run);
     for (key, axis) in [

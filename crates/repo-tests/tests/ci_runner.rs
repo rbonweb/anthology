@@ -24,21 +24,30 @@ const DEDICATED_JSON: &str = r#"["self-hosted","linux","x64","anthology"]"#;
 const HOSTED_JSON: &str = r#""ubuntu-latest""#;
 const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
 
-/// The jobs of ci.yml that take the route job's answer: the ones that build Rust in the pinned
-/// image and gain from the warm caches. The rest stay on a GitHub-hosted label on purpose:
-/// - the short ones (`version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods`, `deny`)
-///   cost a minute on GitHub, off the critical path, and would only take one of two runner slots;
-/// - the macOS ones cannot run on Linux;
-/// - `cli-syntax` and `fuzz-build` run cargo, rustup and npm on the host, which the runner image
-///   does not carry.
+/// The Linux shards that run on the dedicated runner. The other four run on GitHub-hosted runners,
+/// so no shard waits for a slot: four runners take four shards (and the other dedicated jobs), and
+/// GitHub takes the rest in parallel. The four are the ones the measured run found lightest.
+const DEDICATED_SHARDS: [&str; 4] = ["plain-rest-2", "all-rest-2", "plain-rest-3", "all-rest-3"];
+
+/// The `runs-on` of `rust-test-linux-shard`: the route answer for a shard in `DEDICATED_SHARDS`,
+/// a hosted label for every other shard (so a shard name nobody listed is hosted).
+const SHARD_RUNS_ON: &str = "${{ contains(fromJSON('[\"plain-rest-2\",\"all-rest-2\",\"plain-rest-3\",\"all-rest-3\"]'), matrix.name) && fromJSON(needs.route.outputs.runner) || 'ubuntu-latest' }}";
+
+/// The jobs of ci.yml that take the route job's answer. Only where the dedicated runner measured
+/// at least as fast as GitHub (docs/ci-runners.md has the numbers):
+/// - `ledger`, `startup-budget` and `shims-distros`;
+/// - `atl-test`, since the machine sets `net.core.fb_tunnels_only_for_init_net=2`: without it a
+///   container with no network holds tunnel devices besides `lo`, and `scripts/atl-net-test.sh`
+///   fails;
+/// - four of the eight Linux shards (`DEDICATED_SHARDS`).
 ///
-/// `atl-test` is here since the machine sets `net.core.fb_tunnels_only_for_init_net=2`
-/// (docs/ci-runners.md): without it a container with no network holds tunnel devices besides `lo`,
-/// and `scripts/atl-net-test.sh` fails.
-const DEDICATED: [&str; 6] = [
+/// The rest stay on a GitHub-hosted label on purpose: `rust-lint` (98 s against 81 s), the short
+/// ones (`version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods`, `deny`), the macOS
+/// ones, and `cli-syntax` and `fuzz-build`, which run cargo, rustup and npm on the host, which the
+/// runner image does not carry.
+const DEDICATED: [&str; 5] = [
     "startup-budget",
     "atl-test",
-    "rust-lint",
     "rust-test-linux-shard",
     "shims-distros",
     "ledger",
@@ -216,7 +225,7 @@ fn a_job_runs_on_a_hosted_label_or_on_the_route_answer_and_nothing_else() {
     for (name, job) in jobs {
         let name = name.as_str().unwrap();
         let runs_on = text(job, "runs-on");
-        if runs_on == ROUTED {
+        if runs_on == ROUTED || runs_on == SHARD_RUNS_ON {
             routed.insert(name.to_string());
             let needs = yaml::strings(&job["needs"]);
             let direct = job["needs"].as_str() == Some("route");
@@ -233,6 +242,43 @@ fn a_job_runs_on_a_hosted_label_or_on_the_route_answer_and_nothing_else() {
     }
     let want: BTreeSet<String> = DEDICATED.iter().map(|s| s.to_string()).collect();
     assert_eq!(routed, want);
+}
+
+#[test]
+fn exactly_four_of_the_eight_shards_run_on_the_dedicated_runner_and_the_rest_on_github() {
+    let job = &ci()["jobs"]["rust-test-linux-shard"];
+    assert_eq!(text(job, "runs-on"), SHARD_RUNS_ON);
+    // The names are the ones rust-scope.sh gives a full run: `<features>-rest-<n>` and
+    // `<features>-replay`, for plain and all.
+    let all: BTreeSet<String> = ["plain", "all"]
+        .iter()
+        .flat_map(|f| {
+            ["rest-1", "rest-2", "rest-3", "replay"]
+                .iter()
+                .map(move |p| format!("{f}-{p}"))
+        })
+        .collect();
+    assert_eq!(all.len(), 8);
+    let dedicated: BTreeSet<String> = DEDICATED_SHARDS.iter().map(|s| s.to_string()).collect();
+    assert_eq!(dedicated.len(), 4, "four distinct shards");
+    assert!(dedicated.is_subset(&all), "{dedicated:?}");
+    // The list in the expression is the list the test names, in the same order.
+    let list = format!(
+        "[{}]",
+        DEDICATED_SHARDS
+            .iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(SHARD_RUNS_ON.contains(&format!("fromJSON('{list}')")));
+    // The shard job needs `route` like every routed job, and a shard that is not listed (or a
+    // route answer that says hosted) lands on a hosted label, never on the dedicated one.
+    assert!(
+        yaml::strings(&job["needs"]).contains(&"route".to_string()),
+        "{job:?}"
+    );
+    assert!(SHARD_RUNS_ON.ends_with("|| 'ubuntu-latest' }}"));
 }
 
 #[test]

@@ -23,10 +23,11 @@ concurrency:
 # change to the test machinery run every job. gitleaks, deny and shellcheck run on every pull
 # request. A job skipped by scope shows as skipped, which a required check accepts.
 #
-# Where a job runs: the jobs that build or test Rust through the pinned image use the answer of the
-# `route` job (`runs-on: fromJSON(needs.route.outputs.runner)`): the dedicated runner for a push or
-# a pull request from a branch of this repository, GitHub-hosted for everything else. The rest stay
-# on a GitHub-hosted label. docs/ci-runners.md has the rule, and the switch back to GitHub-hosted.
+# Where a job runs: a few jobs (ledger, startup-budget, shims-distros, atl-test and four of the
+# eight Linux shards) use the answer of the `route` job (`fromJSON(needs.route.outputs.runner)`):
+# the dedicated runner for a push or a pull request from a branch of this repository, GitHub-hosted
+# for everything else. The rest stay on a GitHub-hosted label. docs/ci-runners.md has the rule, the
+# measured numbers behind the split, and the switch back to GitHub-hosted.
 jobs:
   route:
     # ci/jobs/route.sh is the only place that decides (and the only file that names the runner's
@@ -251,9 +252,9 @@ jobs:
   rust-lint:
     # cargo fmt --check and clippy -D warnings, in the pinned Rust image. Reads Rust files only:
     # the crates and the fuzz targets.
-    needs: [route, rust-scope]
+    needs: rust-scope
     if: contains(needs.rust-scope.outputs.jobs, ',rust-lint,')
-    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -304,7 +305,10 @@ jobs:
     name: rust-test-linux-shard (${{ matrix.name }})
     needs: [route, rust-scope]
     if: needs.rust-scope.outputs.run_linux == 'true'
-    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    # Four of the eight shards run on the dedicated runner and four on GitHub-hosted runners, so
+    # no shard waits for a runner slot: the lightest four go to the dedicated runner (the route
+    # answer), every other shard to a hosted label. A shard name nobody lists is hosted.
+    runs-on: ${{ contains(fromJSON('["plain-rest-2","all-rest-2","plain-rest-3","all-rest-3"]'), matrix.name) && fromJSON(needs.route.outputs.runner) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
