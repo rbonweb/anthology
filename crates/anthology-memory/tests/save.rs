@@ -906,13 +906,26 @@ mod approval {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(
             &file,
-            format!("{{\"repos\": {{\"{key}\": {{\"approved\": \"2026-01-01\"}}}}, \"version\": 1}}\n"),
+            format!(
+                "{{\"repos\": {{\"{key}\": {{\"approved\": \"2026-01-01\"}}}}, \"version\": 1}}\n"
+            ),
         )
         .unwrap();
         assert!(c.ignored(AGENT_NOTE));
         ok(c.run(&[
-            "save", "--agent", "scout", "--type", "feedback", "--slug", "two", "--name", "Two",
-            "--description", "Two", "--body", "Two.",
+            "save",
+            "--agent",
+            "scout",
+            "--type",
+            "feedback",
+            "--slug",
+            "two",
+            "--name",
+            "Two",
+            "--description",
+            "Two",
+            "--body",
+            "Two.",
         ]));
         assert!(!c.ignored(AGENT_NOTE));
         assert!(!exclude(&c).contains("agent-memory"));
@@ -925,7 +938,8 @@ mod approval {
         }
         let c = Case::unapproved();
         let path = c.repo.join(".git/info/exclude");
-        let note = "# anthology: agent notes stay out of git until /anthology:setup approves this repo";
+        let note =
+            "# anthology: agent notes stay out of git until /anthology:setup approves this repo";
         assert_eq!(note, anthology_memory::approve::AGENT_EXCLUDE_NOTE);
         // the user's own copy of the pattern, our pair, another user copy, a line that is not UTF-8
         let mut text = b"/.claude/agent-memory/\n".to_vec();

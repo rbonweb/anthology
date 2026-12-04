@@ -519,7 +519,10 @@ mod info_rule {
         }
         let case = MemCase::new();
         let root = case.make_repo("repo", None);
-        let crlf = format!("*.png binary\r\n{}\r\n{}\r\n", UNION_LINES[0], UNION_LINES[1]);
+        let crlf = format!(
+            "*.png binary\r\n{}\r\n{}\r\n",
+            UNION_LINES[0], UNION_LINES[1]
+        );
         fs::write(info(&root), &crlf).unwrap();
         save(&case, &root, "a");
         assert_eq!(fs::read_to_string(info(&root)).unwrap(), crlf);
