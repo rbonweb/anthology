@@ -40,6 +40,22 @@ Read this before the first task of a large or long build (many tasks, several ag
   setting nobody asked for, or one that injects behavior, is listed for
   approval, never applied. Why: an unasked setting and an over-scoped brief
   both changed what the owner had not agreed to.
+- Do only what was asked: no unasked tasks, no host installs, and no change
+  to live infrastructure (DNS, production, live servers, payment settings)
+  unless the owner asked for that exact change. Propose it instead. Why: a
+  lead that started a toolchain install and a build nobody asked for was
+  reversed by the owner three times in 25 minutes, and production DNS and
+  tunnel changes went ahead without a checkpoint.
+- Heavy work (builds, tests, releases) runs where the user's notes say it
+  runs. Read them before the first build. With no notes, run it locally.
+  Why: a release and a 43-minute test run went to the owner's own machine
+  although the owner's notes named build servers, and the owner had to say so
+  again.
+- Before calling a PR ready or merging it, check whether its base moved. If
+  it did, bring the PR up to date with the base (merge or rebase, as the
+  repo does it) and say so. Why: the owner had to ask for "pull main and
+  rebase" about 11 times, and each late rebase restarted a conflict fix and a
+  CI cycle.
 - An interim notice that an agent is "waiting on its own background work"
   needs no reply and no action. Why: the agent is still working, and a
   reply only adds noise.
@@ -72,6 +88,11 @@ Read this before the first task of a large or long build (many tasks, several ag
   that says what is running and what comes next. The one exception is the
   10-minute check when nothing changed (see "Status reports for humans").
   Why: after a silent turn the owner cannot tell a long step from a stall.
+- Never end a turn with work waiting and nothing to wake the lead. While
+  waiting on CI, a deploy or any step that needs no owner, keep a background
+  watcher or a timed check running. Startable work never waits on a report.
+  Why: a turn that ends with waiting work and no wake-up leaves the run
+  stalled until the owner notices.
 - Run `scripts/release.sh` in the background, and never pipe it into `tail`.
   Why: a pipe hides the script's exit status and its output until it ends.
 - Before cutting a bin tag, run `scripts/dev.sh lock check-fresh`. Why:
@@ -86,11 +107,13 @@ Read this before the first task of a large or long build (many tasks, several ag
 - When the session starts outside a repo, keep the shell in the target repo
   for every command. Why: setup and the repo's own rules apply only to a
   shell inside the repo.
-- Before dispatching any worktree agent, `cd` the lead's shell into the
-  target repo with a literal path. When the lead works across several repos,
-  name the repo in the brief. Why: a worktree agent gets a worktree of
-  whatever repo the lead's shell is in, and a docs agent landed in the wrong
-  repo seven times in three sessions.
+- The lead's own step, before dispatching any worktree agent: `cd` the
+  lead's shell into the target repo with a literal path. It is not an
+  instruction to the agent. When the lead works across several repos, name
+  the repo in the brief. An agent that edits no repo files needs no
+  worktree. Why: a worktree agent gets a worktree of whatever repo the
+  lead's shell is in, and a docs agent landed in the wrong repo seven times
+  in three sessions.
 - Append to ledgers with Edit, never a shell redirect. Why: a redirect
   append can be refused in a worktree, and Edit shows exactly what changed.
 
@@ -132,10 +155,19 @@ Read this before the first task of a large or long build (many tasks, several ag
 - Run `anthology-mem search <topic>` before saving; update a matching note
   with `--replace` instead of adding a duplicate. Why: duplicates bury the
   one true note.
+- Commit `.claude/agent-memory/` only in a repo the owner approved in
+  `/anthology:setup`. A commit that holds only notes says `[skip ci]`. Why:
+  a notes-only push to main created a tag and a public release, and notes
+  from an unapproved repo shipped in a public package.
 
 ## Long runs
 
 - Set a recurring ~10-minute check (CronCreate) at the start of a long run, and delete it (CronDelete) when the run ends. Word its prompt: "When nothing changed, send no message at all."
+- At the start, ask the owner once which actions the lead may take alone
+  (merge, tag, release, push, repo settings) and record the answer in the
+  ledger. Then take those actions without handing the steps back. Why: in
+  three sessions the owner had to say "do it yourself" nine times about
+  merges and releases.
 
 ## Start early
 
@@ -320,10 +352,12 @@ Read this before the first task of a large or long build (many tasks, several ag
   the fix is `gh auth setup-git`, which makes git use the GitHub CLI's
   login. Why: one command is a quick yes or no; a vague report stalls.
 - When the owner already approved the refused action in plain words (for
-  example "raise the PR"), give the owner the one command right away, then keep
-  working on everything else. Never sit idle waiting for the answer. Why: a
-  lead that stopped to ask about a push the owner had already ordered idled
-  for 48 minutes, and a second one for 70.
+  example "raise the PR") or at kickoff, and the host still refused it, ask
+  once for the allow rule or the permission to add, and name it. Keep
+  everything else moving. Never hand the owner a list of steps the lead was
+  allowed to do, and never sit idle waiting for the answer. Why: a lead that
+  stopped to ask about a push the owner had already ordered idled for 48
+  minutes, and a second one for 70.
 
 ## Status reports for humans
 
