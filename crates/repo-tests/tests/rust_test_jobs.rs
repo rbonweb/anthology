@@ -790,11 +790,7 @@ fn atl_test_macos_runs_for_a_change_to_atl_itself() {
 fn atl_test_and_fuzz_build_run_only_when_their_inputs_changed() {
     for (name, output) in [("atl-test", "atl"), ("fuzz-build", "fuzz")] {
         let job = job(name);
-        assert_eq!(
-            yaml::strings(&job["needs"]),
-            ["route", "rust-scope"],
-            "{name}"
-        );
+        assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
         assert_eq!(
             text(&job, "if"),
             format!("needs.rust-scope.outputs.{output} == 'true'"),

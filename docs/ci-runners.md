@@ -21,11 +21,19 @@ The machine holds no GitHub token. A runner has only its own registration, in a 
 
 ## What runs where
 
-On the dedicated runner (`DEDICATED` in `ci_runner.rs`): `vendor-check`, `version-bump`, `memory-diff`, `startup-budget`, `mods`, `atl-test`, `rust-lint`, `rust-test-linux-shard`, `deny`, `shims-distros`, `ledger`, `fuzz-build` and `lock-fresh`. These build or test Rust through the pinned image, so they gain from the warm caches.
+On the dedicated runner (`DEDICATED` in `ci_runner.rs`): `rust-test-linux-shard`, `rust-lint`, `ledger`, `shims-distros` and `startup-budget`. These build or test Rust in the pinned image and are the long ones, so they gain from the warm caches.
 
-On GitHub-hosted runners: `route`, `rust-scope`, the two gates `rust-test-linux` and `rust-test-macos`, the macOS jobs, `plugin-validate`, `cli-syntax` (it runs cargo and npm on the host, which the runner image does not carry), `gitleaks` and `shellcheck`. The quick ones would only queue behind long jobs on two runners. The release, scheduled and manual workflows stay hosted too.
+On GitHub-hosted runners:
 
-Moving a job is a one-line change to its `runs-on` plus the `DEDICATED` list in the test.
+- `route`, `rust-scope` and the two gates `rust-test-linux` and `rust-test-macos`.
+- The macOS jobs.
+- `plugin-validate`, `gitleaks` and `shellcheck`.
+- The short jobs `version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods` and `deny`. Each takes about a minute on GitHub, off the critical path, and on the dedicated runner would only take one of two slots from a shard.
+- `cli-syntax` and `fuzz-build`, which run cargo, rustup and npm on the host, and the runner image carries none of them.
+- `atl-test`, whose `scripts/atl-net-test.sh` expects a container with no network to hold only `lo`. The kernel of the dedicated machine adds tunnel devices to every new network namespace, so the check fails there.
+- The release, scheduled and manual workflows.
+
+Moving a job is a one-line change to its `runs-on` (and its `needs`, which gains `route`) plus the `DEDICATED` list in the test.
 
 ## The fallback switch
 

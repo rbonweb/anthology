@@ -24,24 +24,21 @@ const DEDICATED_JSON: &str = r#"["self-hosted","linux","x64","anthology"]"#;
 const HOSTED_JSON: &str = r#""ubuntu-latest""#;
 const ROUTED: &str = "${{ fromJSON(needs.route.outputs.runner) }}";
 
-/// The jobs of ci.yml that take the route job's answer. The rest stay on a GitHub-hosted label
-/// on purpose: the cheap ones would only queue behind long jobs on two runners, the macOS ones
-/// cannot run on Linux, and `cli-syntax` runs cargo and npm on the host, which the runner image
-/// does not carry.
-const DEDICATED: [&str; 13] = [
-    "vendor-check",
-    "version-bump",
-    "memory-diff",
+/// The jobs of ci.yml that take the route job's answer: the ones that build Rust in the pinned
+/// image and gain from the warm caches. The rest stay on a GitHub-hosted label on purpose:
+/// - the short ones (`version-bump`, `memory-diff`, `vendor-check`, `lock-fresh`, `mods`, `deny`)
+///   cost a minute on GitHub, off the critical path, and would only take one of two runner slots;
+/// - the macOS ones cannot run on Linux;
+/// - `cli-syntax` and `fuzz-build` run cargo, rustup and npm on the host, which the runner image
+///   does not carry;
+/// - `atl-test` runs `scripts/atl-net-test.sh`, which expects a container with no network to hold
+///   only `lo`, and this machine's kernel adds tunnel devices to every new network namespace.
+const DEDICATED: [&str; 5] = [
     "startup-budget",
-    "mods",
-    "atl-test",
     "rust-lint",
     "rust-test-linux-shard",
-    "deny",
     "shims-distros",
     "ledger",
-    "fuzz-build",
-    "lock-fresh",
 ];
 
 fn text<'a>(y: &'a Yaml, key: &str) -> &'a str {
