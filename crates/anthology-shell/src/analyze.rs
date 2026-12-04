@@ -45,6 +45,10 @@ pub struct Entry {
     pub code: Vec<String>,
     /// What the analysis could not see into (additive; the guard ignores it).
     pub opaque: Vec<Opaque>,
+    /// Audit 2 (L): for each word of `raw`, whether it was written only in single quotes, so no expansion
+    /// reached it (`Segment::single`). May be shorter than `raw` (a missing entry is `false`). Additive: the
+    /// guard rules ignore it; `evaluates_values` reads it.
+    pub single: Vec<bool>,
 }
 
 /// `analyze()`'s result. `groups` holds every group an entry may reference (ids unique, ascending).

@@ -66,6 +66,11 @@ pub struct Segment {
     /// reverted the digits-only exception (lead ruling Q1), since a function, a trap, an alias or a zsh
     /// expansion could always take the name of the program that was to print only digits.
     pub(crate) unseen_subst: bool,
+    /// Audit 2 (L): for each word of `tokens`, whether it was written only in single quotes (`'$m[.id]'`,
+    /// `'a''b'`): no expansion of any kind reaches it, and the quotes are gone from the text. Shorter than
+    /// `tokens` (the lenient split, an array's words): a missing entry is `false`. Never true for a word with
+    /// an unquoted, escaped or double-quoted part, an ANSI-C `$'...'` or a substitution.
+    pub(crate) single: Vec<bool>,
 }
 
 /// A pipeline's literal stdin text (heredoc bodies, here-strings).
@@ -106,6 +111,10 @@ pub(crate) struct LexInfo {
     /// reads `(-o|-x)` in a word list as a glob group that expands to one of its words, so the segments before
     /// and after a paren may be one command (`docker exec c psql -c SQL (-o|-x) '|cmd'`).
     pub(crate) parens: bool,
+    /// Audit 2 (L): a `(` after the plain reserved word `time` was read as the start of a subshell, not a glob
+    /// group (`Lexer::glob_group`). `disable -r time` and an alias for `time` make `time` a program again in
+    /// zsh, so the analysis is too complex when a command holds either (`Ctx::time_group`).
+    pub(crate) time_group: bool,
 }
 
 /// `_TooComplex`: the work budget ran out.
@@ -381,6 +390,14 @@ struct Lexer<'t, 'a> {
     /// The current group, created on first use (Python creates one per segment break; only identity matters).
     group: Option<GroupId>,
     tokens: Vec<String>,
+    /// `Segment::single` of the words in `tokens`.
+    tokens_single: Vec<bool>,
+    /// Bytes of the word being built that came from single-quoted text: the word is `Segment::single` when
+    /// every byte did.
+    single_bytes: usize,
+    /// The first word of the segment being built is the reserved word `time`, written with no quote, escape
+    /// or expansion (`glob_group`): a quoted spelling (`'time'`, `\time`) is the program `time`.
+    head_time: bool,
     redirs: Vec<Redirect>,
     cur: String,
     has_word: bool,
@@ -473,6 +490,9 @@ impl<'t, 'a> Lexer<'t, 'a> {
             out: Vec::new(),
             group: None,
             tokens: Vec::new(),
+            tokens_single: Vec::new(),
+            single_bytes: 0,
+            head_time: false,
             redirs: Vec::new(),
             cur: String::new(),
             has_word: false,
@@ -552,7 +572,15 @@ impl<'t, 'a> Lexer<'t, 'a> {
         };
         let word = std::mem::take(&mut self.cur);
         self.has_word = false;
-        self.quoted = false;
+        let was_quoted = std::mem::take(&mut self.quoted);
+        // written only in single quotes: every byte of the word came from a `'...'` group, and nothing was
+        // expanded (a `$(...)` or a `$x` adds no bytes, or bytes the count does not hold)
+        let single = std::mem::take(&mut self.single_bytes) == word.len()
+            && !word.is_empty()
+            && subs.is_empty()
+            && !param
+            && !glob
+            && expansions == 0;
         let marks = word
             .bytes()
             .filter(|b| matches!(b, b'{' | b'}' | b','))
@@ -587,6 +615,11 @@ impl<'t, 'a> Lexer<'t, 'a> {
                         prefix,
                     });
                 }
+                if self.tokens.is_empty() {
+                    // an unquoted `time` with nothing expanded or escaped in it: the reserved word
+                    self.head_time = word == "time" && !was_quoted && subs.is_empty() && !param;
+                }
+                self.tokens_single.push(single);
                 self.tokens.push(word)
             }
             Some("<<<") => {
@@ -642,9 +675,12 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 quoted_braces,
                 defines: false,
                 unseen_subst: held,
+                single: std::mem::take(&mut self.tokens_single),
             };
             self.out.push((segment, holders, held));
         }
+        self.tokens_single.clear();
+        self.head_time = false;
         if new_group {
             self.group = None;
             self.compound = false;
@@ -707,6 +743,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 defines: false,
                 // the elements' substitutions count on the assignment's own segment
                 unseen_subst: false,
+                single: Vec::new(),
             };
             self.out.push((segment, Vec::new(), false));
         }
@@ -852,6 +889,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                     self.quoted = true;
                     let j = find_from(text, i + 1, b'\'').ok_or(LexError::Unbalanced)?;
                     self.add(&text[i + 1..j]);
+                    self.single_bytes += j - (i + 1);
                     i = j + 1;
                 }
                 b'"' => {
@@ -888,6 +926,8 @@ impl<'t, 'a> Lexer<'t, 'a> {
                     self.sh.info.unproven |=
                         c == b'(' && (self.has_word || after_group) && self.glob_qualifier(i);
                     self.sh.info.unproven |= c == b'(' && self.glob_group(i);
+                    self.sh.info.time_group |=
+                        c == b'(' && !self.has_word && self.head_time && self.tokens.len() == 1;
                     self.sh.info.unproven |= c == b'('
                         && !self.has_word
                         && self.tokens.is_empty()
@@ -967,8 +1007,16 @@ impl<'t, 'a> Lexer<'t, 'a> {
     /// says no. Not in the text of a heredoc body that never closed either (`swallowed`), nor after a body that
     /// a `$(...)` reading cut (`cut`): the lexer reads that text as commands too, for the rules that block, but
     /// no zsh reading runs prose such as `EOF is (here)`, and the exact reading lexes the text again.
+    ///
+    /// Audit 2 (L): not after a segment whose only word is the reserved word `time`, written plain (`time (cmd)`,
+    /// `Segment::head_time`): bash and zsh both start a subshell there, and zsh times it. A quoted spelling
+    /// (`'time' (a|b)`, `\time (a|b)`, `ti""me (a|b)`) is the program `time` (`/usr/bin/time`) and the group its
+    /// arguments, so the check is on how the word was written, not on its text. A word before it (`A=1 time (cmd)`:
+    /// a parse error in zsh, a program in bash), another word after it (`time -p (cmd)`: zsh reads `-p` as the
+    /// program) and `disable -r time` anywhere in the command (`Ctx::time_reserved`) keep the old reading.
     fn glob_group(&self, i: usize) -> bool {
-        /// Words after which a `(` opens a subshell. Not `time`, which a quoted spelling makes a program.
+        /// Words after which a `(` opens a subshell. `time` is handled below, since a quoted spelling
+        /// makes it a program.
         const STARTS: &[&str] = &[
             "if", "then", "else", "elif", "while", "until", "do", "!", "{",
         ];
@@ -984,6 +1032,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
             && !self.cut
             && self.glob_qualifier(i)
             && !body.iter().all(|w| STARTS.contains(&w.as_str()))
+            && !(self.head_time && words.len() == 1)
             && !(words[0] == "case" && words.last().is_some_and(|w| w == "in"))
             && !(words.len() == 1 && words[0] == "for" && byte_at(self.text, i + 1) == Some(b'('))
     }
