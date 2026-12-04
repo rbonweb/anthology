@@ -351,7 +351,10 @@ mod info_rule {
         let case = MemCase::new();
         let root = case.fake_repo("plain");
         save(&case, &root, "a");
-        assert!(root.join(".claude/agent-memory/anthology-implementer/MEMORY.md").is_file());
+        assert!(
+            root.join(".claude/agent-memory/anthology-implementer/MEMORY.md")
+                .is_file()
+        );
         assert!(!root.join(AGENT_ATTRS).exists());
         assert!(!root.join(".git").exists());
     }
@@ -378,7 +381,10 @@ mod info_rule {
         let wt = linked(&case, &root, "wt");
         save(&case, &wt, "a");
         assert_eq!(fs::read_to_string(info(&root)).unwrap(), rules());
-        assert!(wt.join(".git").is_file(), "a linked worktree has a .git file");
+        assert!(
+            wt.join(".git").is_file(),
+            "a linked worktree has a .git file"
+        );
         assert!(!wt.join(AGENT_ATTRS).exists());
         // git applies it in the main checkout and in the linked worktree alike
         assert!(merge_attr(&case, &root, AGENT_INDEX).ends_with("merge: union"));

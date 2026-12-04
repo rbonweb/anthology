@@ -728,8 +728,19 @@ mod approval {
             &c.case.env,
             &wt,
             &[
-                "save", "--agent", "scout", "--type", "feedback", "--slug", "other", "--name",
-                "Other", "--description", "Other", "--body", "Other.",
+                "save",
+                "--agent",
+                "scout",
+                "--type",
+                "feedback",
+                "--slug",
+                "other",
+                "--name",
+                "Other",
+                "--description",
+                "Other",
+                "--body",
+                "Other.",
             ],
         ));
         let out = try_git(
@@ -815,7 +826,9 @@ mod approval {
         let p = ok(c.save_repo(&[]));
         let err = p.stderr_text();
         assert!(
-            err.contains("git-ignored") && err.contains(".claude/memory") && err.contains("git add -f"),
+            err.contains("git-ignored")
+                && err.contains(".claude/memory")
+                && err.contains("git add -f"),
             "{err}"
         );
         assert!(c.repo.join(REPO_NOTE).is_file());

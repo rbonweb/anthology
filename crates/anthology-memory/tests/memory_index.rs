@@ -1741,13 +1741,7 @@ mod save_cli_test {
         let mut new: Vec<&str> = new.iter().map(|k| k.as_str()).collect();
         new.sort();
         // The note and its index; the union-merge rule is in git's own folder, not the tree.
-        assert_eq!(
-            new,
-            [
-                ".claude/agent-memory/anthology-scout/MEMORY.md",
-                REL
-            ]
-        );
+        assert_eq!(new, [".claude/agent-memory/anthology-scout/MEMORY.md", REL]);
         for (k, v) in &before {
             assert_eq!(after.get(k), Some(v), "{k}");
         }
