@@ -25,6 +25,7 @@ build a feature|anthology:implementer
 fix a bug|anthology:debugger
 review, debt, deploys|anthology:reviewer
 find in code|anthology:scout
+watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops
 docs, UX writing|anthology:docs-writer
 build UI|anthology:ui-designer
 check built UI|anthology:ui-reviewer
@@ -34,6 +35,7 @@ blog posts|anthology:blog-writer
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
+Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model.
 Project's own agents and skills (`.claude/{agents,skills}`) win over Anthology's for the jobs they cover.
 
 ## 3. Blocked agents
@@ -47,11 +49,12 @@ Pick a default, record a Ruling, ask in next report. No AskUserQuestion while ag
 - Commits, PRs and code comments carry only the git config author: never add Co-Authored-By or "Generated with" lines, never mention Claude or AI.
 
 ## 5. Docker
-- If the repo has tests, builds, E2E: containers mounting only the worktree; tag images, name containers per worktree. Docker unavailable: stop and tell the user.
+- If the repo has tests, builds, E2E: containers mounting only the worktree; tag images, name containers per worktree.
+- No host installs. Docker unavailable: stop and tell the user.
 - Delete literal paths only, never `rm -rf $VAR`: Claude Code asks on removals it can't prove safe.
 
 ## 6. Web
-- WebFetch/WebSearch to read; browser work: BrowserOS Neo (MCP), the only browser.
+- WebFetch/WebSearch for reading; real-browser work uses BrowserOS Neo (MCP), the only browser.
 - Never agent-browser, host Playwright/Puppeteer, chrome-devtools or Claude in Chrome. Never launch Chrome. BrowserOS Neo unavailable: stop and ask. Never install a browser.
 
 ## 7. ATL

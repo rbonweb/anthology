@@ -148,7 +148,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 ## Memory stays small
 
-- Every agent that saves notes (the scout excepted) saves only lasting facts (a rule, a surprise, where
+- Every agent that saves notes (the scout and ops excepted) saves only lasting facts (a rule, a surprise, where
   something lives, why a decision was made), never per-task logs or what a
   diff already shows. Why: the index loads in every session, and hundreds
   of log-style notes made it 17-20 KB.
@@ -168,6 +168,26 @@ Read this before the first task of a large or long build (many tasks, several ag
   ledger. Then take those actions without handing the steps back. Why: in
   three sessions the owner had to say "do it yourself" nine times about
   merges and releases.
+
+## Models and cost
+
+- Opus only for planning and research (architect, researcher, product-planner).
+  Sonnet for building, fixing and reviews (implementer, debugger, ui-designer,
+  reviewer, ui-reviewer, marketer, blog-writer).
+  Haiku for small work: writing, lookups and mechanical jobs (scout, docs-writer, ops).
+  Why: Opus ran routine work and Haiku was almost unused, so tokens burned fast.
+- Mark a plan task "mechanical" when it is small and needs no design choice
+  (a version or lock bump, a rename, a one-file fix with the change named).
+  Dispatch it with `model: haiku`, even on a Sonnet agent. Never pass an
+  agent's own model, and never raise a task to Opus unless it plans or
+  researches. Why: a model equal to the agent's own does nothing, and a
+  raised one costs more for the same result.
+- The lead never polls CI in its own turns. Use a background shell watcher
+  (`gh run watch` or `gh pr checks --watch` costs no tokens) or hand the watch
+  to `anthology:ops`; give it merges of PRs the lead names, bumps and test-run
+  summaries too. Why: 34.5% of lead turns only polled or ran git.
+- Writers report at push and never poll CI. Why: a polling writer spends
+  turns on a wait that a watcher does for free.
 
 ## Start early
 
