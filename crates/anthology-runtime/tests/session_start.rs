@@ -2280,6 +2280,8 @@ mod skills_folder_test {
             "atl bypass <cmd>",
             "--expect-sha256",
             "claude plugin uninstall",
+            "Never read, print or ask for a key value",
+            "Never run them",
         ] {
             assert!(text.contains(want), "{want}");
         }

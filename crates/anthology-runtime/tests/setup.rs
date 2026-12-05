@@ -2005,6 +2005,25 @@ mod remove_test {
     }
 
     #[test]
+    fn remove_leaves_a_helper_path_that_is_a_plain_file() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        f.apply();
+        let helper = f.anth().join("helper");
+        write(&helper, "not a folder", None);
+        let res = f.remove(false, false, false);
+        assert!(ok(&res), "{res:?}");
+        assert_eq!(text_at(&res, &["helper_data", "status"]), "left in place");
+        assert!(helper.is_file());
+        let warnings = at(&res, &["warnings"]).as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("helper data folder"))
+        );
+    }
+
+    #[test]
     fn test_remove_does_not_follow_a_symlinked_rtk_history_folder() {
         let f = Fx::new();
         f.c.write_settings(SETTINGS);

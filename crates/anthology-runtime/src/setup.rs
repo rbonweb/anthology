@@ -1932,16 +1932,16 @@ fn rmtree_ignoring_vanished(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `_atl_history_target()`: `(path to delete or None, status, warning or None)` for a history
-/// folder (`label` names it in the warning). Deleted only when it is a real folder, not a
-/// symlink.
+/// `_atl_history_target()`: `(path to delete or None, status, warning or None)` for a data
+/// folder (`label` names it in the warning, as in "the atl history folder"). Deleted only when
+/// it is a real folder, not a symlink.
 fn history_target(path: PathBuf, label: &str) -> (Option<PathBuf>, &'static str, Option<String>) {
     if !lexists(&path) {
         return (None, "nothing to delete", None);
     }
     if is_symlink(&path) || !path.is_dir() {
         let warn = format!(
-            "the {label} history folder {} is not a plain folder; left in place",
+            "the {label} folder {} is not a plain folder; left in place",
             pstr(&path)
         );
         return (None, "left in place", Some(warn));
@@ -1951,32 +1951,21 @@ fn history_target(path: PathBuf, label: &str) -> (Option<PathBuf>, &'static str,
 
 /// ATL's history folder, [`state::atl_data_dir`].
 fn atl_history_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<String>) {
-    history_target(state::atl_data_dir(env), "atl")
+    history_target(state::atl_data_dir(env), "atl history")
 }
 
-/// The helper's data folder, `<ah>/helper`. Deleted only when it is a real folder, not a symlink.
+/// The helper's data folder, `<ah>/helper`.
 fn helper_data_dir(env: &Env) -> PathBuf {
     paths::anthology_home(env).join("helper")
 }
 
 fn helper_data_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<String>) {
-    let path = helper_data_dir(env);
-    if !lexists(&path) {
-        return (None, "nothing to delete", None);
-    }
-    if is_symlink(&path) || !path.is_dir() {
-        let warn = format!(
-            "the helper data folder {} is not a plain folder; left in place",
-            pstr(&path)
-        );
-        return (None, "left in place", Some(warn));
-    }
-    (Some(path), "delete", None)
+    history_target(helper_data_dir(env), "helper data")
 }
 
 /// The history folder of a pre-rename install, [`state::legacy_rtk_data_dir`].
 fn legacy_rtk_history_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<String>) {
-    history_target(state::legacy_rtk_data_dir(env), "legacy rtk")
+    history_target(state::legacy_rtk_data_dir(env), "legacy rtk history")
 }
 
 /// A pre-rename install's `state.json` key, dropped by apply. `true` when it was there.
