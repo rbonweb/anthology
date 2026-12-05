@@ -12,8 +12,18 @@
 //! - [`scripts`]: the per-run `apiKeyHelper` script and the `run-tests` Docker wrapper.
 #![deny(unsafe_code)]
 
+pub mod attempt;
 pub mod config;
+pub mod engine;
+pub mod failover;
+pub mod filter;
 pub mod http;
 pub mod keyfile;
+pub mod mcp;
 pub mod pairing;
+pub mod record;
 pub mod scripts;
+pub mod spend;
+pub mod status;
+pub mod store;
+pub mod stream;
