@@ -36,3 +36,5 @@ pub mod settings;
 pub mod brief;
 pub mod result;
 pub mod run;
+
+pub mod gate;
