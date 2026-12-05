@@ -224,6 +224,8 @@ fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
         "digest",
         "runs_code",
         "dependencies",
+        "inspect each dependency",
+        "attach only checks the named pack",
         "third-party data",
         "marketplace updates",
         "--just-me",

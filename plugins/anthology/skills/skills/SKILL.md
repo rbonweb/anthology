@@ -67,7 +67,10 @@ Every command below runs the plugin's wrapper and prints one JSON line. Set the 
    - Exit 2 with `choices`: the name is in several marketplaces. Show the choices and ask which.
    - Exit 3: nothing is installed yet. The pack brings hooks or MCP servers, runs code,
      depends on other plugins, or could not be read first. Show the user `skills`, `hooks`,
-     `mcp_servers`, `runs_code`, `dependencies` and `inspectable`, and ask whether to go on.
+     `mcp_servers`, `runs_code`, `dependencies` and `inspectable`. When `dependencies` names
+     other packs, inspect each dependency before asking, and show the user its `hooks`,
+     `mcp_servers` and `runs_code` too: attach only checks the named pack, and a dependency
+     installs with it. Then ask whether to go on.
      Only on a yes, run the same command again with `--confirm` and the `digest` from that
      result. The digest binds the yes to what the user was shown: attach refuses a digest that
      does not match the pack as it is now. If it refuses, show the user the new result and ask
