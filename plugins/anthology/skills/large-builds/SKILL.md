@@ -171,46 +171,57 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 ## Models and cost
 
-- Haiku does the mechanical work: lookups, CI and PR watching, merges, version
-  bumps, lock files, test runs with a pass/fail report, docs from a given diff,
-  PR bodies and summaries (`ops`, `scout`, `docs-writer`).
-  Haiku-first, one dispatch, for: a plan task with an
-  exact spec and a runnable test, a few files, about 10 turns or fewer (a
-  schema, a renderer from fixtures, an installer script, a bug with a
-  reproduction in one module); a fix round touching 1-2 files; a scoped
-  re-review of a non-security fix diff.
-  Sonnet takes multi-step plan tasks, cross-file contracts, debugging without a
-  clear reproduction, first reviews, UI, and any security-sensitive code or
-  security review. Research, architecture and planning also go to Sonnet; Opus
-  only when the problem is large or open. The final whole-branch review runs
-  on Sonnet; Opus only when the branch is large or open.
-  Why: Sonnet carried 79% of agents and 80% of tokens, though many plan tasks
-  hold the code and need only transcription and a test. But Haiku is close to
-  Sonnet only on single-shot coding: on long multi-step work it is far behind
-  (Terminal-Bench 39% against 71%), and its price rises five times above 100K
-  tokens of prompt.
+- Sonnet does implementation (plan tasks and prose), debugging, first reviews,
+  UI, any security-sensitive code, and research, architecture and planning
+  (Opus only when the problem is large or open).
+  Haiku only as a measured pilot for small schema or proto tasks, one dispatch,
+  with an exact spec and a runnable test; record each result in the plan's
+  ledger. Why: Haiku needed 1.3x to 2.0x the
+  turns and 1.5x to 2.8x the output tokens of Sonnet on the same kind of task,
+  and its one five-file fix round regressed and was redone on Sonnet; 68% of
+  Sonnet plan tasks drew changes from review, so the review gate stays whoever
+  writes.
+- Fix rounds resume the original agent on its model; a fresh Haiku dispatch
+  only in rounds 1-3 for 1-2 files and at most 2 findings, given the review
+  findings as a file path.
+- Haiku does lookups, fetching a known page, docs without design judgment, ops
+  (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4
+  files (`ops`, `scout`, `docs-writer`). Why: 22 Haiku ops agents ran at a
+  median of $0.02 with no failure, and four Haiku re-reviews were specific and
+  checkable. Its price rises five times above 100K tokens of prompt (57% of
+  its messages crossed it), and on long multi-step work it is far behind
+  (Terminal-Bench 39% against 71%).
 - Escalate to Sonnet when: a check fails twice,
   turns pass 15, or 1.5x a budget the brief states, context nears 100K, the
   agent could not verify its work, or the task needs a design decision. Pass
   the failure log as a file path, not a pasted history. The lead records the
   escalation in the ledger.
-- A fix round touching 1-2 files is a fresh Haiku dispatch given the review
-  findings as a file path; a bigger fix round resumes the original agent and
-  keeps its model.
-- A Haiku brief is self-contained, never asks for low effort and keeps context
-  under 100K. It requires "run a real check before reporting done". Why: Haiku
-  at low effort skips verification, and Anthropic advises raising effort before
-  switching model. The Haiku agents set medium effort and a 100K compaction
-  window in their frontmatter.
+- First reviews run on Sonnet; no second review of a task without a fix in
+  between (the final whole-branch review is not a second review of a task).
+  Opus only for the final review of a large or security-critical branch. Why: Opus
+  first reviews had the same Critical rate as Sonnet (6.7% against 6.8%) at
+  four times the cost; Opus whole-branch reviews found defects across tasks
+  that per-task reviews missed.
+- A Haiku brief is self-contained, never asks for low effort and requires "run
+  a real check before reporting done". Keep Haiku prompts under 100K tokens.
+  Why: Haiku at low effort skips verification, and Anthropic advises raising
+  effort before switching model. The Haiku agents set medium effort and a 100K
+  compaction window in their frontmatter.
 - The lead passes the model per task, from the plan's `Model:` line, subject to
   escalation; each agent keeps its own default `model:` in its frontmatter. The
   researcher, architect and product-planner default to Sonnet, so the lead
-  passes `opus` for large or open work. Never pass an agent's own model. Why:
-  a model equal to the agent's own does nothing.
+  passes `opus` for large or open work. Never pass an agent its frontmatter
+  default. Why: a model equal to the agent's own does nothing. The final Opus
+  review is dispatched with `[keep model]` in its description, or the dispatch
+  check rewrites `opus` to Sonnet.
 - The lead never polls CI in its own turns. Use a background shell watcher
   (`gh run watch` or `gh pr checks --watch` costs no tokens) or hand the watch
-  to `anthology:ops`; give it merges of PRs the lead names, bumps and test-run
-  summaries too. Why: 34.5% of lead turns only polled or ran git.
+  to `anthology:ops`. The lead hands CI watching, merge pre-checks, merges,
+  pushes and probes to `anthology:ops` or `anthology:scout`, with the PR or
+  branch named, and batches them (watch the PR until green, then merge) so the
+  hand-off costs less than the work. Why: 28% of lead turns and 37% of its cost
+  were that work, and a Haiku `ops` agent does a whole watch or merge for about
+  $0.02.
 - Writers report at push and never poll CI. Why: a polling writer spends
   turns on a wait that a watcher does for free.
 
@@ -234,9 +245,20 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 - Give each parallel implementer a disjoint file slice and its own worktree
   or sub-branch, and merge the results yourself. Why: separate trees cannot
-  clobber each other. This is the exception to
-  anthology-superpowers:subagent-driven-development's "never in parallel":
-  one working tree still gets one writer.
+  clobber each other. One working tree still gets one writer.
+- Tasks whose files are disjoint are dispatched together, not one after
+  another. Serial order is for tasks that share a file or consume another
+  task's output, unless that output is a published interface (start early).
+  Why: up to 154 of 375 (a heuristic upper bound) work agents started right
+  after an independent agent of the same request finished, and 3-4 work agents
+  ran at 1.17 agent-hours per wall hour, almost fully serial.
+- A task touching more than about 15 files is split across 2-4 agents by
+  disjoint file slices. One sub-brief per slice; the slices run in parallel,
+  each in its own worktree; the lead merges the slices into one task branch in
+  slice order; one review package covers the merged range; the ledger gets one
+  line per slice and then the task line. Why: slow chains had a median of 24
+  edits and 101 model turns in one agent, against 6 edits and 28 turns in fast
+  ones.
 - Nested subagents are fine on the same terms: disjoint slice, own worktree,
   the parent merges. Why: a big task often splits cleanly by module.
 - In a shared registry (a module list, an owners table), append your own
@@ -270,9 +292,10 @@ Read this before the first task of a large or long build (many tasks, several ag
   5–10 minutes and lift the limit once the load is gone; never let a
   momentary limit become a standing rule. Why: a 5-minute spike turned into
   a permanent throttle costs hours of build time.
-- After any container work (tests, builds), remove your containers, your
-  per-run volumes, and the images you built only for this worktree (tagged per
-  worktree). Keep pulled base images and shared caches (toolchains, cargo,
+- Keep one named container and one dependency volume per worktree for the
+  whole task and run each command with `docker exec`. When the task ends,
+  before the final report, remove your container, your volume, and the images
+  you built only for this worktree (tagged per worktree). Keep pulled base images and shared caches (toolchains, cargo,
   sccache, npm, pnpm and pip stores, build caches): later runs reuse them.
   Prune a kept cache only under disk pressure (disk over 85% full, or a cache
   over 40 GB), least recently used first. Touch only your own: other projects
@@ -284,8 +307,9 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 - While coding: only the tests for the part you changed (the test file,
   module or package), plus its formatter and linter. Never run the full
-  suite during development, not even on a fast server. Run the full suite
-  once, at the final go for the feature, which is usually CI on the PR. Why:
+  suite during development, not even on a fast server. When the project has
+  CI, the writer never runs the whole suite: CI runs it. With no CI, the
+  writer runs the whole suite once, at the end, before the final report. Why:
   repeated full runs take far longer than they're worth and hold shared
   capacity.
 - Before opening or updating a PR: the same, nothing more. CI is the PR

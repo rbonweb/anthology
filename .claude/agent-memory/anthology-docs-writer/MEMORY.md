@@ -2,6 +2,7 @@
 ## feedback
 - [Fetch origin build first](feedback-worktree-base-can-be-stale.md) — The agent worktree can branch from an old build commit; fetch and fast-forward before editing
 ## project
+- [Adding a model-invoked skill: the places it touches](project-new-skill-checklist.md) — A new plugins/anthology/skills folder needs the session_start skills_folder_test list, a DOC_PAGES entry plus…
 - [Skill packs page mirrors packs.rs](project-skill-packs-docs-mirror.md) — docs/skill-packs.md repeats the packs.rs exit codes, limits, runs_code keys and attach checks, so both change together
 - [Writing docs that pass the slop corpus](project-slop-gate-docs-page-gotchas.md) — How to show specimens and waiver syntax in docs/slop-gate.md, and how the density rules count lists of three in wh…
 - [Routing guide lines pinned by tests](project-routing-guide-pinned-needles.md) — Which guide and large-builds phrases tests pin, the 4100 cap, and which guide lines are spare

@@ -54,8 +54,8 @@ those, stop and ask.
 
 A fully specified plan makes inline execution transcription plus testing:
 it runs well on a mid-tier session model, and the one place a stronger
-model earns its cost is the final review (Sonnet, or Opus only when the
-branch is large or open), which this skill dispatches separately. Tell your human partner so when they choose inline.
+model earns its cost is the final review (Sonnet, or Opus only for a large
+or security-critical branch), which this skill dispatches separately. Tell your human partner so when they choose inline.
 
 Prefer anthology-superpowers:subagent-driven-development when your human partner
 wants a review gate on every task, or when the plan is long enough that
@@ -83,7 +83,7 @@ digraph process {
     "Setup: worktree, workspace + ledger, read plan + spec, pre-flight scan" [shape=box];
     "More tasks remain?" [shape=diamond];
     "Final whole-branch review (fresh reviewer if you have one)" [shape=box];
-    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger" [shape=box];
+    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger" [shape=box];
     "Final review clean: delete this plan's workspace" [shape=box];
     "Use anthology-superpowers:finishing-a-development-branch" [shape=box style=filled fillcolor=lightgreen];
 
@@ -99,8 +99,8 @@ digraph process {
     "task-done: run tests, ledger the result; mark todo complete" -> "More tasks remain?";
     "More tasks remain?" -> "task-start: brief + BASE; read the brief" [label="yes"];
     "More tasks remain?" -> "Final whole-branch review (fresh reviewer if you have one)" [label="no"];
-    "Final whole-branch review (fresh reviewer if you have one)" -> "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger";
-    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger" -> "Final review clean: delete this plan's workspace";
+    "Final whole-branch review (fresh reviewer if you have one)" -> "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger";
+    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger" -> "Final review clean: delete this plan's workspace";
     "Final review clean: delete this plan's workspace" -> "Use anthology-superpowers:finishing-a-development-branch";
 }
 ```
@@ -240,7 +240,7 @@ by its absolute path, from the working tree you're executing in (MERGE_BASE = th
 `git merge-base main HEAD`) and review from the file it prints.
 
 **With a subagent tool:** dispatch the reviewer on Sonnet, or on Opus
-only when the branch is large or open — the whole-branch review is a
+only for a large or security-critical branch — the whole-branch review is a
 judgment task — using
 anthology-superpowers:requesting-code-review's
 [code-reviewer.md](../requesting-code-review/code-reviewer.md), with the
@@ -280,12 +280,13 @@ because the spec was silent has graded the spec, not the effect. Then:
 Fix the Critical and Important findings yourself — you are the
 implementer here — in ONE pass. Each fix is verified by TDD, not by a
 second reviewer: write the test that reproduces the finding, watch it
-fail, make it pass, then run the whole suite. Record each in the ledger as
-`Final: fixed <finding> — <test name> RED→GREEN, suite <N>/<N>`. A fix
-without a test that failed first is not verified; a suite that is not
-green after the pass means the pass is not over. Do not dispatch a
-re-review: it would re-read a diff whose covering tests already answer
-"addressed" and whose suite run already answers "broke nothing".
+fail, make it pass, then run the tests that cover the fix (the whole suite
+only when the project has no CI; with CI, CI runs it). Record each in the
+ledger as `Final: fixed <finding> — <test name> RED→GREEN, covering tests
+<N>/<N>`. A fix without a test that failed first is not verified; a covering
+run that is not green after the pass means the pass is not over. Do not
+dispatch a re-review: it would re-read a diff whose covering tests already
+answer "addressed" and "broke nothing".
 
 A finding you decide not to fix is a ruling — `Final: Ruling: <finding> —
 <why the code stands> — <cost if wrong>` — and reaches your human partner

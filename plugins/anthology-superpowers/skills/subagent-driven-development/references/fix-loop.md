@@ -24,13 +24,13 @@ Before the loop starts, two routes leave it immediately:
 Everything else enters the loop. A fix round is one fix dispatch plus one
 scoped re-review. Five rounds maximum per task:
 
-**A fix round touching 1-2 files — a fresh Haiku dispatch.** Write the open
+**Rounds 1-3, a fix touching 1-2 files with at most 2 findings — a fresh Haiku dispatch.** Write the open
 findings to a file and give the dispatch that file's path, with the brief path
 and the report-file path. The fresh dispatch is its own agent, not the
 original implementer; if it fails twice, the next round goes to Sonnet.
 Rounds 4-5 always escalate (below), even for 1-2 files.
 
-**A bigger fix round, rounds 1-3 — resume the original implementer** (the
+**Any other fix round, rounds 1-3 — resume the original implementer** (the
 agent that did the task) and keep its model. Send it the open findings
 verbatim. Its context is intact: it knows the task, the code, and its own
 choices. If your harness cannot send another message to a live subagent,

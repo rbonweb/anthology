@@ -9,7 +9,7 @@ It is opinionated and preconfigured: install it and follow its rules. There are 
 Three plugins. Installing `anthology` brings the other two with it.
 
 - **`anthology`**
-  - An agent roster: Haiku does the mechanical work and tight-spec tasks, Sonnet builds, reviews, researches and plans, and Opus takes only a large or open problem. Each agent reads its own knowledge, and a routing guide tells the main session when to delegate and to whom. See [Agents](docs/agents.md).
+  - An agent roster: Haiku does lookups, docs and ops, Sonnet builds, reviews, researches and plans, and Opus takes only a large or open problem or the final review of a large or security-critical branch. Each agent reads its own knowledge, and a routing guide tells the main session when to delegate and to whom. See [Agents](docs/agents.md).
   - Memory as Markdown notes committed with your project. It survives re-clones and team merges, with search, export and import. See [Memory](docs/memory.md).
   - ATL (Anthology Token Layer), which condenses the output of common dev commands to save tokens. It is a fork of rtk by RTK AI Labs. See [ATL](docs/atl.md).
   - Claude Code mods: strict delegation, an after-work check on agent reports and an `/anthology-status` pane. See [Mods](docs/mods.md).
@@ -79,6 +79,7 @@ See [Removing](docs/setup.md#removing) for what it keeps and what to delete by h
 - [Setup, updating and removing](docs/setup.md): what `/anthology:setup` changes, what happens at session start, project rules and the agent choice, replacing the official superpowers and design-skills.
 - [Agents, commands and working rules](docs/agents.md): model roles, the roster, the commands and host mode.
 - [Skill packs](docs/skill-packs.md): attaching and detaching skill plugins, what `attach` asks first, and how project rules rank against skill text.
+- [The board skill](docs/board.md): the rules agents follow for cards on your task board, the nine statuses and the file fallback.
 - [Claude Code mods](docs/mods.md): strict delegation, the after-work check, the status pane, and the switches that turn them off.
 - [The slop gate](docs/slop-gate.md): the rules, what counts as new text, waivers and the switch.
 - [Check a repo before you open it](docs/check-repo.md): `anthology check-repo` and `/anthology:check-repo` read a clone or a git URL for malicious code, from outside the repo, before any hook, install or build can run.
