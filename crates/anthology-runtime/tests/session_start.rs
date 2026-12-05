@@ -2196,17 +2196,19 @@ mod skills_folder_test {
     use super::*;
 
     #[test]
-    fn test_skills_folder_is_the_three_commands_and_large_builds() {
+    fn test_skills_folder_is_the_commands_large_builds_and_board() {
         let mut names: Vec<String> = fs::read_dir(real_plugin().join("skills"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
         // `check-repo` is the model-invoked check that setup offers; `skills` is the model-invoked
-        // command that lists, finds, attaches and detaches skill packs.
+        // command that lists, finds, attaches and detaches skill packs; `board` is the model-invoked
+        // rulebook for cards on the owner's task board.
         assert_eq!(
             names,
             vec![
+                "board",
                 "check-repo",
                 "export",
                 "import",
