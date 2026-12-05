@@ -81,10 +81,11 @@ fn code_lines(text: &str) -> Vec<&str> {
 }
 
 /// The shims CO2 moves into place.
-const SHIMS: [(&str, &str); 8] = [
+const SHIMS: [(&str, &str); 9] = [
     ("anthology", "hooks/lib.sh"),
     ("anthology", "hooks/bootstrap.sh"),
     ("anthology", "hooks/session-start.sh"),
+    ("anthology", "hooks/subagent-start.sh"),
     ("anthology", "bin/anthology"),
     ("anthology", "bin/anthology-mem"),
     ("anthology-guardrails", "hooks/lib.sh"),
@@ -209,14 +210,23 @@ fn only_the_anthology_plugin_names_a_shipped_mods_module() {
 }
 
 /// test_guard_cli `test_only_pretooluse_is_registered`: after the cutover the guardrails plugin
-/// also bootstraps its binary at SessionStart (design §9.1); nothing else is registered. Neither
-/// plugin registers `Notification`: Anthology sends no alert of its own (crates/repo-tests/tests/notify.rs).
+/// also bootstraps its binary at SessionStart (design §9.1); nothing else is registered. The
+/// anthology plugin also registers `SubagentStart`, the hook that sends an approved repo's project
+/// rules to its agents. Neither plugin registers `Notification`: Anthology sends no alert of its
+/// own (crates/repo-tests/tests/notify.rs).
 #[test]
-fn the_hook_events_are_session_start_and_pre_tool_use() {
-    for plugin in PLUGINS {
+fn the_hook_events_are_the_pinned_ones() {
+    let want: [(&str, &[&str]); 2] = [
+        (
+            "anthology",
+            &["SessionStart", "SubagentStart", "PreToolUse"],
+        ),
+        ("anthology-guardrails", &["SessionStart", "PreToolUse"]),
+    ];
+    for (plugin, events_want) in want {
         let (_, v) = hooks_json(plugin);
         let names: Vec<&str> = events(&v).iter().map(|(k, _)| k).collect();
-        assert_eq!(names, ["SessionStart", "PreToolUse"], "{plugin}");
+        assert_eq!(names, events_want, "{plugin}");
     }
 }
 

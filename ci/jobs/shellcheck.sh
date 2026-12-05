@@ -19,6 +19,7 @@ set -- \
     "$staging/anthology/hooks/lib.sh" \
     "$staging/anthology/hooks/bootstrap.sh" \
     "$staging/anthology/hooks/session-start.sh" \
+    "$staging/anthology/hooks/subagent-start.sh" \
     "$staging/anthology/hooks/no-attribution.sh" \
     "$staging/anthology/hooks/slop-gate.sh" \
     "$staging/anthology/hooks/commit-privacy.sh" \

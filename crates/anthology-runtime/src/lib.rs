@@ -11,5 +11,6 @@ pub mod fetch;
 pub mod guardrails_loc;
 pub mod packs;
 pub mod project;
+pub mod project_rules;
 pub mod session_start;
 pub mod setup;
