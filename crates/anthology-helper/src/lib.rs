@@ -10,4 +10,6 @@
 #![deny(unsafe_code)]
 
 pub mod config;
+pub mod filter;
+pub mod mcp;
 pub mod pairing;
