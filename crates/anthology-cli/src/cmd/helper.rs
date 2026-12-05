@@ -6,6 +6,7 @@ use std::io::Read;
 
 use super::Output;
 
+mod config_lock;
 pub mod connections;
 pub mod report;
 pub mod run;

@@ -8,9 +8,7 @@
 //! a bad argument is the same refusal.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -24,6 +22,7 @@ use anthology_helper::setup::{self, Repo, SetupArgs};
 use anthology_pycompat::json::{self, Map, Value};
 use anthology_runtime::{project, project_rules};
 
+use super::config_lock::lock_config;
 use crate::cmd::Output;
 
 const USAGE: &str = "usage: anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]";
@@ -107,29 +106,6 @@ fn run_with(
                 == Some(true);
             reply(if ok { 0 } else { 1 }, &out)
         }
-    }
-}
-
-/// An exclusive lock on `<config>.lock`, held until the guard drops: the same file and method as
-/// `connections.rs` (a copy; the lead merges the two). `None` when the helper folder does not
-/// exist yet: there is no config to lose, and the save creates the folder.
-fn lock_config(env: &Env) -> Result<Option<File>, String> {
-    let mut name = config::config_path(env).into_os_string();
-    name.push(".lock");
-    let opened = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&name);
-    match opened {
-        Ok(file) => {
-            file.lock()
-                .map_err(|e| format!("cannot lock the helper config: {e}"))?;
-            Ok(Some(file))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
     }
 }
 

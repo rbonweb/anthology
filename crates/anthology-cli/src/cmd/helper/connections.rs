@@ -6,8 +6,6 @@
 //! `config::validate` accepts the whole config.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
 
 use anthology_core::{Env, clock};
@@ -19,6 +17,7 @@ use anthology_helper::pairing::Endpoint;
 use anthology_helper::status;
 use anthology_pycompat::json::{self, Int, Map, Value};
 
+use super::config_lock::lock_config;
 use crate::cmd::Output;
 
 const USAGE: &str = "usage: anthology helper connections list | add <id> --label <label> | remove <id> | enable <id> | disable <id> | move <id> <position> | check [<id>] | discover [--add]";
@@ -187,29 +186,6 @@ fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
             let listed = http::list_provider_ids(&endpoints(env));
             discover_with(env, &mut cfg, listed, add)
         }
-    }
-}
-
-/// An exclusive lock on `<config>.lock`, the same file naming the store uses, held until the
-/// guard drops. `None` when the helper folder does not exist yet: there is no config to change,
-/// and the load that follows says so.
-fn lock_config(env: &Env) -> Result<Option<File>, String> {
-    let mut name = config::config_path(env).into_os_string();
-    name.push(".lock");
-    let opened = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&name);
-    match opened {
-        Ok(file) => {
-            file.lock()
-                .map_err(|e| format!("cannot lock the helper config: {e}"))?;
-            Ok(Some(file))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
     }
 }
 
