@@ -60,13 +60,13 @@ Unsure between feature and task? Ask whether the owner would notice if it were m
 | Waiting on You | Needs the owner | Assign the owner. Line 1 of the comment is the question (section 8). |
 | Blocked | Needs something other than the owner | Say why in a comment and link the blocking card. |
 | Done | Verified merged or released | Set it only after you verified the merge or release. |
-| Cancelled | Will not happen, or a duplicate | You set it, with the reason in a comment. |
+| Canceled | Will not happen, or a duplicate | You set it, with the reason in a comment. Use the tracker's canceled status (whatever the board calls it; match the closed, not-done status by type and name). |
 
 - Move the status in the same turn as the change that causes it: dispatch, review, merge, release, ruling. Add a short plain-language comment and the PR number. Never batch status updates for later.
 - When an agent's PR is up, move the card to In Review. After you verified the merge or release, move it to Done. Nothing else closes a card.
 - Subtask moves get one comment on the parent card, not one per subtask.
 - A card moved backwards gets a comment that says why.
-- Plan changes: update the plan file and the cards in the same step. A card removed from the plan becomes Cancelled with a reason.
+- Plan changes: update the plan file and the cards in the same step. A card removed from the plan becomes Canceled with a reason.
 
 ## 6. Card templates
 
@@ -109,7 +109,7 @@ Ref: ...
 
 ## 8. Comments and questions
 
-- A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Cancelled:`). Plain status comments need no marker. The last line is `Agent: <name>`, because some trackers post your comments under the owner's name. The assignee stays the human owner.
+- A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Canceled:`). Plain status comments need no marker. The last line is `Agent: <name>`, because some trackers post your comments under the owner's name. The assignee stays the human owner.
 - Write for the owner in plain words, at most 5 lines, not counting the `Agent:` line or the owner mention: what changed, why it matters, what is next, what you need. Link the PR instead of listing files or pasting logs.
 - Comment at each status change and each plan change, and otherwise stay quiet.
 - Open questions for the owner always go on the board, never only in chat, and that includes questions an agent reported. Move the card to Waiting on You and assign the owner. Line 1 is the question. Mention the owner on line 2. Then give 2 or 3 options and say which you will pick if no answer comes.
@@ -137,10 +137,10 @@ Ref: ...
 
 Call the tracker's tool list once; names and parameters change.
 
-- Missing statuses (most trackers lack some of the nine). Plans: the first open status, with `Idea:` on the line after `Type:`. On Hold: the first open status plus a comment `On hold: why`. In Review: the nearest active status. Waiting on You: the nearest active status, the owner assigned, and a comment starting `QUESTION:`. Blocked: the same status as Waiting on You, with a comment starting `BLOCKED:`. Cancelled: a closed status plus `Cancelled: reason`.
+- Missing statuses (most trackers lack some of the nine). Plans: the first open status, with `Idea:` on the line after `Type:`. On Hold: the first open status plus a comment `On hold: why`. In Review: the nearest active status. Waiting on You: the nearest active status, the owner assigned, and a comment starting `QUESTION:`. Blocked: the same status as Waiting on You, with a comment starting `BLOCKED:`. Canceled: a closed status plus `Canceled: reason`.
 - No card type: a title prefix such as `[bug]` and `Type: bug` as the first body line. On a Plans card, `Idea:` is the line after `Type:`.
 - No card or PR links: a `Links:` block in the description (`Blocked by #123`, `PR: <url>`, `Plan: <path>`).
-- Kanbanica: read statuses with `list_statuses(listId)`. Set every status, Done and Cancelled included, with `set_task_status` and the named status; never use `complete_task`, which takes the first closed status. Assign the owner with `assign_task` and the owner's `userId` from `list_members`; without a `userId` it assigns the token's user. Mention them as `<@userId>`. It has no type, tags, links or custom fields to write, so use the fallbacks above. `update_task` replaces the whole description, so read it with `get_task`, edit the Markdown, send all of it back and keep every attachment link. Subtasks go one level deep and take no status at create: create, set the status, then read the card back. If `set_task_status` refuses a subtask, leave it in the first open status and put its state in a comment on the parent card. There is no list by status: for the duplicate search, run `search_tasks` on the ref or title words (a query of 2 or more characters), newest first, and check the updated dates for the last 7 days. Give a card an `Epic:` line in the body instead of an epic card.
+- Kanbanica: read statuses with `list_statuses(listId)`. Set every status, Done and Canceled included, with `set_task_status` and the named status; never use `complete_task`, which takes the first closed status. Assign the owner with `assign_task` and the owner's `userId` from `list_members`; without a `userId` it assigns the token's user. Mention them as `<@userId>`. It has no type, tags, links or custom fields to write, so use the fallbacks above. `update_task` replaces the whole description, so read it with `get_task`, edit the Markdown, send all of it back and keep every attachment link. Subtasks go one level deep and take no status at create: create, set the status, then read the card back. If `set_task_status` refuses a subtask, leave it in the first open status and put its state in a comment on the parent card. There is no list by status: for the duplicate search, run `search_tasks` on the ref or title words (a query of 2 or more characters), newest first, and check the updated dates for the last 7 days. Give a card an `Epic:` line in the body instead of an epic card.
 - GitHub: a plain issue is open or closed with a reason (`completed`, `not_planned`, `duplicate`). Real statuses live in a Project's Status field, so move cards there. The type is native. `issue_write` sets the parent only at create; to change it later use `sub_issue_write`, which takes the issue id and not the number.
 - Linear: no native type, so use a label in a `Type` group. Set yourself as delegate if the tracker lets you, and leave the owner as assignee. Custom statuses sit inside the fixed categories, so ask the owner to add the missing ones.
 - Jira: before you create or move a card, read the required fields (`getJiraIssueTypeMetaWithFields`) and the allowed transitions (`listJiraIssueTransitions`). Ask the owner for any required value you do not have. Link a PR with a remote link.

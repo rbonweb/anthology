@@ -28,13 +28,13 @@ The skill uses nine statuses. A tracker with fewer gets the fallbacks listed und
 | Waiting on You | The card needs you. It is assigned to you, and line 1 of the comment is the question. |
 | Blocked | The card needs something other than you. The comment says why and links the blocker. |
 | Done | A merge or release was verified. |
-| Cancelled | The work will not happen, or the card is a duplicate. The comment says why. |
+| Canceled | The work will not happen, or the card is a duplicate. The comment says why. |
 
 The lead moves a card to In Review when an agent's PR is up, and to Done only after it verified the merge or release. Every PR says `Part of <key>`, never `Closes <key>`, so a merge alone never closes a card.
 
 ## Comments and your answers
 
-A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Cancelled:`). Plain status comments need no marker. The last line is `Agent: <name>`. The limit of 5 lines does not count that line or the mention of you.
+A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Canceled:`). Plain status comments need no marker. The last line is `Agent: <name>`. The limit of 5 lines does not count that line or the mention of you.
 
 Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Kanbanica posts every comment as the token's user, so the lead's own comments show you as the author too. There, your comment counts as an answer only if you are the author, it has no `Agent:` last line, and it answers the open question on that card. Anything else is confirmed in chat. Once Kanbanica shows agent authorship (0.10.0 and later), the lead checks the author role instead.
 
@@ -49,7 +49,7 @@ Most trackers lack some of the nine. The lead does not create statuses. It asks 
 - Plans and On Hold use the first open status. Plans puts `Idea:` on the line after `Type:`, and On Hold adds a comment `On hold: why`.
 - In Review uses the nearest active status.
 - Waiting on You uses the nearest active status, assigns you and starts the comment with `QUESTION:`. Blocked uses the same status as Waiting on You, with a comment that starts `BLOCKED:`.
-- Cancelled uses a closed status plus `Cancelled: reason`.
+- Canceled uses a closed status plus `Canceled: reason`.
 
 The skill also lists per-tracker gaps. Kanbanica has no writable card type and no links, `update_task` replaces the whole description, and every status, Done included, is set with `set_task_status`. A plain GitHub issue is only open or closed, so real statuses live in a Project's Status field. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first.
 

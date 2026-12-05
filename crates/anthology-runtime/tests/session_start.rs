@@ -2196,7 +2196,9 @@ mod skills_folder_test {
     use super::*;
 
     #[test]
-    fn test_skills_folder_is_the_commands_large_builds_and_board() {
+    // The name is the Python method name the ledger requires (port/ledger/test_session_start.tsv);
+    // the list also holds `board` now.
+    fn test_skills_folder_is_the_three_commands_and_large_builds() {
         let mut names: Vec<String> = fs::read_dir(real_plugin().join("skills"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
