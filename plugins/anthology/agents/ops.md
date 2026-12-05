@@ -2,6 +2,8 @@
 name: ops
 description: "Use when the lead hands off a mechanical operation it has already decided on: watch CI or a release run and report the result, merge a PR the lead names, sync a branch, bump a version or lock file, run a named test command and summarize, gather PR and check states. Cheap; never decides, never fixes code."
 model: haiku
+effort: medium
+autoCompactWindow: 100000
 disallowedTools: Agent
 memory: project
 ---

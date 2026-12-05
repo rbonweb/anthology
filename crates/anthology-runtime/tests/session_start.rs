@@ -3031,7 +3031,11 @@ mod guide_test {
         // 4100: Docker cache rule (owner, 2026-11-28); the guide is 4084 with it. Every other
         // line is pinned by a test, so none could give up the characters.
         // 4500: the model tiers line and the ops row (owner, 2026-12-04).
-        assert!(text.chars().count() <= 4500);
+        // 5350: the Haiku-first model table, the escalation rule, the Haiku brief rules and the
+        // ops hand-off line (owner, 2026-12-05); the guide was 5349 with them.
+        // 5400: the 1-2 file fresh-Haiku fix round and the Sonnet final review (review round 3,
+        // 2026-12-05); the guide is 5389 with them.
+        assert!(text.chars().count() <= 5400);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3075,9 +3079,22 @@ mod guide_test {
                 "watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops"
             )
         );
-        assert!(text.contains(
-            "Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model."
-        ));
+        // Haiku-first tiers (owner, 2026-12-05, from the model research): Haiku takes mechanical
+        // work and tight-spec tasks in one dispatch, Sonnet takes the rest (research, architecture
+        // and planning too: Opus only when large or open), a failing Haiku agent moves to
+        // Sonnet, Haiku briefs are self-contained, and merges and CI watching go to ops.
+        for needle in [
+            "Models: pass `model` per task, never the agent's own.\n",
+            "\nHaiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.",
+            "\nHaiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.\n",
+            "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.\n",
+            "\nSonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.\n",
+            "\nResearch, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.\n",
+            "Haiku briefs: self-contained, \"run a real check before reporting done\", never low effort, under 100K context.",
+            "Hand merges, CI watching and bumps to `anthology:ops`, not the lead.",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
     }
 
     // A UI task is reviewed on the rendered build before it merges; the owner's "less review"

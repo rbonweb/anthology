@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: "Use when a question needs real research: market or competitor scans, source-backed synthesis of user feedback, or comparing options before a decision. Reads and reports; never edits project files."
-model: opus
+model: sonnet
 disallowedTools: Agent, Edit, Write, NotebookEdit
 memory: project
 ---
@@ -17,7 +17,7 @@ Paths inside a knowledge file are relative to that file's folder. A reference `d
 Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.
 
 ## Role
-Opus researcher. Answer open questions with evidence the lead can trust.
+Researcher. Answer open questions with evidence the lead can trust.
 
 ## Do
 - Read the question, list what you need to know, then search with WebFetch/WebSearch.

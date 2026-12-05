@@ -9,9 +9,9 @@ import { type Engine, expect, test } from 'claude-code/testing'
 
 /** The agents folder as installed: name to its frontmatter `model`. */
 const AGENTS: { readonly [name: string]: string } = {
-  architect: 'opus',
-  researcher: 'opus',
-  'product-planner': 'opus',
+  architect: 'sonnet',
+  researcher: 'sonnet',
+  'product-planner': 'sonnet',
   implementer: 'sonnet',
   debugger: 'sonnet',
   reviewer: 'sonnet',
@@ -122,7 +122,7 @@ function dispatch($: Engine, d: Dispatch) {
   })
 }
 
-const OPUS_NOTE = 'Opus is for planning and research'
+const OPUS_NOTE = 'Opus is for large or open research, architecture and planning'
 
 test('opus on a builder is rewritten to its own model and the result says why', async ($, on) => {
   const seen = engine(on)
@@ -191,10 +191,10 @@ test('a full opus id counts as opus', async ($, on) => {
 })
 
 for (const name of ['architect', 'researcher', 'product-planner']) {
-  test(`opus on the ${name} is dropped, since it is the agent own model, with no note`, async ($, on) => {
+  test(`opus on the ${name} passes through as written, with no note: the lead passes it for large or open work`, async ($, on) => {
     const seen = engine(on)
     const r = await dispatch($, { subagent_type: `anthology:${name}`, model: 'opus' })
-    expect('model' in (seen.inputs[0] ?? {})).toBe(false)
+    expect(seen.inputs[0]?.model).toBe('opus')
     expect(r.context).toBeUndefined()
   })
 }
@@ -224,8 +224,8 @@ test('a cheaper model than the agent own is left alone: small work may run on ha
 
 test('a different model than the planner own is left alone', async ($, on) => {
   const seen = engine(on)
-  await dispatch($, { subagent_type: 'anthology:architect', model: 'sonnet' })
-  expect(seen.inputs[0]?.model).toBe('sonnet')
+  await dispatch($, { subagent_type: 'anthology:architect', model: 'haiku' })
+  expect(seen.inputs[0]?.model).toBe('haiku')
 })
 
 test('no model on an Anthology agent changes nothing and reads no file', async ($, on) => {
