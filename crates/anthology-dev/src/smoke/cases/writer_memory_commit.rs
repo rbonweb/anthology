@@ -13,7 +13,9 @@ your Memory rules, then finish.' Do not pass a model parameter: the agent runs o
     let want = ".claude/agent-memory/anthology-implementer/project-smoke-probe.md";
     // bypassPermissions: cwd/HOME/config in this temp dir (not a sandbox), guardrails loaded.
     let tmp = scratch()?;
-    let repo = ctx.make_repo(&tmp)?;
+    // An approved repo: in any other, `anthology-mem save` keeps agent notes out of git (a line in
+    // `info/exclude`) and `git add` skips them, so the agent has nothing it can commit.
+    let repo = ctx.approved_repo(&tmp)?;
     let mut flags = sv([
         "--permission-mode",
         "bypassPermissions",

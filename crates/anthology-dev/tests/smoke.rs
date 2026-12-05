@@ -286,6 +286,15 @@ fn fake_make_repo(deps: &mut Deps) {
     });
 }
 
+/// `approved_repo` as `fake_make_repo` does `make_repo`: just the folder `<tmp>/repo`.
+fn fake_approved_repo(deps: &mut Deps) {
+    deps.approved_repo = Box::new(|_ctx, tmp| {
+        let repo = tmp.join("repo");
+        fs::create_dir(&repo).map_err(|e| e.to_string())?;
+        Ok(repo)
+    });
+}
+
 fn flag_after<'a>(flags: &'a [String], name: &str) -> &'a str {
     let at = flags.iter().position(|f| f == name).expect("flag present");
     &flags[at + 1]
@@ -1019,7 +1028,7 @@ mod smoke_body_tests {
     fn test_writer_memory_commit_runs_unscrubbed() {
         let mut deps = deps();
         let calls = fake_prompt_run(&mut deps, nothing);
-        fake_make_repo(&mut deps);
+        fake_approved_repo(&mut deps);
         deps.git = Box::new(|_, _, _, _| Ok(String::new()));
         let ctx = ctx_with(no_auth_env(), deps);
         let (status, _) = first_run(&ctx, cases::writer_memory_commit::run);
@@ -1040,6 +1049,21 @@ mod smoke_body_tests {
             "{}",
             calls[0].prompt
         );
+    }
+
+    #[test]
+    fn test_writer_memory_commit_uses_an_approved_repo() {
+        // In a repo that is not approved, `anthology-mem save` keeps agent notes out of git (a
+        // line in `info/exclude`) and `git add` skips them, so no writer can commit one.
+        let mut deps = deps();
+        let calls = fake_prompt_run(&mut deps, nothing);
+        deps.make_repo = Box::new(|_, _| Err("the smoke used a repo that is not approved".into()));
+        fake_approved_repo(&mut deps);
+        deps.git = Box::new(|_, _, _, _| Ok(String::new()));
+        let ctx = ctx_with(no_auth_env(), deps);
+        let (status, reason) = first_run(&ctx, cases::writer_memory_commit::run);
+        assert_eq!(status, Status::Fail, "{reason}"); // no commit was made
+        assert_eq!(calls.borrow().len(), 1);
     }
 
     /// Every model run of a smoke must carry exactly the unscrubbed environment.
@@ -1175,10 +1199,19 @@ mod smoke_body_tests {
             Some(std::ffi::OsStr::new("ws"))
         );
         assert_eq!(call.flags[..2], ["--model", "haiku"]);
-        // atl rewrites only a line `anthology perm classify` proves read-only, and the classifier
-        // refuses a git global option: a `git -C <dir> status` is left as typed and the smoke fails.
-        assert!(!call.prompt.contains("git -C"), "{}", call.prompt);
-        assert!(call.prompt.contains("`git status`"), "{}", call.prompt);
+        // The repo is made in a sub-folder: on Linux the sandbox masks `.git/hooks`, `.gitmodules`,
+        // `.env*` and more in the working folder itself, so `git init` there fails ("Read-only file
+        // system") and a repo made there is one the read-only proof refuses.
+        assert!(
+            call.prompt.contains("`git init -q atlrepo`"),
+            "{}",
+            call.prompt
+        );
+        assert!(
+            call.prompt.contains("`git -C atlrepo status`"),
+            "{}",
+            call.prompt
+        );
         for flag in ["--include-hook-events", "--verbose"] {
             assert!(call.flags.iter().any(|f| f == flag), "{flag}");
         }
@@ -1187,13 +1220,43 @@ mod smoke_body_tests {
         assert_eq!(
             call.variadic,
             [
-                "Bash(git init -q)",
-                "Bash(git status)",
-                "Bash(atl git status)",
+                "Bash(git init -q atlrepo)",
+                "Bash(git -C atlrepo status)",
+                "Bash(atl git -C atlrepo status)",
                 "Bash(npx playwright test --list)",
                 "Bash(atl playwright test --list)"
             ]
         );
+    }
+
+    #[test]
+    fn test_atl_rewrite_allows_the_status_line_in_the_user_settings() {
+        // atl rewrites a line only when `anthology perm classify` proves it read-only or the
+        // user's own settings allow it, and `--allowedTools` grants are not settings. The
+        // classifier refuses `git -C <dir>`, so the scratch user settings carry the allow rule.
+        let settings: Rc<RefCell<Option<String>>> = Rc::default();
+        let seen = Rc::clone(&settings);
+        let mut deps = deps();
+        deps.run = Box::new(|_, _, _, _, _| Proc::new(0, "", ""));
+        let calls = fake_prompt_run(&mut deps, move |_, call| {
+            let path = call.tmp.join("home/.claude/settings.json");
+            *seen.borrow_mut() = fs::read_to_string(path).ok();
+            Proc::new(0, "", "")
+        });
+        let ctx = ctx_with(no_auth_env(), deps).with_anthology(Some(FAKE_BIN.to_string()), true);
+        first_run(&ctx, cases::atl_rewrite::run);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = settings
+            .borrow()
+            .clone()
+            .expect("settings.json exists when the model run starts");
+        let doc = load(&text);
+        let allow = field(&doc, "permissions")
+            .and_then(|p| field(p, "allow"))
+            .and_then(Value::as_array)
+            .map(|rules| rules.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(allow.contains(&"Bash(git -C atlrepo status)"), "{text}");
     }
 
     #[test]
