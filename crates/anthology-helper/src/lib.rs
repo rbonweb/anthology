@@ -11,4 +11,6 @@
 
 pub mod config;
 pub mod gate;
+pub mod keyfile;
 pub mod pairing;
+pub mod scripts;
