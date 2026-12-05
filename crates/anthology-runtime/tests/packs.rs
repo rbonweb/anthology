@@ -357,10 +357,7 @@ fn marketplace_with(c: &Case, extra: &str) {
 }
 
 fn add_pack(c: &Case, name: &str, manifest: &str) {
-    write(
-        &c.pack(name).join(".claude-plugin/plugin.json"),
-        manifest,
-    );
+    write(&c.pack(name).join(".claude-plugin/plugin.json"), manifest);
     write(
         &c.pack(name).join("skills/hello/SKILL.md"),
         "---\nname: hello\ndescription: Says hello.\n---\n",
@@ -379,7 +376,11 @@ fn a_pack_with_dependencies_needs_confirmation() {
         "dependent-pack",
         r#"{"name": "dependent-pack", "dependencies": ["hooked-pack"]}"#,
     );
-    add_pack(&c, "object-deps", r#"{"dependencies": [{"name": "hooked-pack", "version": "~1"}]}"#);
+    add_pack(
+        &c,
+        "object-deps",
+        r#"{"dependencies": [{"name": "hooked-pack", "version": "~1"}]}"#,
+    );
     add_pack(&c, "no-deps", r#"{"name": "no-deps", "dependencies": []}"#);
     marketplace_with(
         &c,
@@ -400,7 +401,10 @@ fn a_pack_with_dependencies_needs_confirmation() {
         let (code, v) = go(&c, &fake, &["inspect", pack]);
         assert_eq!(code, 0, "{pack}: {v:?}");
         assert_eq!(strings(field(&v, "dependencies")), want, "{pack}");
-        assert!(!flag(&v, "hooks"), "{pack}: the dependency is not scanned here");
+        assert!(
+            !flag(&v, "hooks"),
+            "{pack}: the dependency is not scanned here"
+        );
         assert_eq!(flag(&v, "needs_confirmation"), !want.is_empty(), "{pack}");
     }
     let (code, v) = go(&c, &fake, &["attach", "dependent-pack"]);
@@ -423,7 +427,10 @@ fn things_that_run_code_are_listed_and_need_confirmation() {
     fs::create_dir_all(d("bin-dir").join("bin")).unwrap();
     fs::create_dir_all(d("workflows-dir").join("workflows")).unwrap();
     manifest("channels-key", r#"{"channels": []}"#);
-    manifest("experimental-other", r#"{"experimental": {"newThing": true}}"#);
+    manifest(
+        "experimental-other",
+        r#"{"experimental": {"newThing": true}}"#,
+    );
     manifest("several", r#"{"monitors": [], "lspServers": {}}"#);
     write(&d("calm").join("README.md"), "plain\n");
 
@@ -486,7 +493,10 @@ fn a_walk_of_the_whole_pack_finds_hooks_wherever_they_are() {
     }
 
     // a root SKILL.md is a skill
-    write(&d("root-skill").join("SKILL.md"), "---\nname: top\ndescription: d\n---\n");
+    write(
+        &d("root-skill").join("SKILL.md"),
+        "---\nname: top\ndescription: d\n---\n",
+    );
     let c = inspect_dir(&d("root-skill"));
     assert_eq!(c.skills.len(), 1);
     assert_eq!(c.skills[0].name, "top");
@@ -502,9 +512,15 @@ fn a_walk_of_the_whole_pack_finds_hooks_wherever_they_are() {
         &custom.join("extra/skills/cs/SKILL.md"),
         "---\nname: custom-skill\ndescription: d\n---\n",
     );
-    write(&custom.join("extra/agents/helper.md"), "---\nname: helper\ndescription: d\n---\n");
+    write(
+        &custom.join("extra/agents/helper.md"),
+        "---\nname: helper\ndescription: d\n---\n",
+    );
     let c = inspect_dir(&custom);
-    assert_eq!(c.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["custom-skill"]);
+    assert_eq!(
+        c.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["custom-skill"]
+    );
     assert_eq!(c.agents, ["helper"]);
     assert!(!c.hooks);
     for (n, path) in [
@@ -560,7 +576,10 @@ fn a_capped_or_odd_folder_counts_as_hooks() {
     }
     assert!(inspect_dir(&many).hooks, "more than {MAX_SCAN} skills");
     let few = d("few");
-    write(&few.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\n");
+    write(
+        &few.join("skills/s/SKILL.md"),
+        "---\nname: s\ndescription: d\n---\n",
+    );
     assert!(!inspect_dir(&few).hooks);
 
     #[cfg(target_os = "linux")]
@@ -644,11 +663,19 @@ fn symlinks_in_a_pack_are_not_followed_and_count_as_unreadable() {
     symlink(&outside, dir_link.join("skills")).unwrap();
     let c = inspect_dir(&dir_link);
     assert!(c.hooks);
-    assert!(c.skills.is_empty(), "the target of a link is not read: {:?}", c.skills);
+    assert!(
+        c.skills.is_empty(),
+        "the target of a link is not read: {:?}",
+        c.skills
+    );
 
     let file_link = d("file-link");
     write(&file_link.join("skills/s/other.txt"), "x");
-    symlink(outside.join("secret/SKILL.md"), file_link.join("skills/s/SKILL.md")).unwrap();
+    symlink(
+        outside.join("secret/SKILL.md"),
+        file_link.join("skills/s/SKILL.md"),
+    )
+    .unwrap();
     let c = inspect_dir(&file_link);
     assert!(c.hooks && c.skills.is_empty());
 
@@ -712,17 +739,26 @@ fn the_digest_follows_what_was_inspected() {
         "---\nname: s\ndescription: d\n---\n",
     );
     let install = "plugin install calm-pack@skill-fixtures --scope project --json";
-    let fake = fake_for(&c).reply(install, out(0, &installed_ok("calm-pack@skill-fixtures", "project")));
+    let fake = fake_for(&c).reply(
+        install,
+        out(0, &installed_ok("calm-pack@skill-fixtures", "project")),
+    );
 
     // a pack that needs nothing goes through without a digest, and inspect shows the digest
     let (_, v) = go(&c, &fake, &["inspect", "calm-pack"]);
     let digest = text(&v, "digest");
     assert_eq!(digest.len(), 64);
     assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()));
-    assert_eq!(text(&go(&c, &fake, &["inspect", "calm-pack"]).1, "digest"), digest);
+    assert_eq!(
+        text(&go(&c, &fake, &["inspect", "calm-pack"]).1, "digest"),
+        digest
+    );
     assert!(!flag(&v, "needs_confirmation"));
     assert_eq!(go(&c, &fake, &["attach", "calm-pack"]).0, 0);
-    assert_eq!(go(&c, &fake, &["attach", "calm-pack", "--confirm", &digest]).0, 0);
+    assert_eq!(
+        go(&c, &fake, &["attach", "calm-pack", "--confirm", &digest]).0,
+        0
+    );
 
     // contents that changed since the user looked make the old digest useless
     write(
@@ -744,7 +780,12 @@ fn the_digest_follows_what_was_inspected() {
 fn attach_refuses_anthologys_own_plugins() {
     let c = case();
     let fake = Fake::new();
-    for pack in ["anthology", "anthology@anthology", "anthology-guardrails", "Anthology-x@m"] {
+    for pack in [
+        "anthology",
+        "anthology@anthology",
+        "anthology-guardrails",
+        "Anthology-x@m",
+    ] {
         let (code, v) = go(&c, &fake, &["attach", pack]);
         assert_eq!(code, 2, "{pack}: {v:?}");
         assert!(text(&v, "error").contains("anthology"), "{pack}");
@@ -1416,11 +1457,19 @@ fn a_timeout_ends_the_whole_process_group() {
     // a killed orphan can stay a zombie when nothing reaps it (a container without an init)
     let alive = || {
         let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
-        stat.is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+        stat.is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| !r.trim_start().starts_with('Z'))
+        })
     };
     let end = Instant::now() + Duration::from_secs(5);
     while alive() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!alive(), "the grandchild {} outlived the timeout", pid.trim());
+    assert!(
+        !alive(),
+        "the grandchild {} outlived the timeout",
+        pid.trim()
+    );
 }

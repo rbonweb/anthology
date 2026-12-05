@@ -623,7 +623,10 @@ fn scan_folder(dir: &Path, c: &mut Contents, f: &mut Found) {
             Ok(Some(path)) => {
                 let (files, incomplete) = names_in(&path, false);
                 f.hooks |= incomplete;
-                let own = path.file_name().and_then(|n| n.to_str()).map(str::to_string);
+                let own = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
                 for file in files.into_iter().chain(own) {
                     let Some(stem) = file.strip_suffix(".md") else {
                         continue;
