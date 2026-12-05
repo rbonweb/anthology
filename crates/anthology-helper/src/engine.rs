@@ -20,9 +20,8 @@ pub enum Event {
     },
     /// A model message. `tokens` is that line's usage; the same `id` can come on several lines.
     Assistant { id: Option<String>, tokens: Tokens },
-    /// A tool call the worker's filter refused.
-    ToolDenied,
-    /// The provider refused a request.
+    /// The provider refused a request. This is the first sign of a refusal that Claude Code
+    /// goes on retrying (401, 403, 429), or its final error message.
     ApiError { status: Option<u16>, text: String },
     /// The worker's last word.
     Result {

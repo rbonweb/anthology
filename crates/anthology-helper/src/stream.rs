@@ -1,9 +1,18 @@
 //! The Claude Code stream: one `--output-format stream-json` line becomes one [`Event`].
 //!
-//! A line that is not JSON, or has a type this file does not name, is [`Event::Other`]. That
-//! includes the "Permission mode forced to default" notice, which the worker prints beside the
-//! stream. An API-error line that holds `unrecognized_model` (the provider does not know the
-//! model's limits, and the run goes on) is `Other` too: it ends nothing.
+//! The engine feeds this every line the worker prints, on stdout or stderr. A line that is not
+//! JSON (the stderr `unrecognized_model` line, the "Permission mode forced to default" notice) or
+//! has a type this file does not name is [`Event::Other`]: it ends nothing, and it still shows
+//! that the worker is alive.
+//!
+//! How a failure shows (Claude Code 2.1.332, measured; see `tests/data/stream/`):
+//!
+//! | line | event |
+//! |---|---|
+//! | `system`/`api_retry` with `error_status` 401, 403 or 429 | `ApiError` at once: Claude Code goes on retrying for minutes |
+//! | `system`/`api_retry` with any other status or none | `Other`: a retry of a transient error |
+//! | `assistant` with `is_api_error_message` | `ApiError` (`api_error_status`, the message text) |
+//! | `result` with `is_error` | `Result` |
 
 use anthology_pycompat::json::{Map, Value, loads};
 
@@ -11,6 +20,9 @@ use crate::engine::{Event, Tokens};
 
 /// The words of two notices that are not failures.
 const NOT_FAILURES: [&str; 2] = ["unrecognized_model", "Permission mode forced to default"];
+
+/// The statuses Claude Code retries for minutes, and that decide a failure at the first retry.
+const FATAL_RETRY: [u16; 3] = [401, 403, 429];
 
 /// Reads one stream line.
 pub fn parse_line(line: &str) -> Event {
@@ -34,9 +46,18 @@ fn system(obj: &Map) -> Event {
             api_key_source: str_of(obj, "apiKeySource").map(str::to_string),
             model: str_of(obj, "model").map(str::to_string),
         },
-        Some("api_error") => {
-            let text = first_text(obj, &["error", "message", "text"]);
-            api_error(status_of(obj, &text), text)
+        Some("api_retry") => {
+            let status = obj
+                .get("error_status")
+                .and_then(Value::as_i64)
+                .and_then(|n| u16::try_from(n).ok());
+            match status {
+                Some(s) if FATAL_RETRY.contains(&s) => api_error(
+                    Some(s),
+                    str_of(obj, "error").unwrap_or_default().to_string(),
+                ),
+                _ => Event::Other,
+            }
         }
         _ => Event::Other,
     }
@@ -44,12 +65,13 @@ fn system(obj: &Map) -> Event {
 
 fn assistant(obj: &Map) -> Event {
     let message = obj.get("message").and_then(Value::as_object);
-    if obj.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
-        let mut text = message.map(content_text).unwrap_or_default();
-        if text.is_empty() {
-            text = first_text(obj, &["error"]);
-        }
-        return api_error(status_of(obj, &text), text);
+    if obj.get("is_api_error_message").and_then(Value::as_bool) == Some(true) {
+        let status = obj
+            .get("api_error_status")
+            .and_then(Value::as_i64)
+            .and_then(|n| u16::try_from(n).ok());
+        let text = message.map(content_text).unwrap_or_default();
+        return api_error(status, text);
     }
     let Some(message) = message else {
         return Event::Other;
@@ -123,51 +145,30 @@ fn content_text(message: &Map) -> String {
     parts.join("\n")
 }
 
-/// The first of these keys that holds text. A key that holds an object gives that object's
-/// `message`.
-fn first_text(obj: &Map, keys: &[&str]) -> String {
-    for k in keys {
-        match obj.get(k) {
-            Some(Value::Str(s)) => return s.clone(),
-            Some(Value::Object(o)) => {
-                if let Some(s) = str_of(o, "message") {
-                    return s.to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-    String::new()
-}
-
-/// The HTTP status of an error line: a numeric status field, else the number after `API Error:`
-/// in its text.
-fn status_of(obj: &Map, text: &str) -> Option<u16> {
-    for k in ["api_error_status", "error_status", "status"] {
-        if let Some(n) = obj.get(k).and_then(Value::as_i64) {
-            return u16::try_from(n).ok();
-        }
-    }
-    let rest = text.split("API Error:").nth(1)?.trim_start();
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.len() == 3 {
-        return digits.parse().ok();
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn fixture(name: &str, needle: &str) -> String {
+        let path = format!(
+            "{}/tests/data/stream/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        text.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{name}: no line with {needle}"))
+            .to_string()
+    }
+
     #[test]
-    fn an_init_line_gives_the_source_and_the_model() {
-        let line = r#"{"type":"system","subtype":"init","apiKeySource":"apiKeyHelper","model":"p/claude-haiku-5-5"}"#;
+    fn the_init_line_gives_the_source_and_the_model() {
+        let line = fixture("ok", r#""subtype":"init""#);
         assert_eq!(
-            parse_line(line),
+            parse_line(&line),
             Event::Init {
                 api_key_source: Some("apiKeyHelper".to_string()),
-                model: Some("p/claude-haiku-5-5".to_string()),
+                model: Some("spike-provider/claude-haiku-5-5".to_string()),
             }
         );
         assert_eq!(
@@ -181,16 +182,16 @@ mod tests {
 
     #[test]
     fn an_assistant_line_gives_its_id_and_usage() {
-        let line = r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":5}}}"#;
+        let line = fixture("live-ok", r#""type":"assistant""#);
         assert_eq!(
-            parse_line(line),
+            parse_line(&line),
             Event::Assistant {
-                id: Some("m1".to_string()),
+                id: Some("msg_011ChirCeBch16RvUJyCWFkx".to_string()),
                 tokens: Tokens {
                     input: 2,
-                    cache_read: 4,
-                    cache_write: 3,
-                    output: 5
+                    cache_read: 16836,
+                    cache_write: 3902,
+                    output: 4
                 },
             }
         );
@@ -210,38 +211,63 @@ mod tests {
 
     #[test]
     fn a_marked_assistant_error_gives_status_and_text() {
-        let line = r#"{"type":"assistant","isApiErrorMessage":true,"message":{"id":"x","content":[{"type":"text","text":"API Error: 403 {\"error\":\"no\"}"}]}}"#;
+        let line = fixture("access-403", r#""is_api_error_message":true"#);
         assert_eq!(
-            parse_line(line),
+            parse_line(&line),
             Event::ApiError {
                 status: Some(403),
-                text: "API Error: 403 {\"error\":\"no\"}".to_string()
+                text: "Failed to authenticate. API Error: 403 Model access is disabled".to_string()
+            }
+        );
+        let line = fixture("credit-low", r#""is_api_error_message":true"#);
+        assert_eq!(
+            parse_line(&line),
+            Event::ApiError {
+                status: Some(400),
+                text: "Credit balance is too low".to_string()
             }
         );
     }
 
     #[test]
-    fn a_system_api_error_gives_status_and_text() {
-        let line =
-            r#"{"type":"system","subtype":"api_error","error_status":429,"error":"slow down"}"#;
-        assert_eq!(
-            parse_line(line),
-            Event::ApiError {
-                status: Some(429),
-                text: "slow down".to_string()
-            }
-        );
+    fn the_first_retry_of_a_fatal_status_is_an_error() {
+        for (name, status, text) in [
+            ("auth-401", 401, "authentication_failed"),
+            ("access-403", 403, "authentication_failed"),
+            ("quota-429", 429, "rate_limit"),
+        ] {
+            let line = fixture(name, r#""subtype":"api_retry""#);
+            assert_eq!(
+                parse_line(&line),
+                Event::ApiError {
+                    status: Some(status),
+                    text: text.to_string()
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retry_of_any_other_status_is_only_activity() {
+        for line in [
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":500,"error":"server_error"}"#,
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":null,"error":"unknown"}"#,
+            r#"{"type":"system","subtype":"api_retry","attempt":1}"#,
+        ] {
+            assert_eq!(parse_line(line), Event::Other, "{line}");
+        }
     }
 
     #[test]
     fn a_result_gives_the_flag_text_and_cost() {
-        let line = r#"{"type":"result","is_error":false,"result":"ok","total_cost_usd":0.5}"#;
+        let line = fixture("ok", r#""type":"result""#);
         assert_eq!(
-            parse_line(line),
+            parse_line(&line),
             Event::Result {
                 is_error: false,
                 text: "ok".to_string(),
-                cost_usd: Some(0.5)
+                cost_usd: Some(3.5000000000000004e-06)
             }
         );
         let line = r#"{"type":"result","is_error":true,"result":"bad","total_cost_usd":2}"#;
@@ -251,6 +277,15 @@ mod tests {
                 is_error: true,
                 text: "bad".to_string(),
                 cost_usd: Some(2.0)
+            }
+        );
+        let line = r#"{"type":"result","is_error":false,"result":"x"}"#;
+        assert_eq!(
+            parse_line(line),
+            Event::Result {
+                is_error: false,
+                text: "x".to_string(),
+                cost_usd: None
             }
         );
     }
@@ -263,6 +298,7 @@ mod tests {
             "[1,2]",
             r#"{"type":"user","message":{}}"#,
             r#"{"type":"system","subtype":"hook_started"}"#,
+            r#"{"type":"system","subtype":"thinking_tokens","tokens":12}"#,
             r#"{"no":"type"}"#,
         ] {
             assert_eq!(parse_line(line), Event::Other, "{line}");
@@ -270,10 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn the_two_notices_are_other_even_as_errors() {
-        let line = r#"{"type":"system","subtype":"api_error","error":"unrecognized_model: x"}"#;
+    fn the_two_notices_are_other() {
+        let line =
+            r#"[claude-code:unrecognized_model] {"model":"glm-5.3-flash","query_source":"sdk"}"#;
         assert_eq!(parse_line(line), Event::Other);
         let line = "\u{26a0} Permission mode forced to default \u{2014} CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set";
+        assert_eq!(parse_line(line), Event::Other);
+        // Even as the text of an error line.
+        let line = r#"{"type":"assistant","is_api_error_message":true,"api_error_status":400,"message":{"id":"x","content":[{"type":"text","text":"unrecognized_model"}]}}"#;
         assert_eq!(parse_line(line), Event::Other);
     }
 

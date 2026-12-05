@@ -32,6 +32,32 @@ pub fn fixture_lines(name: &str) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// The lines of a fixture's `.stderr.txt` (none when the file is empty).
+pub fn stderr_lines(name: &str) -> Vec<String> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/stream")
+        .join(format!("{name}.stderr.txt"));
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A fixture as the engine sees it: the stderr lines come right after the `init` line, on the
+/// same pipe as the stream.
+pub fn fixture_with_stderr(name: &str) -> Vec<String> {
+    let mut lines = fixture_lines(name);
+    let at = lines
+        .iter()
+        .position(|l| l.contains(r#""subtype":"init""#))
+        .map_or(0, |i| i + 1);
+    for (n, l) in stderr_lines(name).into_iter().enumerate() {
+        lines.insert(at + n, l);
+    }
+    lines
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FakeEngine {
     steps: Vec<Step>,
@@ -47,9 +73,9 @@ impl FakeEngine {
         e.end(0)
     }
 
-    /// A whole fixture, then exit code 0.
+    /// A whole fixture with its stderr, then exit code 0.
     pub fn from_fixture(name: &str) -> FakeEngine {
-        FakeEngine::from_lines(&fixture_lines(name))
+        FakeEngine::from_lines(&fixture_with_stderr(name))
     }
 
     pub fn line(mut self, delay: Duration, line: &str) -> FakeEngine {
@@ -99,6 +125,11 @@ pub struct FakeRun {
 }
 
 impl FakeRun {
+    /// How many steps the script still holds.
+    pub fn remaining(&self) -> usize {
+        self.steps.len()
+    }
+
     /// How many times `stop` was called.
     pub fn stops(&self) -> usize {
         self.stops.load(Ordering::SeqCst)

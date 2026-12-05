@@ -44,8 +44,26 @@ pub enum AttemptEnd {
     },
 }
 
-/// Reads `run` until it ends. `drive` stops the run when it ends the attempt itself (an init
-/// mismatch, silence); after any other end the caller still owns the run.
+impl AttemptEnd {
+    /// The same end with no cost. The Go route reports a cost it cannot price (`costBasis`
+    /// `unknown`), so the caller of a Go run drops it; a Console run keeps the cost the result
+    /// event carries.
+    pub fn ignoring_cost(self) -> AttemptEnd {
+        match self {
+            AttemptEnd::Completed { text, tokens, .. } => AttemptEnd::Completed {
+                text,
+                cost_usd: None,
+                tokens,
+            },
+            other => other,
+        }
+    }
+}
+
+/// Reads `run` until it ends. Every line the worker prints counts as activity for the windows
+/// (the engine passes stderr lines on as `Event::Other`). `drive` stops the run whenever it ends
+/// the attempt itself: an init mismatch, silence, an API error. After `Completed` and `Crashed`
+/// the process is over or ending on its own, and the caller still owns the run.
 pub fn drive(run: &mut dyn EngineRun, expect: &Expect, w: &Windows) -> AttemptEnd {
     // A message id can arrive on several lines with the same usage: each id counts once.
     let mut by_id: BTreeMap<String, Tokens> = BTreeMap::new();
@@ -93,6 +111,9 @@ pub fn drive(run: &mut dyn EngineRun, expect: &Expect, w: &Windows) -> AttemptEn
                 }
             }
             Next::Event(Event::ApiError { status, text }) => {
+                // Claude Code retries a 401, 403 or 429 for minutes: the first sign decides, and
+                // the worker is stopped rather than waited for.
+                run.stop();
                 return AttemptEnd::Failed(classify(status, &text));
             }
             Next::Event(Event::Result {
@@ -108,12 +129,17 @@ pub fn drive(run: &mut dyn EngineRun, expect: &Expect, w: &Windows) -> AttemptEn
                         tokens,
                     };
                 }
+                // The closing error of a run nothing else classified. The text is all it gives
+                // here; `api_error_status` rides on the error lines before it.
                 return match classify(None, &text) {
                     Failure::Down => AttemptEnd::Crashed { code: -1, text },
-                    failure => AttemptEnd::Failed(failure),
+                    failure => {
+                        run.stop();
+                        AttemptEnd::Failed(failure)
+                    }
                 };
             }
-            Next::Event(Event::ToolDenied | Event::Other) => {}
+            Next::Event(Event::Other) => {}
         }
     }
 }
