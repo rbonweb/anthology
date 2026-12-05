@@ -61,9 +61,11 @@ case "$(head -n 1 "$cap/stdin")" in
         ;;
     MODE:tool)
         head -n 1 "$here/stream-ok.jsonl"
-        # What Claude Code's Bash tool does: its shell leads a process group of its own.
-        perl -e 'setpgrp(0, 0); exec "sleep", "300"' &
-        echo "$!" > "$cap/sleep.pid"
+        # What Claude Code's Bash tool does: its shell leads a process group of its own. The
+        # process writes sleep.pid itself, after it has left this group: starting perl takes tens
+        # of milliseconds on macOS, and a test that read the number from `$!` right after the fork
+        # could look at a process that was still in the worker's group.
+        perl -e 'setpgrp(0, 0); open(F, ">", "$ENV{TMPDIR}/sleep.pid") or die; print F "$$\n"; close F; exec "sleep", "300"' &
         wait
         ;;
     MODE:orphan)
