@@ -39,8 +39,11 @@ fn put(dir: &Path, name: &str, body: &str, mode: u32) {
 
 #[test]
 fn key_dir_is_under_the_helper_config_folder() {
-    let env = env_for(Path::new("/home/u"));
-    assert_eq!(key_dir(&env), Path::new("/home/u/.config/anthology-helper"));
+    let env = env_for(Path::new("/home/someone"));
+    assert_eq!(
+        key_dir(&env),
+        Path::new("/home/someone/.config/anthology-helper")
+    );
 }
 
 #[test]
