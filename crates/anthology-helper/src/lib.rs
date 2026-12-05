@@ -16,6 +16,7 @@ pub mod container;
 pub mod engine;
 pub mod failover;
 pub mod filter;
+pub mod http;
 pub mod keyfile;
 pub mod mcp;
 pub mod pairing;
