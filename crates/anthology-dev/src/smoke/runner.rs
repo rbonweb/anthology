@@ -236,6 +236,17 @@ pub struct PromptOpts {
     pub extra_env: Option<EnvMap>,
     /// The variadic `--allowedTools` list, put last.
     pub variadic: Vec<String>,
+    /// A per-run cap for a smoke that needs more than `--budget-usd` (a lead plus a worktree
+    /// agent): the run's `--max-budget-usd` is the larger of the two, never less than the flag.
+    pub min_budget_usd: Option<f64>,
+}
+
+/// The `--max-budget-usd` of a run: the flag's value, or `min` when that is larger.
+pub fn run_budget(flag: &str, min: Option<f64>) -> String {
+    match (py_float(flag), min) {
+        (Some(f), Some(m)) if m > f => format!("{m:.2}"),
+        _ => flag.to_string(),
+    }
 }
 
 pub type RunFn = Box<dyn Fn(&[String], &Path, &EnvMap, u64, Option<&str>) -> Proc>;
@@ -564,11 +575,12 @@ fn real_prompt_run(
         return Err(Abort::Budget);
     }
     let own_format = flags.iter().any(|f| f == "--output-format");
+    let budget = run_budget(&ctx.budget, opts.min_budget_usd);
     let mut args = vec![
         "-p".to_string(),
         prompt.to_string(),
         "--max-budget-usd".to_string(),
-        ctx.budget.clone(),
+        budget.clone(),
     ];
     args.extend(flags.iter().cloned());
     if !own_format {
@@ -593,10 +605,10 @@ fn real_prompt_run(
     let (cost, text) = result_cost_and_text(&p.out);
     let charge = match cost {
         Some(c) => c,
-        None => py_float(&ctx.budget).ok_or_else(|| {
+        None => py_float(&budget).ok_or_else(|| {
             Abort::Error(format!(
                 "ValueError: could not convert string to float: {}",
-                py_repr_str(&ctx.budget)
+                py_repr_str(&budget)
             ))
         })?,
     };

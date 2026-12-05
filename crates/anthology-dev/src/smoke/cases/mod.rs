@@ -18,6 +18,7 @@ pub mod live_setup;
 pub mod missing_interpreter;
 pub mod model_check;
 pub mod python_missing;
+pub mod skill_discovery;
 pub mod skill_packs;
 pub mod worktree_base;
 pub mod writer_memory_commit;
