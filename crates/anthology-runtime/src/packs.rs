@@ -8,8 +8,12 @@
 //!   harmless makes the pack need the user's confirmation before `attach` installs it (exit 3):
 //!   hooks, MCP servers, dependencies, parts that run code on their own (`runs_code`), a folder
 //!   that cannot be read in full, or a contents list that is not complete.
-//! - The confirmation is a digest of what was inspected: the exit-3 object carries `digest` and
-//!   `attach --confirm <digest>` installs only while the contents still hash to it.
+//! - The confirmation is a digest of what was inspected: the facts printed, the marketplace
+//!   entries as read, and every file of the pack folder (its path and the hash of its bytes, up to
+//!   [`MAX_WALK`] entries and [`MAX_HASH_BYTES`] bytes). The exit-3 object carries `digest` and
+//!   `attach --confirm <digest>` installs only while the pack still hashes to it. It binds the
+//!   consent to the folder `claude` has on disk (the marketplace clone, or the installed copy);
+//!   it cannot cover what `claude` fetches later for a source it does not store there.
 //! - Output is one JSON object on stdout. Exit codes: 0 done; 1 `claude` failed or is missing,
 //!   or nothing to detach; 2 usage; 3 confirmation needed.
 //!
@@ -22,6 +26,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,6 +58,8 @@ pub const MAX_SCAN: usize = 200;
 pub const MAX_WALK: usize = 5000;
 /// Folder depth the walk goes to; a deeper folder counts as holding hooks.
 pub const MAX_DEPTH: usize = 16;
+/// Bytes the walk reads in all, to fingerprint a pack; a folder with more counts as holding hooks.
+pub const MAX_HASH_BYTES: u64 = 64 * 1024 * 1024;
 /// Bytes read of a skill, an agent file or a frontmatter.
 const MAX_FILE: u64 = 8192;
 /// Bytes read of a plugin manifest; a longer one is not trusted to be free of hooks.
@@ -167,18 +174,24 @@ pub fn run_claude(bin: &str, args: &[String], dir: &Path, limit: Duration) -> Ru
     let stdout = Capture::start(child.stdout.take());
     let stderr = Capture::start(child.stderr.take());
     let deadline = Instant::now() + limit;
+    // `exited` does not reap the child, so until `wait` its pid still names its group and the
+    // group can be killed without a chance of hitting a process that reused the number
     let code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(1),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            other => {
-                // the child has not been reaped, so its pid still names its group
-                sys::kill_group(child.id());
+        let state = sys::exited(child.id());
+        if matches!(state, Ok(false)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        sys::kill_group(child.id());
+        let code = match state {
+            Ok(true) => child.wait().ok().and_then(|s| s.code()).unwrap_or(1),
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break if matches!(other, Ok(None)) { 124 } else { 1 };
+                if matches!(state, Ok(false)) { 124 } else { 1 }
             }
-        }
+        };
+        break code;
     };
     RunOut {
         code,
@@ -207,9 +220,14 @@ pub struct Contents {
     pub mcp_servers: bool,
     /// The names of the packs it depends on (a dependency is installed with it).
     pub dependencies: Vec<String>,
-    /// What runs code on its own besides hooks and MCP servers: `bin`, `channels`,
-    /// `experimental`, `lsp`, `monitors`, `workflows`; sorted.
+    /// What runs code on its own, or changes how Claude Code behaves, besides hooks and MCP
+    /// servers, named by the key or folder that brings it: `bin` (a `bin/` folder or `binaries`),
+    /// `channels`, `experimental`, `fileSuggestion`, `hljsLanguages`, `keybindings`, `lsp`,
+    /// `monitors`, `outputStyles`, `settings`, `statusLine`, `syntaxHighlighting`, `themes`,
+    /// `userConfig`, `workflows`; sorted.
     pub runs_code: Vec<String>,
+    /// A hash of every file of the folder ([`walk_pack`]); empty when there was no folder.
+    pub fingerprint: String,
 }
 
 /// At most `max` bytes of a regular file, as text; `None` when it is not a regular file (a pipe
@@ -303,6 +321,10 @@ fn clean(text: &str) -> String {
 /// escape. There is no YAML reader in this crate, so the check errs toward yes; a sentence that
 /// merely mentions hooks (`runs git hooks`) is not a key and passes.
 fn hooks_key(line: &str) -> bool {
+    // a double-quoted key can fold over lines: its first line then ends in a backslash
+    if line.trim_end().ends_with('\\') {
+        return true;
+    }
     let line = line.to_ascii_lowercase();
     if line.contains("\\u") || line.contains("\\x") {
         return true;
@@ -324,15 +346,18 @@ fn hooks_key(line: &str) -> bool {
 }
 
 /// Whether the frontmatter of `text` could declare hooks ([`hooks_key`]). A frontmatter that does
-/// not end inside the text read cannot be checked, so it counts as declaring them.
+/// not end inside the text read cannot be checked, so it counts as declaring them. It ends at a
+/// line of `---` followed only by spaces, tabs or returns, as in Claude Code, so a line that
+/// merely looks like one (`---` and a no-break space) leaves it open. The opener is read
+/// loosely, in case Claude Code does: a first line that is `---` once all white space is trimmed.
 fn declares_hooks(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
+    if lines.next().map(str::trim) != Some("---") {
         return false;
     }
     for line in lines {
-        if line.trim_end() == "---" {
+        if line.trim_end_matches([' ', '\t', '\r']) == "---" {
             return false;
         }
         if hooks_key(line) {
@@ -365,49 +390,144 @@ fn skills_in(dir: &Path, follow: bool) -> (Vec<SkillInfo>, bool) {
     (skills, incomplete)
 }
 
-/// Whether a walk of the folder `root` cannot say it holds no hooks: it found a symlink or an
-/// entry that is neither a file nor a folder, could not read something, met a name that is not
-/// UTF-8, went past [`MAX_WALK`] entries or [`MAX_DEPTH`] levels, or found a Markdown file whose
-/// frontmatter could declare hooks. Links are never followed. The `.git` folder at the top is git
-/// bookkeeping that Claude Code never loads, and is skipped.
-fn walk_finds_hooks(root: &Path) -> bool {
-    let (mut seen, mut stack) = (0usize, vec![(root.to_path_buf(), 0usize)]);
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(read) = fs::read_dir(&dir) else {
-            return true;
-        };
-        for entry in read {
-            let Ok(entry) = entry else { return true };
-            let Ok(name) = entry.file_name().into_string() else {
-                return true;
-            };
+/// Adds one record to a running hash: a tag, the path and a detail, each with its length, so two
+/// different lists of records never hash alike.
+fn mix(hash: &mut Sha256, tag: u8, path: &[u8], detail: &[u8]) {
+    hash.update([tag]);
+    hash.update((path.len() as u64).to_le_bytes());
+    hash.update(path);
+    hash.update((detail.len() as u64).to_le_bytes());
+    hash.update(detail);
+}
+
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn relative(root: &Path, path: &Path) -> Vec<u8> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.as_os_str().as_bytes().to_vec()
+}
+
+/// The SHA-256 of the file at `path`, read whole, and its first [`MAX_FILE`] bytes. `budget` is
+/// the bytes the walk may still read; `Err(true)` means it ran out, `Err(false)` that the file
+/// could not be read.
+fn hash_file(path: &Path, budget: &mut u64) -> Result<(Vec<u8>, Vec<u8>), bool> {
+    let mut file = fs::File::open(path).map_err(|_| false)?;
+    let (mut hash, mut head, mut chunk) = (Sha256::new(), Vec::new(), [0u8; 65536]);
+    loop {
+        let n = file.read(&mut chunk).map_err(|_| false)?;
+        if n == 0 {
+            break;
+        }
+        *budget = budget.checked_sub(n as u64).ok_or(true)?;
+        hash.update(&chunk[..n]);
+        let room = (MAX_FILE as usize).saturating_sub(head.len());
+        head.extend_from_slice(&chunk[..n.min(room)]);
+    }
+    Ok((hash.finalize().to_vec(), head))
+}
+
+/// What a walk of a pack folder found.
+struct Walked {
+    /// It cannot say the folder holds no hooks.
+    hooks: bool,
+    /// A SHA-256 over every entry it met: path, kind, and for a file the hash of its bytes.
+    fingerprint: String,
+}
+
+/// Walks the folder `root` and says whether it cannot show it holds no hooks: it found a symlink
+/// or an entry that is neither a file nor a folder, could not read something, met a name that is
+/// not UTF-8, went past [`MAX_WALK`] entries, [`MAX_DEPTH`] levels or [`MAX_HASH_BYTES`] bytes, or
+/// found a Markdown file whose frontmatter could declare hooks. Links are never followed (a link
+/// counts by its target text). Every file is read whole into the fingerprint, so a change to any
+/// byte of it, hooks, servers, scripts or text, changes the digest that confirms the pack. The
+/// `.git` folder at the top is git bookkeeping that Claude Code never loads, and is skipped.
+fn walk_pack(root: &Path) -> Walked {
+    let mut all = Sha256::new();
+    let (mut hooks, mut seen, mut budget) = (false, 0usize, MAX_HASH_BYTES);
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        let mut entries = Vec::new();
+        match fs::read_dir(&dir) {
+            Ok(read) => {
+                for entry in read.take(MAX_WALK + 1) {
+                    match entry {
+                        Ok(entry) => entries.push(entry),
+                        Err(_) => {
+                            hooks = true;
+                            mix(&mut all, b'E', &relative(root, &dir), b"");
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                hooks = true;
+                mix(&mut all, b'R', &relative(root, &dir), b"");
+                continue;
+            }
+        }
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name();
             if depth == 0 && name == ".git" {
                 continue;
             }
             seen += 1;
-            let Ok(kind) = entry.file_type() else {
-                return true;
-            };
-            if seen > MAX_WALK || kind.is_symlink() {
-                return true;
+            if seen > MAX_WALK {
+                hooks = true;
+                mix(&mut all, b'T', b"", b"");
+                break 'walk;
             }
             let path = entry.path();
-            if kind.is_dir() {
-                if depth + 1 > MAX_DEPTH {
-                    return true;
+            let rel = relative(root, &path);
+            hooks |= name.to_str().is_none();
+            match entry.file_type() {
+                Err(_) => {
+                    hooks = true;
+                    mix(&mut all, b'?', &rel, b"");
                 }
-                stack.push((path, depth + 1));
-            } else if !kind.is_file() {
-                return true;
-            } else if name.to_ascii_lowercase().ends_with(".md") {
-                match read_prefix(&path, MAX_FILE, false) {
-                    Some(text) if !declares_hooks(&text) => {}
-                    _ => return true,
+                Ok(kind) if kind.is_symlink() => {
+                    hooks = true;
+                    let target = fs::read_link(&path).unwrap_or_default();
+                    mix(&mut all, b'L', &rel, target.as_os_str().as_bytes());
+                }
+                Ok(kind) if kind.is_dir() => {
+                    mix(&mut all, b'D', &rel, b"");
+                    if depth + 1 > MAX_DEPTH {
+                        hooks = true;
+                        mix(&mut all, b'T', &rel, b"");
+                    } else {
+                        stack.push((path, depth + 1));
+                    }
+                }
+                Ok(kind) if kind.is_file() => match hash_file(&path, &mut budget) {
+                    Ok((file_hash, head)) => {
+                        mix(&mut all, b'F', &rel, &file_hash);
+                        let md = name.to_string_lossy().to_ascii_lowercase();
+                        if md.ends_with(".md") {
+                            hooks |= declares_hooks(&String::from_utf8_lossy(&head));
+                        }
+                    }
+                    Err(out_of_budget) => {
+                        hooks = true;
+                        mix(&mut all, b'U', &rel, b"");
+                        if out_of_budget {
+                            break 'walk;
+                        }
+                    }
+                },
+                Ok(_) => {
+                    hooks = true;
+                    mix(&mut all, b'O', &rel, b"");
                 }
             }
         }
     }
-    false
+    Walked {
+        hooks,
+        fingerprint: hex(all.finalize()),
+    }
 }
 
 /// Everything a manifest or a marketplace entry says that matters here.
@@ -460,10 +580,27 @@ fn scan_fields(m: &Map, f: &mut Found) {
         Some(Value::Object(o)) => f.dependencies.extend(o.iter().map(|(k, _)| clean(k))),
         Some(other) => f.dependencies.push(dependency_name(other)),
     }
+    // Keys that run code or change how Claude Code behaves. `binaries` fetches executables into
+    // bin/ at install. `settings`, `statusLine`, `fileSuggestion` and `keybindings` set Claude's
+    // own configuration (a status line and a file suggester are commands). `userConfig` asks the
+    // user for values that hooks and servers then receive. `outputStyles`, `themes`,
+    // `syntaxHighlighting` and `hljsLanguages` change what Claude writes or how the terminal
+    // renders, and the last two can carry code. The list is read off Claude Code 2.1.332, which
+    // has no published schema to check it against.
     for (key, what) in [
         ("monitors", "monitors"),
         ("lspServers", "lsp"),
         ("channels", "channels"),
+        ("binaries", "bin"),
+        ("settings", "settings"),
+        ("statusLine", "statusLine"),
+        ("fileSuggestion", "fileSuggestion"),
+        ("keybindings", "keybindings"),
+        ("userConfig", "userConfig"),
+        ("outputStyles", "outputStyles"),
+        ("themes", "themes"),
+        ("syntaxHighlighting", "syntaxHighlighting"),
+        ("hljsLanguages", "hljsLanguages"),
     ] {
         if m.contains_key(key) {
             f.runs.insert(what);
@@ -578,6 +715,9 @@ fn scan_folder(dir: &Path, c: &mut Contents, f: &mut Found) {
         ("monitors/monitors.json", "monitors"),
         ("bin", "bin"),
         ("workflows", "workflows"),
+        ("settings.json", "settings"),
+        ("output-styles", "outputStyles"),
+        ("themes", "themes"),
     ] {
         if exists(&dir.join(rel)) {
             f.runs.insert(what);
@@ -643,7 +783,9 @@ fn scan_folder(dir: &Path, c: &mut Contents, f: &mut Found) {
         f.hooks |= custom_path(dir, &rel).is_err();
     }
 
-    f.hooks |= walk_finds_hooks(dir);
+    let walked = walk_pack(dir);
+    f.hooks |= walked.hooks;
+    c.fingerprint = walked.fingerprint;
 }
 
 /// What the pack folder `dir` holds, read as files only and never through a symlink: its skills
@@ -1081,6 +1223,10 @@ struct Inspected {
     /// The marketplace lists this name more than once; every entry was looked at and the
     /// contents are the sum, because there is no telling which one Claude Code installs.
     duplicate: bool,
+    /// The marketplace entries as they were read (sorted-key JSON, with the manifest's
+    /// `pluginRoot`), for the digest: the source, ref, sha and version of an entry whose folder
+    /// could not be read show in no fact.
+    entries: Vec<String>,
     contents: Contents,
 }
 
@@ -1118,20 +1264,27 @@ impl Inspected {
         mine.runs_code.sort();
         mine.hooks |= theirs.hooks;
         mine.mcp_servers |= theirs.mcp_servers;
+        mine.fingerprint.push_str(&theirs.fingerprint);
         self.inspectable &= other.inspectable;
+        self.entries.extend(other.entries);
         self
     }
 
-    /// A SHA-256 of what was inspected (everything but the verdict), as 64 hex digits. The user's
-    /// yes is for these contents, and `attach --confirm` checks it against the contents of the
-    /// moment, so a pack that changed after the user looked asks again.
+    /// A SHA-256, as 64 hex digits, of what was inspected: the facts (everything but the
+    /// verdict), the marketplace entries as read, and a fingerprint of every file of the pack
+    /// folder (path, kind and the hash of its bytes, up to [`MAX_WALK`] entries and
+    /// [`MAX_HASH_BYTES`] bytes; past those limits the pack counts as holding hooks and the rest is
+    /// not covered). The user's yes is for these contents, and `attach --confirm` checks it against
+    /// the contents of the moment, so a pack that changed after the user looked asks again.
     fn digest(&self) -> String {
-        let seen = object(self.facts());
-        let bytes = json::dumps(&seen, &json::PY_DEFAULT_SORTED);
-        Sha256::digest(bytes.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        let mut all = Sha256::new();
+        let facts = json::dumps(&object(self.facts()), &json::PY_DEFAULT_SORTED);
+        mix(&mut all, b'f', facts.as_bytes(), b"");
+        for entry in &self.entries {
+            mix(&mut all, b'e', entry.as_bytes(), b"");
+        }
+        mix(&mut all, b'w', self.contents.fingerprint.as_bytes(), b"");
+        hex(all.finalize())
     }
 
     fn facts(&self) -> Vec<(&'static str, Value)> {
@@ -1232,6 +1385,10 @@ fn look_up(ctx: &Ctx, spec: &str) -> Result<Inspected, Fail> {
                 marketplace: market.to_string(),
                 inspectable: dir.is_some(),
                 duplicate: false,
+                entries: vec![format!(
+                    "{}\n{plugin_root:?}",
+                    json::dumps(&Value::Object(plugin.clone()), &json::PY_DEFAULT_SORTED)
+                )],
                 contents: scan(dir.as_deref(), Some(plugin)),
             };
             sum = Some(match sum {
