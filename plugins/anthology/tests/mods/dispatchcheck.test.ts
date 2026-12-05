@@ -1,7 +1,8 @@
 // dispatchcheck.ts (session audit 2, task O): a `tool.call` hook on the Agent tool in the main session
 // that costs no model tokens. An opus `model` on an agent that is not a planner is rewritten to the
 // agent's own model; a `model` equal to the agent's own is dropped; a general-purpose dispatch for a
-// job an Anthology agent does gets a one-line note and is never blocked. The test's own hooks sit
+// job an Anthology agent does gets a one-line note and is never blocked. A subagent's own dispatch
+// is guarded instead: only the Haiku helpers and Explore, always on haiku. The test's own hooks sit
 // beneath the plugin and stand for Claude Code: `tool.call` is the Agent tool (it records the input
 // it was given), `fs.list` and `fs.read` are the installed agents folder, `env.get` the environment.
 import type { On } from 'claude-code'
@@ -253,12 +254,138 @@ test('general-purpose opus is left alone: it has no own model to fall back to', 
   expect(seen.inputs[0]?.model).toBe('opus')
 })
 
-test('a subagent call is never touched', async ($, on) => {
+// A subagent's own dispatch (the call carries an `agentId`) is guarded, not checked like the lead's:
+// only the Haiku helpers and the built-in Explore may start, and always on Haiku. No agent file or
+// folder is read for it.
+const HELPERS = ['anthology:scout', 'anthology:ops', 'anthology:docs-writer', 'Explore']
+const ALLOWED_LIST = 'anthology:scout, anthology:ops, anthology:docs-writer or Explore'
+
+for (const type of HELPERS) {
+  test(`a subagent may start ${type}, and a missing model becomes haiku`, async ($, on) => {
+    const seen = engine(on)
+    const r = await dispatch($, { subagent_type: type, agentId: 'a1', extra: OTHER_FIELDS })
+    expect(r.deny).toBeUndefined()
+    expect(seen.inputs).toHaveLength(1)
+    expect(seen.inputs[0]).toMatchObject({ ...OTHER_FIELDS, model: 'haiku', subagent_type: type, prompt: 'Please do the thing.' })
+    expect(r.context).toBeUndefined()
+    expect(seen.reads).toEqual([])
+    expect(seen.lists).toBe(0)
+  })
+
+  for (const model of ['sonnet', 'opus', 'inherit', 'haikuish']) {
+    test(`a subagent's ${type} on model ${model} runs on haiku`, async ($, on) => {
+      const seen = engine(on)
+      await dispatch($, { subagent_type: type, model, agentId: 'a1' })
+      expect(seen.inputs[0]?.model).toBe('haiku')
+    })
+  }
+}
+
+test('a subagent helper already on haiku is passed on untouched', async ($, on) => {
   const seen = engine(on)
+  await dispatch($, { subagent_type: 'anthology:scout', model: 'haiku', agentId: 'a1', extra: OTHER_FIELDS })
+  expect(seen.inputs[0]).toMatchObject({ ...OTHER_FIELDS, model: 'haiku', subagent_type: 'anthology:scout' })
+})
+
+test('a subagent helper on a full haiku id keeps it', async ($, on) => {
+  const seen = engine(on)
+  await dispatch($, { subagent_type: 'anthology:ops', model: 'claude-haiku-5-5', agentId: 'a1' })
+  expect(seen.inputs[0]?.model).toBe('claude-haiku-5-5')
+})
+
+for (const type of ['anthology:reviewer', 'anthology:ui-reviewer']) {
+  test(`a subagent may never start ${type}: the lead runs reviews`, async ($, on) => {
+    const seen = engine(on)
+    const r = await dispatch($, { subagent_type: type, model: 'haiku', agentId: 'a1' })
+    expect(seen.inputs).toEqual([])
+    expect(r.deny).toContain('never start a reviewer')
+    expect(r.deny).toContain('the lead runs reviews')
+    expect(r.deny).toContain(ALLOWED_LIST)
+  })
+}
+
+const NOT_HELPERS = [
+  'anthology:implementer',
+  'anthology:debugger',
+  'anthology:specialist',
+  'anthology:ui-designer',
+  'anthology:marketer',
+  'anthology:blog-writer',
+  'anthology:architect',
+  'anthology:researcher',
+  'anthology:product-planner',
+  'general-purpose',
+  'claude',
+  'Plan',
+  'my-own-agent',
+  'other:scout',
+  'scout',
+  'anthology:Scout',
+  ' anthology:scout',
+  'anthology:scout ',
+  'anthology:../hooks/x',
+  '',
+]
+for (const type of NOT_HELPERS) {
+  test(`a subagent may not start ${JSON.stringify(type)}`, async ($, on) => {
+    const seen = engine(on)
+    const r = await dispatch($, { subagent_type: type, model: 'haiku', agentId: 'a1' })
+    expect(seen.inputs).toEqual([])
+    expect(r.deny).toContain(ALLOWED_LIST)
+    expect(r.deny).not.toContain('reviewer')
+  })
+}
+
+test('a subagent call with no subagent_type at all is refused', async ($, on) => {
+  const seen = engine(on)
+  const r = await $.tool.call({ tool: 'Agent', description: 'Do the thing', prompt: 'Please.', agentId: 'a1' })
+  expect(seen.inputs).toEqual([])
+  expect(r.deny).toContain(ALLOWED_LIST)
+})
+
+test('the lead keeps the same calls: only the subagent is guarded', async ($, on) => {
+  const seen = engine(on)
+  for (const type of ['anthology:reviewer', 'general-purpose', 'anthology:implementer']) {
+    const r = await dispatch($, { subagent_type: type, model: 'haiku' })
+    expect(r.deny).toBeUndefined()
+  }
+  expect(seen.inputs.map(i => i.subagent_type)).toEqual(['anthology:reviewer', 'general-purpose', 'anthology:implementer'])
+})
+
+test('a refusal from below on a subagent helper is returned as it is', async ($, on) => {
+  engine(on, { denied: true })
+  const r = await dispatch($, { subagent_type: 'anthology:scout', agentId: 'a1' })
+  expect(r.deny).toBe('blocked beneath')
+})
+
+for (const [name, env] of [
+  ['ANTHOLOGY_DISPATCH_CHECK=0', { ANTHOLOGY_DISPATCH_CHECK: '0' }],
+  ['ANTHOLOGY_MODS=0', { ANTHOLOGY_MODS: '0' }],
+] as const) {
+  test(`${name} lifts the subagent guard`, async ($, on) => {
+    const seen = engine(on, { env })
+    const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus', agentId: 'a1' })
+    expect(r.deny).toBeUndefined()
+    expect(seen.inputs[0]).toMatchObject({ subagent_type: 'anthology:implementer', model: 'opus' })
+  })
+}
+
+// An embedded host skips the lead's checks (no one reads a note there), but the guard is a
+// refusal and the agents no longer drop the Agent tool: it holds there too.
+test('an embedded host is guarded too', async ($, on) => {
+  const seen = engine(on, { env: { CLAUDE_CODE_SESSION_ATTENDED: '0' } })
+  const denied = await dispatch($, { subagent_type: 'anthology:implementer', agentId: 'a1' })
+  const helper = await dispatch($, { subagent_type: 'anthology:scout', model: 'sonnet', agentId: 'a1' })
+  expect(denied.deny).toContain(ALLOWED_LIST)
+  expect(helper.deny).toBeUndefined()
+  expect(seen.inputs.map(i => i.model)).toEqual(['haiku'])
+})
+
+test('fails open: a broken env.get lets a subagent call through as it was', async ($, on) => {
+  const seen = engine(on, { fails: ['env.get'] })
   const r = await dispatch($, { subagent_type: 'anthology:implementer', model: 'opus', agentId: 'a1' })
-  expect(seen.inputs[0]?.model).toBe('opus')
-  expect(r.context).toBeUndefined()
-  expect(seen.reads).toEqual([])
+  expect(r.deny).toBeUndefined()
+  expect(seen.inputs[0]).toMatchObject({ subagent_type: 'anthology:implementer', model: 'opus' })
 })
 
 test('a path in the agent type cannot reach another file', async ($, on) => {

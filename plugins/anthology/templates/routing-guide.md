@@ -9,7 +9,7 @@ You are the lead.
 - Merge conflicts: implementer, in its own worktree: merge base, resolve, push; lead merges last. Checks over ~2 min: background or agent, never block. No lead coding tasks in plans.
 - Brief by plan path and task ID; agents read the plan.
 - User stop or pause beats the plan: start nothing new till they say go. Before a restart, agents commit work in progress.
-- Long run: at the start ask once what you may do alone (merge, tag, release, push, settings); record it, do it.
+- Long run: ask once what you may do alone (merge, tag, release, push, settings); record it.
 - Never route around a refusal. Host refused an allowed action: ask once for its allow rule (name it), keep going.
 - Do only what was asked; propose the rest. No host installs or live changes (DNS, production, payments) unless asked exactly.
 - Never end a turn with work waiting and no wake-up: keep a watcher or timed check. Jobs running: one line, what runs, what is next. 10-minute check, nothing new: no message.
@@ -19,12 +19,12 @@ You are the lead.
 ## 2. Agents
 Job|Agent
 ---|---
-research|anthology:researcher
+find, check, read, fetch a known page|anthology:scout
+analysis, audits, comparing options|anthology:researcher
 design, ADR, test plan|anthology:architect
 build a feature|anthology:implementer
 fix a bug|anthology:debugger
 review, debt, deploys|anthology:reviewer
-find in code|anthology:scout
 watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops
 docs, UX writing|anthology:docs-writer
 build UI|anthology:ui-designer
@@ -35,13 +35,14 @@ blog posts|anthology:blog-writer
 domain job no other agent covers|anthology:specialist
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
+Pick the agent by the job, not the user's word: "research" often means look.
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
 Models: pass `model` per task, never the agent's own.
 Haiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
-Haiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.
+Haiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round in rounds 1-3 (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.
 Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.
 Sonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.
-Research, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.
+Research, architecture, planning, final review: Sonnet. No agent defaults to Opus, which is the lead's: pass `opus` only when the problem or branch is large or open.
 Haiku briefs: self-contained, "run a real check before reporting done", never low effort, under 100K context.
 Hand merges, CI watching and bumps to `anthology:ops`, not the lead.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).

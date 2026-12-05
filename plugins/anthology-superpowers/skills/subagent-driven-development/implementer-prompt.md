@@ -56,11 +56,14 @@ Subagent (general-purpose):
     images and shared caches, because they are reused; never touch other
     projects' or stop Docker.
 
-    ## You Do Not Dispatch Subagents
+    ## Helpers, Never Reviewers or Implementers
 
-    Do all of this task's work yourself. Never spawn a subagent to
-    implement part of the task, and above all never spawn a reviewer to
-    check your work. Self-review (below) means reading your own diff.
+    Do all of this task's work yourself. Never dispatch an implementer to
+    build part of the task, and above all never dispatch a reviewer to
+    check your work. A Haiku lookup or test-run helper is allowed when a
+    spawn pays (a search across many files, or a test command run and
+    summarized); do one- or two-call jobs yourself. Self-review (below)
+    means reading your own diff.
     Review is the controller's job: after you report, it dispatches a
     fresh reviewer against your diff. A reviewer you spawn duplicates
     that review at full cost, and its approval counts for nothing in

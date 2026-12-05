@@ -13,7 +13,7 @@ The main session talks to you in normal prose and orchestrates. It does small ta
 | Multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | Sonnet |
 | Research, architecture, planning | Sonnet; Opus only when the problem is large or open |
 
-A plan labels each task's `Model:` by this table. The main session passes the task's `Model:` line as the model, subject to escalation, and never passes an agent's own model; the `Model` column in the roster below is each agent's default. The researcher, architect and product-planner default to Sonnet, so the main session passes `opus` for a large or open problem. The final whole-branch review runs on Sonnet; Opus only when the branch is large or open.
+A plan labels each task's `Model:` by this table. The main session passes the task's `Model:` line as the model, subject to escalation, and never passes an agent's own model; the `Model` column in the roster below is each agent's default. The researcher, architect and product-planner default to Sonnet, so the main session passes `opus` for a large or open problem; no agent defaults to Opus, which is the main session's. The main session picks the agent by the job, not by the user's word: "research" often means look, which is a `scout` job. The final whole-branch review runs on Sonnet; Opus only when the branch is large or open.
 
 Haiku is much cheaper per token, and close to Sonnet on single-shot coding, but far behind on long multi-step work (Terminal-Bench 39% against 71%). Its price rises five times once a prompt passes 100K tokens, and at low effort it skips verification. So a Haiku brief is self-contained, requires "run a real check before reporting done", never asks for low effort and keeps context under 100K. The Haiku agents (`ops`, `scout`, `docs-writer`) set `effort: medium` and `autoCompactWindow: 100000` in their frontmatter for this.
 
@@ -36,13 +36,13 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 
 | Agent | Model | Edits | Use it for | Knowledge it reads |
 |---|---|---|---|---|
-| `researcher` | sonnet | no | Research, competitor and user-research synthesis | synthesize-research; competitive-brief, research-synthesis, ux-research and journey-mapping only when the job needs them |
+| `researcher` | sonnet | no | Analysis, audits, measurement and comparing options across sources; competitor and user-research synthesis. Not lookups or file exploration (use `scout`) | synthesize-research; competitive-brief, research-synthesis, ux-research and journey-mapping only when the job needs them |
 | `architect` | sonnet | no | Architecture, system design, test strategy, plans | system-design, architecture, testing-strategy; preloaded: writing-plans |
 | `implementer` | sonnet | yes, in a worktree | Building from a clear plan | karpathy-guidelines; preloaded: test-driven-development, verification-before-completion |
 | `specialist` | sonnet | yes, in a worktree | Domain work that no other agent's role covers (for example video rendering), driven by an attached skill that matches the job | karpathy-guidelines; preloaded: test-driven-development, verification-before-completion; plus the attached skills that match the job |
 | `debugger` | sonnet | yes, in a worktree | Reproducible bugs | karpathy-guidelines; preloaded: systematic-debugging |
 | `reviewer` | sonnet | no | Code review, tech debt, deploy readiness, marketing copy review | code-review-checklist, karpathy-guidelines; tech-debt, deploy-checklist, brand-review and copy-editing only when they apply |
-| `scout` | haiku | no | Finding code, running tests, summarizing output | none |
+| `scout` | haiku | no | Finding code, exploring files, checking a fact or version, fetching and summarizing a known web page, running tests, summarizing output | none |
 | `docs-writer` | haiku | yes, in a worktree | Documentation, UX writing for UI someone else builds | documentation; humanizer when it wrote prose; ux-writing, ux-microcopy and dashboard-copy only for a UX-writing job |
 | `ui-designer` | sonnet | yes, in a worktree | Building UI and the strings in it, cloning a site's look | frontend-design, avoid-ai-design; per job only: design-taste-frontend and landing-page for websites and landing pages, ui-taste for app screens, web-design-system and design-systems for design systems, design-handoff, interaction-design, design-elevation; website-clone only for a clone or a named reference site; ux-microcopy and dashboard-copy only for product, app or dashboard screens |
 | `ui-reviewer` | sonnet | no | Reviewing the rendered UI in BrowserOS Neo | web-design-guidelines, web-review, design-critique, accessibility-audit, avoid-ai-design |
@@ -58,11 +58,21 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 - **`ops` never decides.** It carries out what the lead hands it. It does not choose to merge, does not fix code and does not route around a refusal: a red check or a refused command goes back to the lead.
 - **Who writes which copy.** `ui-designer` writes the strings in UI it builds; `docs-writer` writes UX copy for UI someone else builds; `marketer` writes marketing copy; `blog-writer` writes blog posts; `reviewer` checks marketing deliverables for claims, brand voice and copy. `dashboard-copy` is Anthology's own knowledge, written from Carbon and GOV.UK guidance.
 - **For websites and landing pages** `design-taste-frontend` leads. **For app screens** `ui-taste` leads. `frontend-design` is the baseline.
-- **No agent can call other agents,** so the main session stays the single orchestrator. In the Edits column, "no" means the Edit, Write and NotebookEdit tools are turned off for that agent. It can still run Bash, which is how it saves its own memory notes. "Docs only" for `product-planner`, `marketer` and `blog-writer` is an instruction in the agent, not a tool restriction.
+- **Only the main session starts agents freely.** Sonnet and Opus agents may start Haiku helpers and nothing else (see [Who may start whom](#who-may-start-whom)), so the main session stays the orchestrator and runs every review. In the Edits column, "no" means the Edit, Write and NotebookEdit tools are turned off for that agent. It can still run Bash, which is how it saves its own memory notes. "Docs only" for `product-planner`, `marketer` and `blog-writer` is an instruction in the agent, not a tool restriction.
 - **Every agent has project memory** (see [Memory](memory.md)).
 - **Security work** goes to the `claude-security` plugin. There is no Anthology agent for it.
 
 Agents write in one fixed terse style in chat and reports. Files, code, commits and docs stay in normal prose. There is no switch.
+
+## Who may start whom
+
+The main session may start any agent. A Sonnet or Opus agent (every roster agent except `scout`, `ops` and `docs-writer`) has the `Agent` tool, so it may hand sub-work to a Haiku helper: `anthology:scout`, `anthology:ops`, `anthology:docs-writer` or the built-in `Explore`. The three Haiku agents keep `disallowedTools: Agent`, so nesting stops at two levels.
+
+- **The guard.** Claude Code ignores an `Agent(type)` allowlist inside a subagent, so the [dispatch check](mods.md#the-subagent-guard) enforces it in code for every subagent's `Agent` call. Any type outside the four helpers is refused, with a reason that names them. A reviewer type (`reviewer`, `ui-reviewer`) is refused by name: the main session runs the reviews, and a reviewer a worker starts only repeats one. A helper's `model` is rewritten to `haiku` when it is missing or something else.
+- **The delegation rule.** Each Sonnet and Opus agent carries the same line in its `Do` section: "Helpers: hand sub-work to a Haiku helper (`anthology:scout`, `anthology:ops` or `anthology:docs-writer`) only when a spawn pays: a search across many files, a test command run and summarized, or a mechanical edit in a file you are not editing. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output." The threshold is provisional.
+- **No budgets.** Nothing caps the number of helpers, their turns or their spend.
+- **Talking to a nested agent.** The main session can send a message to a running helper with `SendMessage`, using the id that `ListAgents` shows. Anthology blocks neither tool. The brief a helper receives is all it knows, so a helper's report goes to the agent that started it, not to the main session.
+- **Your own orchestrator.** The guard also applies to a general-purpose subagent that you start to run the subagent-driven-development loop (the opt-in pattern in the superpowers notes). Set `ANTHOLOGY_DISPATCH_CHECK=0` for such a run.
 
 ## Commands
 

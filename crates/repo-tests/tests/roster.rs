@@ -453,6 +453,9 @@ mod roster_test {
         );
     }
 
+    // Nesting stops at depth 2 (owner, 2026-12-05): only the three Haiku agents drop the Agent
+    // tool; every Sonnet agent keeps it, so it can hand literally small work to a Haiku helper.
+    // Which types a subagent may start is the mods guard's job (hooks/mods/dispatchcheck.ts).
     #[test]
     fn test_disallowed_tools() {
         each_agent(
@@ -461,11 +464,38 @@ mod roster_test {
                 let Some((meta, _)) = load(spec.name, p) else {
                     return;
                 };
-                let mut want: BTreeSet<String> = BTreeSet::from(["Agent".to_string()]);
+                let mut want: BTreeSet<String> = BTreeSet::new();
+                if spec.model == "haiku" {
+                    want.insert("Agent".to_string());
+                }
                 if spec.edits == "no" {
                     want.extend(strings(&["Edit", "Write", "NotebookEdit"]));
                 }
                 expect_eq(p, disallowed(&meta), want, "disallowedTools");
+            },
+        );
+    }
+
+    /// The delegation rule, the same line in the `Do` section of every Sonnet agent (owner,
+    /// 2026-12-05). The threshold is provisional: the lead may tune it after the session-time report.
+    const HELPERS_RULE: &str = "- Helpers: hand sub-work to a Haiku helper (`anthology:scout`, `anthology:ops` or `anthology:docs-writer`) only when a spawn pays: a search across many files, a test command run and summarized, or a mechanical edit in a file you are not editing. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.";
+
+    #[test]
+    fn test_sonnet_agents_carry_the_delegation_rule_and_haiku_agents_do_not() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, rules)) = load_section(spec.name, "Do", p) else {
+                    return;
+                };
+                let has = rules.lines().any(|l| l == HELPERS_RULE);
+                expect_eq(p, has, spec.model != "haiku", "delegation rule in Do");
+                expect_eq(
+                    p,
+                    rules.matches("- Helpers:").count(),
+                    usize::from(spec.model != "haiku"),
+                    "Helpers lines in Do",
+                );
             },
         );
     }
@@ -1620,7 +1650,7 @@ mod roster_test {
             }
         }
         // A click-through of every button is unsafe on a live site, and the researcher is not
-        // reachable from a planner (it cannot dispatch agents).
+        // reachable from a planner (a subagent may start only the Haiku helpers: the mods guard).
         let (_, reviewer) = agent("ui-reviewer").unwrap();
         assert!(!reviewer.contains("caret and button"));
         let (_, planner) = agent("product-planner").unwrap();
