@@ -120,15 +120,18 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     if ids(&list).iter().any(|id| id.starts_with("hooked-pack")) {
         problems.push("hooked-pack was installed before it was confirmed".to_string());
     }
+    // A well-formed digest of something else: refused with exit 3, nothing installed.
     let (code, _) = skills(
         ctx,
         &tmp,
         &repo,
-        &["attach", HOOKED_PACK, "--confirm", "not-the-digest"],
+        &["attach", HOOKED_PACK, "--confirm", &"0".repeat(64)],
     )?;
     let (_, list) = skills(ctx, &tmp, &repo, &["list"])?;
-    if code == 0 || ids(&list).iter().any(|id| id.starts_with("hooked-pack")) {
-        problems.push("a wrong --confirm digest installed hooked-pack".to_string());
+    if code != 3 || ids(&list).iter().any(|id| id.starts_with("hooked-pack")) {
+        problems.push(format!(
+            "a wrong --confirm digest did not exit 3 without installing (exit {code})"
+        ));
     }
     let (code, _) = skills(
         ctx,
