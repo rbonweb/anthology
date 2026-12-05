@@ -11,3 +11,7 @@
 
 pub mod config;
 pub mod pairing;
+// SWAP(Task 13, Task 14): delete `engine_standin` once `engine`, `filter` and `stream` are merged.
+pub mod claude;
+pub mod engine_standin;
+pub mod settings;
