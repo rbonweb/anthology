@@ -9,5 +9,9 @@
 //! - [`config`]: the roles, the connections and the private `config.json`.
 #![deny(unsafe_code)]
 
+pub mod attempt;
 pub mod config;
+pub mod engine;
+pub mod failover;
 pub mod pairing;
+pub mod stream;

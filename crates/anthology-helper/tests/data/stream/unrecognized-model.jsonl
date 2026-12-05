@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","cwd":"/home/tester/job","session_id":"s-um","tools":["Read","Edit"],"mcp_servers":[],"model":"glm-5.3-flash","permissionMode":"default","apiKeySource":"apiKeyHelper","claude_code_version":"2.1.332"}
+{"type":"system","subtype":"api_error","error":"unrecognized_model: glm-5.3-flash is not a known model, using default limits","session_id":"s-um"}
+{"type":"assistant","message":{"model":"glm-5.3-flash","id":"msg_um_1","type":"message","role":"assistant","content":[{"type":"text","text":"Finished."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5}},"session_id":"s-um"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":2100,"num_turns":1,"result":"Finished.","session_id":"s-um","total_cost_usd":0,"api_error_status":null}

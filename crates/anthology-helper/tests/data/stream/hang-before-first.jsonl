@@ -1,0 +1,1 @@
+{"type":"system","subtype":"init","cwd":"/home/tester/job","session_id":"s-hang","tools":["Read"],"mcp_servers":[],"model":"spike-provider/claude-haiku-5-5","permissionMode":"default","apiKeySource":"apiKeyHelper","claude_code_version":"2.1.332"}
