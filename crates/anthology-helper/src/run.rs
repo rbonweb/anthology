@@ -38,10 +38,6 @@ use crate::scope::{self, Scope, Violation};
 use crate::store::Tokens;
 use crate::{scripts, spend, status, worktree};
 
-/// The longest a test run may last in all, whatever it prints (lead ruling): a safety stop for a
-/// test that loops while it still prints, not a budget.
-pub const TEST_WALL: Duration = Duration::from_secs(30 * 60);
-
 /// The most bytes of a read job's answer.
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// The most bytes of a spec file.
@@ -177,7 +173,11 @@ struct Run<'a, 'd> {
     run_dir: PathBuf,
     files: Cleanup,
     key_helper: PathBuf,
-    mcp_config: Option<PathBuf>,
+    /// The MCP servers the job may see. The engine deletes `mcp.json` when a worker ends, so the
+    /// file is written again for every start.
+    mcp_subset: Option<Map>,
+    /// The inputs as real paths, checked against the private folders.
+    input_sources: Vec<PathBuf>,
     inputs_dir: Option<PathBuf>,
     input_files: Vec<PathBuf>,
     spec_text: String,
@@ -193,7 +193,10 @@ struct Run<'a, 'd> {
     went_to_go: bool,
     retried: bool,
     down_seen: bool,
-    last_resets_at: Option<String>,
+    /// An auth or access failure was seen (a Console 401 or 403, a Go 401).
+    refused: bool,
+    /// The earliest quota reset time any connection gave.
+    earliest_reset: Option<String>,
 }
 
 impl<'a, 'd> Run<'a, 'd> {
@@ -234,7 +237,8 @@ impl<'a, 'd> Run<'a, 'd> {
             run_dir,
             files: Cleanup::default(),
             key_helper: PathBuf::new(),
-            mcp_config: None,
+            mcp_subset: None,
+            input_sources: Vec::new(),
             inputs_dir: None,
             input_files: Vec::new(),
             spec_text: String::new(),
@@ -246,7 +250,8 @@ impl<'a, 'd> Run<'a, 'd> {
             went_to_go: false,
             retried: false,
             down_seen: false,
-            last_resets_at: None,
+            refused: false,
+            earliest_reset: None,
         }
     }
 
@@ -258,6 +263,7 @@ impl<'a, 'd> Run<'a, 'd> {
     fn go(&mut self) -> Step<()> {
         let spec = self.check_role()?;
         self.spec_text = self.read_spec()?;
+        self.check_inputs()?;
         if self.args.mode == Mode::Read {
             self.check_read_job()?;
         }
@@ -269,13 +275,19 @@ impl<'a, 'd> Run<'a, 'd> {
                 return Ok(());
             }
         }
+        // A key or a model access that was refused needs the user, not time: unavailable.
+        if self.refused {
+            return Err(Stop::unavailable(
+                "the key or its model access was refused (auth or access) and no other connection could run the job",
+            ));
+        }
         if self.down_seen {
             return Err(Stop::unavailable(
                 "no service on the failover chain answered",
             ));
         }
         let mut stop = Stop::new(Status::Quota, "credit");
-        stop.resets_at = self.last_resets_at.take();
+        stop.resets_at = self.earliest_reset.take();
         Err(stop)
     }
 
@@ -296,10 +308,48 @@ impl<'a, 'd> Run<'a, 'd> {
         Ok(spec.clone())
     }
 
+    /// The real path of a file the job is given (the spec, an input), refused when it lies in the
+    /// key folder or in the helper's own folder: what the spec holds goes to the model, and an
+    /// input is copied where the worker can read it.
+    fn real_path(&self, what: &str, given: &Path) -> Step<PathBuf> {
+        let real = fs::canonicalize(given).map_err(|e| {
+            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
+        })?;
+        let private = [key_dir(self.env()), helper_dir(self.env())];
+        let inside = private.iter().any(|dir| {
+            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            real.starts_with(dir)
+        });
+        if inside {
+            return Err(Stop::unavailable(format!(
+                "the {what} {} lies in a private folder of the helper",
+                given.display()
+            )));
+        }
+        Ok(real)
+    }
+
+    /// The inputs, as real paths: each a regular file outside the private folders.
+    fn check_inputs(&mut self) -> Step<()> {
+        for given in &self.args.inputs {
+            let is_file = fs::symlink_metadata(given).is_ok_and(|m| m.file_type().is_file());
+            let real = self.real_path("input", given)?;
+            if !is_file {
+                return Err(Stop::unavailable(format!(
+                    "input {} is not a regular file",
+                    given.display()
+                )));
+            }
+            self.input_sources.push(real);
+        }
+        Ok(())
+    }
+
     fn read_spec(&self) -> Step<String> {
-        let path = &self.args.spec;
+        let given = &self.args.spec;
+        let path = &self.real_path("spec", given)?;
         let unreadable = |why: &str| {
-            Stop::unavailable(format!("cannot read the spec {}: {why}", path.display()))
+            Stop::unavailable(format!("cannot read the spec {}: {why}", given.display()))
         };
         let meta = fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?;
         if !meta.is_file() {
@@ -390,25 +440,22 @@ impl<'a, 'd> Run<'a, 'd> {
         self.files.files.push(self.key_helper.clone());
 
         if !self.args.mcp_servers.is_empty() {
-            self.mcp_config = Some(self.write_mcp_subset()?);
+            self.mcp_subset = Some(self.read_mcp_subset()?);
         }
-        if !self.args.inputs.is_empty() {
+        if !self.input_sources.is_empty() {
             self.copy_inputs()?;
         }
         Ok(())
     }
 
-    fn write_mcp_subset(&mut self) -> Step<PathBuf> {
+    fn read_mcp_subset(&self) -> Step<Map> {
         let path = mcp::claude_json_path(self.env());
         let unreadable =
             |why: String| Stop::unavailable(format!("cannot read the MCP config: {why}"));
         let bytes = fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
         let doc =
             json::loads(&String::from_utf8_lossy(&bytes)).map_err(|e| unreadable(e.py_str("")))?;
-        let subset =
-            mcp::subset(&doc, self.repo, &self.args.mcp_servers).map_err(Stop::unavailable)?;
-        mcp::write_subset(&self.run_dir, &subset)
-            .map_err(|e| Stop::unavailable(format!("cannot write the MCP subset: {e}")))
+        mcp::subset(&doc, self.repo, &self.args.mcp_servers).map_err(Stop::unavailable)
     }
 
     /// Copies each input file to `<ah>/helper/inputs/<run_id>/`: outside the run folder, which the
@@ -424,14 +471,7 @@ impl<'a, 'd> Run<'a, 'd> {
             .create(&dir)
             .map_err(|e| fail("folder", e))?;
         self.files.dirs.push(dir.clone());
-        for (i, source) in self.args.inputs.iter().enumerate() {
-            let is_file = fs::symlink_metadata(source).is_ok_and(|m| m.file_type().is_file());
-            if !is_file {
-                return Err(Stop::unavailable(format!(
-                    "input {} is not a regular file",
-                    source.display()
-                )));
-            }
+        for (i, source) in self.input_sources.iter().enumerate() {
             let name: String = source
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -489,6 +529,17 @@ impl<'a, 'd> Run<'a, 'd> {
         {
             all.extend(for_role(Role::Bulk, bulk));
         }
+        // One model on one route is tried once: a `default` role on Go and a `bulk` role on the
+        // same Go model would otherwise run the same thing twice.
+        let mut seen: Vec<(Endpoint, String)> = Vec::new();
+        all.retain(|c| {
+            let key = (c.spec.endpoint, c.model_id());
+            let new = !seen.contains(&key);
+            if new {
+                seen.push(key);
+            }
+            new
+        });
         all
     }
 
@@ -615,6 +666,13 @@ impl<'a, 'd> Run<'a, 'd> {
         text: String,
     ) -> Step<AttemptEnd> {
         let _ = write_private(&self.run_dir.join("brief.md"), text.as_bytes());
+        let mcp_config = match &self.mcp_subset {
+            Some(subset) => Some(
+                mcp::write_subset(&self.run_dir, subset)
+                    .map_err(|e| Stop::unavailable(format!("cannot write the MCP subset: {e}")))?,
+            ),
+            None => None,
+        };
         let job = EngineJob {
             folder: folder.to_path_buf(),
             run_dir: self.run_dir.clone(),
@@ -622,7 +680,7 @@ impl<'a, 'd> Run<'a, 'd> {
             model_id: id.to_string(),
             brief: text,
             filter: self.filter(folder, wrapper),
-            mcp_config: self.mcp_config.clone(),
+            mcp_config,
             key_helper: self.key_helper.clone(),
             log: self.run_dir.join("log.jsonl"),
         };
@@ -716,13 +774,19 @@ impl<'a, 'd> Run<'a, 'd> {
                 if retry {
                     return Err(stop_on_retry("the connection hit its quota"));
                 }
-                self.last_resets_at = resets_at;
+                if let Some(new) = resets_at {
+                    self.earliest_reset = Some(match self.earliest_reset.take() {
+                        Some(old) if !is_earlier(&new, &old) => old,
+                        _ => new,
+                    });
+                }
                 Ok(None)
             }
             // Credit, auth and access: the connection is no good until the user acts.
             dead => {
                 let word = failure_word(&dead);
                 self.mark(cand, word);
+                self.refused |= matches!(dead, Failure::Auth | Failure::Access);
                 if retry {
                     return Err(stop_on_retry(&format!("the connection failed ({word})")));
                 }
@@ -765,9 +829,13 @@ impl<'a, 'd> Run<'a, 'd> {
     ) -> Step<()> {
         let env = self.deps.env;
         let stall = Duration::from_secs(self.cfg.stall_secs);
+        let mut artifacts: Vec<String> = Vec::new();
         let changes = loop {
-            let changes = scope::changes(env, folder)
-                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
+            let changes: Vec<_> = scope::changes(env, folder)
+                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?
+                .into_iter()
+                .filter(|c| !artifacts.contains(&c.path))
+                .collect();
             let violations = scope::check(&changes, &self.args.scope, self.args.writes_tests);
             if !violations.is_empty() {
                 return Err(Stop::failed(violations_text(&violations)));
@@ -778,7 +846,7 @@ impl<'a, 'd> Run<'a, 'd> {
             let Some(test) = &self.args.test else {
                 break changes;
             };
-            let outcome = self.deps.tests.run_capped(folder, test, stall, TEST_WALL);
+            let outcome = self.deps.tests.run(folder, test, stall);
             if outcome.stalled {
                 self.res.tests = "stalled";
                 return Err(Stop::failed("test stalled"));
@@ -792,6 +860,17 @@ impl<'a, 'd> Run<'a, 'd> {
                 return Err(Stop::failed("the tests failed twice"));
             }
             self.retried = true;
+            // What the test run left in the folder (an unignored build file, a rewritten lock
+            // file) is not the worker's change: the retry is judged without it, and it is never
+            // committed.
+            let after = scope::changes(env, folder)
+                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
+            artifacts.extend(
+                after
+                    .into_iter()
+                    .map(|c| c.path)
+                    .filter(|p| !changes.iter().any(|c| &c.path == p)),
+            );
             let text = brief(
                 self.args.mode,
                 &self.brief_spec(),
@@ -857,6 +936,8 @@ impl<'a, 'd> Run<'a, 'd> {
             Ok(()) => {
                 self.res.status = Status::Done;
                 self.res.reason = None;
+                // The finished job keeps its worktree: it is the result.
+                self.wt = None;
             }
             Err(stop) => {
                 self.res.status = stop.status;
@@ -917,7 +998,7 @@ impl<'a, 'd> Run<'a, 'd> {
         }
         // `self.files` goes with `self`: the key helper, settings, MCP subset, wrapper and the
         // input copies are deleted here.
-        self.res
+        self.res.clone()
     }
 
     /// One line in `go-usage.jsonl`: the windows as the Go meter shows them now, and this job's
@@ -960,6 +1041,14 @@ impl<'a, 'd> Run<'a, 'd> {
     }
 }
 
+/// A worker that panics the run (or any bug in it) must not leave its worktree and branch: a job
+/// that did not finish keeps neither. A finished job has cleared `wt` already.
+impl Drop for Run<'_, '_> {
+    fn drop(&mut self) {
+        self.discard_current();
+    }
+}
+
 /// One line, with no space after `,` or `:`.
 const ONE_LINE: DumpOpts = DumpOpts {
     item_sep: ",",
@@ -976,6 +1065,52 @@ fn percent(p: Option<f64>) -> Value {
         Some(p) if p.is_finite() => Value::Float(p),
         _ => Value::Null,
     }
+}
+
+/// Is the ISO-8601 time `a` before `b`? A time that does not parse is never earlier.
+fn is_earlier(a: &str, b: &str) -> bool {
+    match (iso_epoch(a), iso_epoch(b)) {
+        (Some(a), Some(b)) => a < b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Epoch seconds of `YYYY-MM-DDTHH:MM[:SS[.fraction]][Z|+HH[:MM]|-HH[:MM]]`; no zone is UTC.
+fn iso_epoch(text: &str) -> Option<i64> {
+    let num = |s: &str| s.parse::<i64>().ok();
+    let (date, time) = text.split_once('T')?;
+    let mut d = date.split('-');
+    let (y, m, day) = (num(d.next()?)?, num(d.next()?)?, num(d.next()?)?);
+    let zone_at = time.find(['Z', '+', '-']).unwrap_or(time.len());
+    let (clock, zone) = time.split_at(zone_at);
+    let mut c = clock.split(':');
+    let hour = num(c.next()?)?;
+    let minute = num(c.next()?)?;
+    let second = c
+        .next()
+        .and_then(|s| num(s.split('.').next()?))
+        .unwrap_or(0);
+    let offset = match zone.chars().next() {
+        Some(sign @ ('+' | '-')) => {
+            let digits: String = zone[1..].chars().filter(char::is_ascii_digit).collect();
+            let (h, mi) = (
+                num(digits.get(..2)?)?,
+                num(digits.get(2..4).unwrap_or("0"))?,
+            );
+            let secs = h * 3600 + mi * 60;
+            if sign == '+' { secs } else { -secs }
+        }
+        _ => 0,
+    };
+    // Days from the civil date (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 /// The word a failed connection is marked with.
