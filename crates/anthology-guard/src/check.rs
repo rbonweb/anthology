@@ -53,7 +53,7 @@ pub enum Verdict {
 }
 
 /// The id shown for a [`Verdict::TooComplex`] block: `Blocked by anthology-guardrails (G0): …`
-/// (FW-H's id; not a policy rule, so [`Rule`] stays G1 to G6).
+/// (FW-H's id; not a policy rule, so [`Rule`] stays G1 to G7).
 pub const TOO_COMPLEX_ID: &str = "G0";
 
 /// The message of a [`Verdict::TooComplex`] block (FW-H's `TOO_COMPLEX`, verbatim).

@@ -122,6 +122,89 @@ fn code_that_spells_the_key_folder_is_refused() {
 }
 
 #[test]
+fn code_that_splits_the_folder_name_with_braces_is_refused() {
+    // a shell or glob library expands the group at run time: G3 reads the Chrome analog the same way
+    assert_g7(
+        tool(
+            "mcp__repl__run",
+            &[(
+                "code",
+                "open(\"/home/tester/.config/{anthology-,x}helper/k\")",
+            )],
+        ),
+        "brace-split name in a code key",
+    );
+    // a brace group that cannot name the folder stays allowed
+    assert_eq!(
+        verdict(tool(
+            "mcp__repl__run",
+            &[("code", "open(\"/home/tester/.cache/{a,b}/k\")")]
+        )),
+        Verdict::Allow
+    );
+}
+
+#[test]
+fn code_reads_a_relative_path_anywhere_but_a_word_does_not() {
+    // code builds paths from any base, so a nested relative one counts (as G3 reads code)
+    assert_g7(
+        tool(
+            "mcp__repl__run",
+            &[("code", "open('proj/.config/anthology-helper/k')")],
+        ),
+        "relative path in a code key",
+    );
+    // a path word resolves against the working folder, not the home
+    assert_eq!(
+        verdict(tool(
+            "Read",
+            &[("file_path", "proj/.config/anthology-helper/k")]
+        )),
+        Verdict::Allow
+    );
+}
+
+#[test]
+fn written_text_that_names_the_folder_stays_allowed() {
+    // builders write code and docs that name the folder; only a path read is refused
+    assert_eq!(
+        verdict(tool(
+            "Write",
+            &[
+                ("file_path", "docs/helper.md"),
+                (
+                    "content",
+                    "the key is in ~/.config/anthology-helper/opencode.env"
+                ),
+            ]
+        )),
+        Verdict::Allow
+    );
+    assert_eq!(
+        verdict(tool(
+            "Edit",
+            &[
+                ("file_path", "docs/helper.md"),
+                ("old_string", "old"),
+                (
+                    "new_string",
+                    "see /home/tester/.config/anthology-helper/x.env"
+                ),
+            ]
+        )),
+        Verdict::Allow
+    );
+    // a Grep pattern is a regex over file contents, not a path
+    assert_eq!(
+        verdict(tool(
+            "Grep",
+            &[("pattern", "~/.config/anthology-helper"), ("path", "docs")]
+        )),
+        Verdict::Allow
+    );
+}
+
+#[test]
 fn other_anthology_credentials_and_look_alike_folders_stay_readable() {
     assert_allowed("cat ~/.config/anthology/x.env");
     assert_allowed("ls ~/.config/anthology");

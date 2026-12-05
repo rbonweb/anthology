@@ -5,18 +5,9 @@
 use anthology_pycompat::json::Value;
 use anthology_shell::Entry;
 
+use super::g3::PLAIN_TEXT_KEYS;
 use super::{Limit, either};
 use crate::paths::{Paths, code_strings, path_strings, search_roots};
-
-/// Written text and the shell command, never read as paths (G3's list).
-const PLAIN_TEXT_KEYS: &[&str] = &[
-    "content",
-    "new_string",
-    "new_source",
-    "old_string",
-    "edits",
-    "command",
-];
 
 /// The G7 test on a tool's input: strings under path-like keys, the Glob/Grep search roots,
 /// and code under code keys. Grep's `pattern` is a regex over file contents, not a path;

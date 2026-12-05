@@ -852,12 +852,12 @@ fn may_name_profile(candidate: &str) -> bool {
 }
 
 /// [`may_name_profile`] for the key folder: a separator (or an encoded `%2F`) and the folder's
-/// name, a glob, or a `$` or `~` that splices in a home. G3's root hint (`config`, `chrom`) is
+/// name, a glob or brace group (`{anthology-,x}helper`), or a `$` or `~` that splices in a home. G3's root hint (`config`, `chrom`) is
 /// not used: a relative word such as `anthology-helper/k.env` has no `config` in it.
 fn may_name_key(candidate: &str) -> bool {
     let lowered = pystr::lower(candidate);
     (candidate.contains(['/', '\\']) || lowered.contains("%2f"))
-        && (candidate.contains(['*', '?', '[', '$', '~'])
+        && (candidate.contains(['*', '?', '[', '{', '$', '~'])
             || KEY_ROOTS.iter().any(|root| {
                 root.rsplit('/')
                     .next()
