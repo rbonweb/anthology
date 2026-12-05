@@ -20,6 +20,7 @@
 #![deny(unsafe_code)]
 
 pub mod attempt;
+pub mod claude;
 pub mod commit;
 pub mod config;
 pub mod container;
@@ -30,9 +31,11 @@ pub mod gate;
 pub mod keyfile;
 pub mod mcp;
 pub mod pairing;
+pub mod pgid;
 pub mod record;
 pub mod scope;
 pub mod scripts;
+pub mod settings;
 pub mod spend;
 pub mod status;
 pub mod store;
