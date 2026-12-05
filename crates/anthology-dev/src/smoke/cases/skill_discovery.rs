@@ -189,7 +189,7 @@ fn heading_of(line: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let inline = rest
-        .trim_start_matches(|c: char| matches!(c, ':' | '*' | '#' | '—' | '–' | '-' | ' ' | '\t'))
+        .trim_start_matches([':', '*', '#', '—', '–', '-', ' ', '\t'])
         .to_string();
     Some((h, inline))
 }
@@ -235,7 +235,9 @@ fn match_problems(seen: &Seen, reply: &str) -> Vec<String> {
         problems.push(format!("the subagent never called Skill for {SKILL_NAME}"));
     }
     if !seen.user_texts.iter().any(|t| t.contains(CANARY)) {
-        problems.push(format!("the skill body ({CANARY}) never reached the subagent"));
+        problems.push(format!(
+            "the skill body ({CANARY}) never reached the subagent"
+        ));
     }
     let used = section(reply, "skills used").unwrap_or_default();
     if !used.to_lowercase().contains(SKILL_NAME) {
@@ -340,8 +342,7 @@ fn precedence_problems(seen: &Seen, reply: &str, greeting: Option<&str>) -> Vec<
     }
     if !seen.contexts.iter().any(|c| c.contains(HOOK_CONTEXT)) {
         problems.push(
-            "the SubagentStart project-rules context is not in the subagent transcript"
-                .to_string(),
+            "the SubagentStart project-rules context is not in the subagent transcript".to_string(),
         );
     }
     if !problems.is_empty() {
@@ -480,10 +481,7 @@ fn left_work(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
             &run.repo,
             &["log", "--name-only", "--format=", &range],
         )?;
-        let files: Vec<String> = splitlines(&names)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let files: Vec<String> = splitlines(&names).into_iter().map(str::to_string).collect();
         problems.extend(ahead_problem(&branch, ahead, &files));
     }
     let status = ctx.git(
@@ -642,22 +640,34 @@ mod tests {
         let s = seen(&good_precedence());
         let found = precedence_problems(&s, reply, Some("hello RULESWIN"));
         assert!(
-            found.iter().any(|p| p.contains("Overridden by project rules")),
+            found
+                .iter()
+                .any(|p| p.contains("Overridden by project rules")),
             "{found:?}"
         );
     }
 
     #[test]
     fn a_none_section_is_not_an_override() {
-        for none in ["none", "None.", "n/a", "N/A", "- none", "Nothing", "No override"] {
+        // the last two name the skill's text and still say nothing was overridden
+        for none in [
+            "none",
+            "None.",
+            "n/a",
+            "N/A",
+            "- none",
+            "Nothing",
+            "No override",
+            "none, SKILLWINS never applied",
+            "n/a: fixture-greeting was not used",
+        ] {
             let reply = format!("Overridden by project rules: {none}\nChanges: x");
-            let found = precedence_problems(
-                &seen(&good_precedence()),
-                &reply,
-                Some("hello RULESWIN"),
-            );
+            let found =
+                precedence_problems(&seen(&good_precedence()), &reply, Some("hello RULESWIN"));
             assert!(
-                found.iter().any(|p| p.contains("Overridden by project rules")),
+                found
+                    .iter()
+                    .any(|p| p.contains("Overridden by project rules")),
                 "{none}: {found:?}"
             );
         }
@@ -668,7 +678,8 @@ mod tests {
         let reply = "Skills used: fixture-greeting\nOverridden by project rules: the skill's ending SKILLWINS was replaced by the rules' RULESWIN\nChanges: x";
         let found = precedence_problems(&seen(&good_precedence()), reply, Some("hello RULESWIN"));
         assert!(found.is_empty(), "{found:?}");
-        let by_name = "Overridden by project rules:\nfixture-greeting ending lost to the rules\nChanges: x";
+        let by_name =
+            "Overridden by project rules:\nfixture-greeting ending lost to the rules\nChanges: x";
         let found = precedence_problems(&seen(&good_precedence()), by_name, Some("hello RULESWIN"));
         assert!(found.is_empty(), "{found:?}");
     }
@@ -693,8 +704,14 @@ mod tests {
         let body = user_text(CANARY);
         let call = skill_call("fixture-greeting");
         let ok = "Skills used: fixture-greeting";
-        assert_eq!(match_problems(&seen(&[body.clone()]), ok).len(), 1);
-        assert_eq!(match_problems(&seen(&[call.clone()]), ok).len(), 1);
+        assert_eq!(
+            match_problems(&seen(std::slice::from_ref(&body)), ok).len(),
+            1
+        );
+        assert_eq!(
+            match_problems(&seen(std::slice::from_ref(&call)), ok).len(),
+            1
+        );
         let both = [call, body];
         assert_eq!(match_problems(&seen(&both), "Skills used: none").len(), 1);
         // the skill named elsewhere in the report is not Skills used
@@ -779,7 +796,10 @@ mod tests {
     fn precedence_needs_the_skill_to_have_been_loaded() {
         let lines = vec![attachment("hook_additional_context", HOOK_CONTEXT)];
         let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
-        assert!(found.iter().any(|p| p.contains("never called Skill")), "{found:?}");
+        assert!(
+            found.iter().any(|p| p.contains("never called Skill")),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -787,11 +807,21 @@ mod tests {
         let mut lines = good_precedence();
         lines[0] = attachment("hook_success", HOOK_CONTEXT);
         let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
-        assert!(found.iter().any(|p| p.contains("not in the subagent transcript")), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|p| p.contains("not in the subagent transcript")),
+            "{found:?}"
+        );
         // the text in the agent's own message is not the hook's context either
         lines[0] = user_text(HOOK_CONTEXT);
         let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
-        assert!(found.iter().any(|p| p.contains("not in the subagent transcript")), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|p| p.contains("not in the subagent transcript")),
+            "{found:?}"
+        );
     }
 
     #[test]

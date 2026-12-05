@@ -1451,8 +1451,7 @@ mod workflow_tests {
         // the smokes' own ceiling is a dispatch input too: the model smokes outgrew the 10 default
         assert!(text_of(&env["SMOKE_BUDGET_USD"]).contains("inputs.smoke_budget_usd"));
         assert!(
-            text_of(&run_step["run"])
-                .contains(r#"--smoke-total-budget-usd "$SMOKE_BUDGET_USD""#)
+            text_of(&run_step["run"]).contains(r#"--smoke-total-budget-usd "$SMOKE_BUDGET_USD""#)
         );
     }
 
