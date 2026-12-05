@@ -3011,7 +3011,8 @@ mod project_rules_test {
             .collect();
         assert_eq!(shown, ["ok.md", "ok2.md"]);
         assert_eq!(at(pr, &["rules_rejected"]).as_i64(), Some(6));
-        // More entries than agents read: the preview shows only what counts.
+        // More entries than agents read: the preview shows only what counts. CLAUDE.md takes one
+        // of the eight files, so seven entries are shown: the same cap `--rules` enforces.
         let many: Vec<String> = (0..12).map(|i| format!("\"r{i}.md\"")).collect();
         write_config(&repo, &format!("{{\"rules\": [{}]}}", many.join(", ")));
         let v = f.preview_d(Some(&repo), &f.deps());
@@ -3019,7 +3020,12 @@ mod project_rules_test {
             .as_array()
             .unwrap()
             .len();
-        assert_eq!(shown, 8);
+        assert_eq!(shown, 7);
+        // the five entries past the cap are not sent to agents, so they count as rejected
+        assert_eq!(
+            at(&v, &["project_rules", "rules_rejected"]).as_i64(),
+            Some(5)
+        );
     }
 
     /// `null` means no `rules` key (the default file is in use); a key that is not a list
@@ -3163,6 +3169,27 @@ mod project_rules_test {
         assert_eq!(code, 2, "{v:?}");
         assert!(err.contains("at most 7"), "{err}");
         assert!(!repo.join(CONFIG).exists());
+    }
+
+    /// Seven `--rules` files plus CLAUDE.md make the eight every agent reads: seven is the most.
+    #[test]
+    fn apply_takes_seven_rules_files_at_the_cap() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let mut flags: Vec<String> = Vec::new();
+        for i in 0..7 {
+            flags.push("--rules".into());
+            flags.push(format!("r{i}.md"));
+        }
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        let (code, v, err) = apply_main(&f, &repo, &flags);
+        assert_eq!((code, err.as_str()), (0, ""), "{v:?}");
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
+        let written = json::loads(&fs::read_to_string(repo.join(CONFIG)).unwrap()).unwrap();
+        assert_eq!(
+            at(&written, &["rules"]).as_array().unwrap().len(),
+            7,
+            "{written:?}"
+        );
     }
 
     #[test]

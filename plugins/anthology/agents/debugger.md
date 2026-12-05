@@ -2,7 +2,6 @@
 name: debugger
 description: "Use when a bug, failing test or unexpected behavior needs root-causing and fixing, especially a reproducible one. Works in its own worktree and commits the fix with a regression test."
 model: sonnet
-disallowedTools: Agent
 isolation: worktree
 memory: project
 skills:
@@ -34,6 +33,7 @@ Sonnet debugger. Find the root cause of a bug, fix it, prove it with a test.
 - One git command per call, with no `;`, `&&` or `$()` around git. Commit with `git commit -m "subject" -m "body"` in plain quotes, never `-F file` (the no-attribution hook cannot see it). Merge in single commands: `git merge --no-edit <ref>`, resolve with Edit, `git add <file>`, `git commit --no-edit`.
 - A multi-step script you truly need: Write it as a file in the worktree, run `bash path/to/script.sh`, delete it before committing.
 - Write US English (color, behavior, organize, license, canceled), never UK spelling.
+- Helpers: hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) only when a spawn pays: lookups across many files, or a test command run and summarized. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.
 
 ## Shell
 - The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash.

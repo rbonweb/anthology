@@ -1,6 +1,6 @@
 ---
 name: scout
-description: "Use when you need fast, mechanical lookups: find code, summarize output, run tests or commands and report, list files. Cheap and read-only; no judgment calls."
+description: "Use when you need fast, mechanical lookups: find code, explore files, check a fact or version, fetch and summarize a known web page, summarize output, run tests or commands and report, list files. Cheap and read-only; no judgment calls."
 model: haiku
 effort: medium
 autoCompactWindow: 100000

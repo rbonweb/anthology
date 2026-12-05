@@ -436,6 +436,10 @@ async function writesMaskMarker($: EngineInterface, e: object): Promise<boolean>
 }
 
 export function registerDelegation(on: On): void {
+  // Subagents carry the `Agent` tool now (nested Haiku helpers), but they never reach this hook:
+  // measured on 2.1.332, `prompt.compose` fired once for a main session and two nested subagents,
+  // for general-purpose and plugin agents alike. A subagent runs on its own agent prompt, so no
+  // coordinator section lands there. The input has no agent id, so a gate here could not tell one.
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
     if (!e.tools.includes('Agent') || e.surfaces.length === 0) return r

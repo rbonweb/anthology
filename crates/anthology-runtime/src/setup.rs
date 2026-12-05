@@ -1479,14 +1479,17 @@ fn project_rules_preview(root: &Path) -> Value {
             let mut names: Vec<String> = Vec::new();
             let mut rejected = 0_i64;
             for item in items {
+                // An entry past the cap is not sent either, so it counts with the rejected ones.
                 match item.as_str() {
-                    Some(rel) if project_rules::rules_entry_ok(root, rel) => {
+                    Some(rel)
+                        if names.len() < project_rules::MAX_RULE_ENTRIES
+                            && project_rules::rules_entry_ok(root, rel) =>
+                    {
                         names.push(rel.to_string());
                     }
                     _ => rejected += 1,
                 }
             }
-            names.truncate(project_rules::MAX_RULES);
             (strs(&names), rejected)
         }
         Some(_) => (Value::Array(Vec::new()), 0),
@@ -1557,7 +1560,7 @@ fn rules_problem(
     if rules.is_empty() {
         return None;
     }
-    let most = project_rules::MAX_RULES - 1; // CLAUDE.md is always read as well
+    let most = project_rules::MAX_RULE_ENTRIES;
     if rules.len() > most {
         return Some(format!(
             "--rules: at most {most} files (CLAUDE.md is always read as well)"

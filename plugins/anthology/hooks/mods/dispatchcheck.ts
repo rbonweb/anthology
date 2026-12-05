@@ -13,9 +13,19 @@
 // seen as equal and is left as the caller wrote it (a missed saving, never a wrong rewrite).
 // The frontmatter models are read from the installed agents folder (`<plugin root>/agents`) when a
 // call needs them, never from a table here; the agents a job can name are the files found there.
-// A subagent's call (it carries an `agentId`) is never touched, nor an embedded host's (see
-// `isEmbeddedHost`). Every hook fails open: any error lets the call through as it was.
-// ANTHOLOGY_DISPATCH_CHECK=0 (or ANTHOLOGY_MODS=0) turns it off.
+// The checks above are for the lead's calls: a subagent's call (it carries an `agentId`) skips
+// them, and so does an embedded host's (see `isEmbeddedHost`). A subagent's own dispatch has a
+// guard instead (nested Haiku helpers; Claude Code ignores an `Agent(type)` allowlist inside a
+// subagent, so this hook is the only enforcement): only `anthology:scout`, `anthology:ops` and the
+// built-in `Explore` may start, `model` is rewritten to haiku when it is missing or is not the
+// alias `haiku`, a reviewer type is refused by name (the lead runs reviews) and any other type is
+// refused with the allowed list and the switch that lifts it. It is judged twice: on the Agent
+// call, and on `agent.spawn` (`spawnGuard`, called by index.ts), which also sees a resume through
+// SendMessage, a fork and a workflow `agent()` under a subagent. The guard holds in an embedded
+// host too.
+// The lead's checks fail open: any error lets the call through as it was. The guard fails closed:
+// a switch that cannot be read leaves it on, and any other error refuses the start.
+// ANTHOLOGY_DISPATCH_CHECK=0 (or ANTHOLOGY_MODS=0) turns it all off.
 import type { EngineInterface, On } from 'claude-code'
 import { isEmbeddedHost } from './delegation.ts'
 import { modsOff } from './util.ts'
@@ -140,14 +150,95 @@ async function check($: EngineInterface, e: object): Promise<Change | undefined>
   return note === undefined ? undefined : { note }
 }
 
-/** Whether this mod is off: its own switch, every mod's, or an embedded host (no one reads a note there). */
+/** Whether this mod is off: its own switch or every mod's. */
+async function switchedOff($: EngineInterface): Promise<boolean> {
+  return (await modsOff($)) || (await $.env.get('ANTHOLOGY_DISPATCH_CHECK')) === '0'
+}
+
+/** Whether the lead's checks are off: the switches, or an embedded host (no one reads a note there). */
 async function off($: EngineInterface): Promise<boolean> {
-  return (await modsOff($)) || (await $.env.get('ANTHOLOGY_DISPATCH_CHECK')) === '0' || (await isEmbeddedHost($))
+  return (await switchedOff($)) || (await isEmbeddedHost($))
+}
+
+/** The helpers a subagent may start: the Haiku lookup and test-run agents of this plugin and the built-in Explore. */
+const HELPERS: ReadonlySet<string> = new Set(['anthology:scout', 'anthology:ops', 'Explore'])
+const REVIEWERS: ReadonlySet<string> = new Set(['anthology:reviewer', 'anthology:ui-reviewer'])
+const HELPER_LIST = 'anthology:scout, anthology:ops or Explore'
+const SWITCH_NOTE = 'The lead may disable this with ANTHOLOGY_DISPATCH_CHECK=0.'
+export const GUARD_FAILED = 'Anthology: the subagent guard failed, so this dispatch was refused. Do the work yourself or hand it back to the lead.'
+/** A model that already is haiku: the alias, matched without case or edge spaces. A full id is rewritten to it. */
+const HAIKU = /^haiku$/i
+
+/** What the guard decides about one start of an agent under a subagent. */
+type Verdict = { deny: string } | { model: 'haiku' } | undefined
+
+/**
+ * The guard for an agent a subagent starts: a reason to refuse it, `model: 'haiku'` when the model
+ * must be rewritten, or undefined when it may go on as it is. The type is compared exactly as the
+ * engine resolves it, so a spelling that is not a helper is refused, not repaired. A resume can
+ * only be refused (the engine ignores a changed model there), so it is judged by type alone.
+ */
+function judge(type: string, model: string | undefined, isResume: boolean): Verdict {
+  if (REVIEWERS.has(type)) {
+    return { deny: `Anthology: never start a reviewer from a subagent: the lead runs reviews. A subagent may start only ${HELPER_LIST}. ${SWITCH_NOTE}` }
+  }
+  if (!HELPERS.has(type)) {
+    return {
+      deny: `Anthology: a subagent may start only ${HELPER_LIST}: Haiku helpers for lookups and test runs. Do other work yourself or hand it back to the lead. ${SWITCH_NOTE}`,
+    }
+  }
+  if (isResume || HAIKU.test((model ?? '').trim())) return undefined
+  return { model: 'haiku' }
+}
+
+/** The guard is on unless its switch reads off; a switch that cannot be read leaves it on. */
+async function guardOn($: EngineInterface): Promise<boolean> {
+  try {
+    return !(await switchedOff($))
+  } catch {
+    return true
+  }
+}
+
+/**
+ * The part of the one `agent.spawn` hook (index.ts registers the event once) that guards a start
+ * under a subagent: `agent.spawn` also sees what the Agent tool call does not (a resume through
+ * SendMessage, a fork, a workflow `agent()`), each with the starter's id as `parentAgentId`. The
+ * lead's own starts (no `parentAgentId`) are never touched. Returns what to answer, or the input
+ * to pass on; any error refuses the start.
+ */
+export async function spawnGuard<T extends { parentAgentId?: string; subagentType: string; model?: string; resume?: object }>(
+  $: EngineInterface,
+  e: T,
+): Promise<{ deny: string } | { input: T }> {
+  if (e.parentAgentId === undefined) return { input: e }
+  try {
+    if (!(await guardOn($))) return { input: e }
+    const verdict = judge(e.subagentType, e.model, e.resume !== undefined)
+    if (verdict === undefined) return { input: e }
+    return 'deny' in verdict ? verdict : { input: { ...e, model: verdict.model } }
+  } catch {
+    return { deny: GUARD_FAILED }
+  }
 }
 
 export function registerDispatchCheck(on: On): void {
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      let verdict: Verdict
+      try {
+        verdict = (await guardOn($)) ? judge(field(e, 'subagent_type'), field(e, 'model'), false) : undefined
+      } catch {
+        return { deny: GUARD_FAILED }
+      }
+      if (verdict === undefined) return next(e)
+      if ('deny' in verdict) return { deny: verdict.deny }
+      try {
+        return await next({ ...e, model: verdict.model })
+      } catch {
+        return { deny: GUARD_FAILED }
+      }
+    }
     let change: Change | undefined
     try {
       change = (await off($)) ? undefined : await check($, e)
@@ -159,5 +250,5 @@ export function registerDispatchCheck(on: On): void {
     if (change.note === undefined || r.deny !== undefined) return r
     if (change.claimsRun === true && r.isError === true) return r
     return { ...r, context: [...(r.context ?? []), change.note] }
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => (next.called || e.agentId === undefined ? next(e) : { deny: GUARD_FAILED }))
 }

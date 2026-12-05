@@ -1033,6 +1033,13 @@ mod smoke_body_tests {
             [Some(no_scrub())]
         );
         assert!(calls[0].flags.iter().any(|f| f == "bypassPermissions"));
+        // The routing guide has the lead pass `model: haiku` for a small task, which beats the
+        // implementer's own model; the prompt must forbid it.
+        assert!(
+            calls[0].prompt.contains("Do not pass a model parameter"),
+            "{}",
+            calls[0].prompt
+        );
     }
 
     /// Every model run of a smoke must carry exactly the unscrubbed environment.
@@ -1074,6 +1081,15 @@ mod smoke_body_tests {
         let (status, _) = first_run(&ctx, cases::model_check::run);
         assert_eq!(status, Status::Fail); // no transcripts
         assert_all_unscrubbed(&calls, EXPECTED_ROSTER.len());
+        // A `model` parameter beats the agent's frontmatter, and the routing guide has the lead
+        // pass one per task (haiku for a small job like this): the prompt must forbid it.
+        for c in calls.borrow().iter() {
+            assert!(
+                c.prompt.contains("Do not pass a model parameter"),
+                "{}",
+                c.prompt
+            );
+        }
     }
 
     #[test]
@@ -1124,7 +1140,7 @@ mod smoke_body_tests {
     fn test_rtk_rewrite_installs_rtk_then_runs_with_the_scratch_config() {
         // legacy: port/ledger names this test
         let out = stream(&[
-            bash_call("git -C atlrepo status"),
+            bash_call("git status"),
             tool_result("* No commits yet on main\nclean \u{2014} nothing to commit"),
             tool_result("blocked: anthology-guardrails (G1) ..."),
         ]);
@@ -1159,6 +1175,10 @@ mod smoke_body_tests {
             Some(std::ffi::OsStr::new("ws"))
         );
         assert_eq!(call.flags[..2], ["--model", "haiku"]);
+        // atl rewrites only a line `anthology perm classify` proves read-only, and the classifier
+        // refuses a git global option: a `git -C <dir> status` is left as typed and the smoke fails.
+        assert!(!call.prompt.contains("git -C"), "{}", call.prompt);
+        assert!(call.prompt.contains("`git status`"), "{}", call.prompt);
         for flag in ["--include-hook-events", "--verbose"] {
             assert!(call.flags.iter().any(|f| f == flag), "{flag}");
         }
@@ -1167,9 +1187,9 @@ mod smoke_body_tests {
         assert_eq!(
             call.variadic,
             [
-                "Bash(git init -q atlrepo)",
-                "Bash(git -C atlrepo status)",
-                "Bash(atl git -C atlrepo status)",
+                "Bash(git init -q)",
+                "Bash(git status)",
+                "Bash(atl git status)",
                 "Bash(npx playwright test --list)",
                 "Bash(atl playwright test --list)"
             ]

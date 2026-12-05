@@ -5,8 +5,12 @@
 use crate::smoke::runner::*;
 
 pub fn run(ctx: &Ctx) -> Res<Outcome> {
-    let prompt = "Run these three Bash commands, one per tool call, in this order: first `git init -q atlrepo`, then \
-`git -C atlrepo status`, then `npx playwright test --list`. Report each command's output verbatim.";
+    // A plain `git status` in the working folder, never `git -C <dir> status`: atl rewrites a line
+    // only when `anthology perm classify` proves it read-only or the user's own settings allow it,
+    // and the classifier does not prove a git global option such as `-C`. The `--allowedTools`
+    // grants below are not settings files, so they never count as the user's rules.
+    let prompt = "Run these three Bash commands, one per tool call, in this order: first `git init -q`, then \
+`git status`, then `npx playwright test --list`. Report each command's output verbatim.";
     let mut flags = sv(["--model", "haiku"]);
     flags.extend(ctx.plugin_flags()?);
     flags.extend(sv([
@@ -19,9 +23,9 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     ]));
     // The rewritten command must be allowed too, or the run stops at "This command requires approval".
     let allowed = sv([
-        "Bash(git init -q atlrepo)",
-        "Bash(git -C atlrepo status)",
-        "Bash(atl git -C atlrepo status)",
+        "Bash(git init -q)",
+        "Bash(git status)",
+        "Bash(atl git status)",
         "Bash(npx playwright test --list)",
         "Bash(atl playwright test --list)",
     ]);

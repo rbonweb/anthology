@@ -146,8 +146,11 @@ cd "$ROOT"
 # If a guard regresses, a granted npx command (npx playwright ...) must not be able to fetch
 # packages from the registry.
 export NPM_CONFIG_OFFLINE=true
-# The cases run `claude -p`, which anthology reads as an embedded host and sends no routing
-# guide to; the cases check the guide, so they ask for the full session start.
+# `claude -p` reads as an embedded host to anthology, which sends it no routing guide; the
+# cases that check the guide ask for the full session start. The smokes get ANTHOLOGY_HOST_MODE
+# from their own environment (anthology-dev's build_env); the eval cases get it from the
+# eval-seed.sh wrapper, because `plugin eval` passes its children only EVAL_* variables from this
+# shell. The export stays: a test pins it.
 export ANTHOLOGY_HOST_MODE=full
 BASELINE=evals/baseline.json
 

@@ -255,6 +255,31 @@
  skip it, and do not replace it with your own read of the diff.
  
  **Without a subagent tool:** read code-reviewer.md and perform that review
+--- a/skills/requesting-code-review/code-reviewer.md
++++ b/skills/requesting-code-review/code-reviewer.md
+@@ -51,14 +51,15 @@
+ 
+     Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way. Use tools like `git show`, `git diff`, and `git log` to inspect history. If you need a working copy of a different revision, check it out into a separate temporary directory (e.g. `git worktree add /tmp/review-[SHA] [SHA]`) — never move HEAD on this checkout.
+ 
+-    ## You Do Not Dispatch Subagents
++    ## Helpers, Never Reviewers or Implementers
+ 
+-    Do all of this review yourself. Never spawn a subagent to review part
+-    of the diff, and never spawn another reviewer for a second opinion.
+-    This process already provides every review seat the work gets; a
+-    reviewer you spawn duplicates one of them at full cost, and its
+-    verdict counts for nothing. If the diff feels too large for one
+-    pass, review it in passes yourself and say so in your report.
++    Do all of this review yourself. Never dispatch a reviewer or an
++    implementer: not to review part of the diff, and not for a second
++    opinion. This process already provides every review seat the work
++    gets; a reviewer you spawn duplicates one of them at full cost, and
++    its verdict counts for nothing. A Haiku lookup or test-run helper is
++    allowed when a spawn pays. If the diff feels too large for one pass,
++    review it in passes yourself and say so in your report.
+ 
+     ## What to Check
+ 
 --- a/skills/subagent-driven-development/SKILL.md
 +++ b/skills/subagent-driven-development/SKILL.md
 @@ -135,44 +135,49 @@
@@ -336,7 +361,7 @@
  
  ## The Task Loop
  
-@@ -217,6 +222,8 @@
+@@ -217,22 +222,26 @@
    (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
    the dispatch prompt. The implementer writes the full report there and
    returns only status, commits, a one-line test summary, and concerns.
@@ -345,8 +370,20 @@
  - A dispatch prompt describes one task, not the session's history. Do not
    paste accumulated prior-task summaries ("state after Tasks 1-3") into
    later dispatches — a real session's dispatch hit 42k chars of which 99%
-@@ -230,9 +237,11 @@
-   review seat per task.
+   was pasted history. A fresh subagent needs its task, the interfaces it
+   touches, and the global constraints. Nothing else.
+-- The dispatch carries the no-subagents contract (it is in the
+-  implementer template): the implementer never dispatches subagents —
+-  not helpers, and never a reviewer. Review arrives from you, after the
+-  report. In real sessions, every reviewer a worker spawned duplicated
+-  the task review the controller dispatched anyway — a full extra
+-  review seat per task.
++- The dispatch carries the helper contract (it is in the implementer
++  template): the implementer never dispatches a reviewer or an
++  implementer; Haiku lookup and test-run helpers are allowed. Review
++  arrives from you, after the report. In real sessions, every reviewer a
++  worker spawned duplicated the task review the controller dispatched
++  anyway — a full extra review seat per task.
  - If an earlier task parked a finding in the area this task touches, carry
    a pointer to that ledger entry in the dispatch.
 -- Record the implementer's agent identity from the dispatch result —
@@ -374,7 +411,7 @@
    prompt: |
      You are implementing Task N: [task name]
  
-@@ -44,8 +45,16 @@
+@@ -44,14 +45,25 @@
      **While you work:** If you encounter something unexpected or unclear, **ask questions**.
      It's always OK to pause and clarify. Don't guess or make assumptions.
  
@@ -383,7 +420,8 @@
 +    While iterating, run only the tests (and linter) for what you're changing,
 +    never the full suite repeatedly; the full suite runs once at the final go
 +    (usually CI on the PR).
-+
+ 
+-    ## You Do Not Dispatch Subagents
 +    If you slow down or skip a machine or service because it is busy, re-check
 +    after 5-10 minutes and go back to full speed; a momentary limit is never a
 +    standing rule. After using containers, remove your own containers,
@@ -391,7 +429,44 @@
 +    images and shared caches, because they are reused; never touch other
 +    projects' or stop Docker.
  
-     ## You Do Not Dispatch Subagents
+-    Do all of this task's work yourself. Never spawn a subagent to
+-    implement part of the task, and above all never spawn a reviewer to
+-    check your work. Self-review (below) means reading your own diff.
++    ## Helpers, Never Reviewers or Implementers
++
++    Do all of this task's work yourself. Never dispatch an implementer to
++    build part of the task, and above all never dispatch a reviewer to
++    check your work. A Haiku lookup or test-run helper is allowed when a
++    spawn pays (a search across many files, or a test command run and
++    summarized); do one- or two-call jobs yourself. Self-review (below)
++    means reading your own diff.
+     Review is the controller's job: after you report, it dispatches a
+     fresh reviewer against your diff. A reviewer you spawn duplicates
+     that review at full cost, and its approval counts for nothing in
+--- a/skills/subagent-driven-development/re-review-prompt.md
++++ b/skills/subagent-driven-development/re-review-prompt.md
+@@ -43,14 +43,15 @@
+     Your review is read-only on this checkout. Do not mutate the working
+     tree, the index, HEAD, or branch state in any way.
+ 
+-    ## You Do Not Dispatch Subagents
++    ## Helpers, Never Reviewers or Implementers
+ 
+-    Do all of this review yourself. Never spawn a subagent to review part
+-    of the diff, and never spawn another reviewer for a second opinion.
+-    This process already provides every review seat the work gets; a
+-    reviewer you spawn duplicates one of them at full cost, and its
+-    verdict counts for nothing. If the diff feels too large for one
+-    pass, review it in passes yourself and say so in your report.
++    Do all of this review yourself. Never dispatch a reviewer or an
++    implementer: not to review part of the diff, and not for a second
++    opinion. This process already provides every review seat the work
++    gets; a reviewer you spawn duplicates one of them at full cost, and
++    its verdict counts for nothing. A Haiku lookup or test-run helper is
++    allowed when a spawn pays. If the diff feels too large for one pass,
++    review it in passes yourself and say so in your report.
+ 
+     ## Scope
  
 --- a/skills/subagent-driven-development/references/final-review.md
 +++ b/skills/subagent-driven-development/references/final-review.md
@@ -444,6 +519,32 @@
 +in hours) live in the `anthology:large-builds` skill. Invoke that skill
 +before Task 1; where it differs from SKILL.md or [fix-loop.md](fix-loop.md),
 +it wins for that run.
+--- a/skills/subagent-driven-development/task-reviewer-prompt.md
++++ b/skills/subagent-driven-development/task-reviewer-prompt.md
+@@ -52,14 +52,15 @@
+     Your review is read-only on this checkout. Do not mutate the working
+     tree, the index, HEAD, or branch state in any way.
+ 
+-    ## You Do Not Dispatch Subagents
+-
+-    Do all of this review yourself. Never spawn a subagent to review part
+-    of the diff, and never spawn another reviewer for a second opinion.
+-    This process already provides every review seat the work gets; a
+-    reviewer you spawn duplicates one of them at full cost, and its
+-    verdict counts for nothing. If the diff feels too large for one
+-    pass, review it in passes yourself and say so in your report.
++    ## Helpers, Never Reviewers or Implementers
++
++    Do all of this review yourself. Never dispatch a reviewer or an
++    implementer: not to review part of the diff, and not for a second
++    opinion. This process already provides every review seat the work
++    gets; a reviewer you spawn duplicates one of them at full cost, and
++    its verdict counts for nothing. A Haiku lookup or test-run helper is
++    allowed when a spawn pays. If the diff feels too large for one pass,
++    review it in passes yourself and say so in your report.
+ 
+     ## Do Not Trust the Report
+ 
 --- a/skills/using-superpowers/references/codex-tools.md
 +++ b/skills/using-superpowers/references/codex-tools.md
 @@ -25,7 +25,9 @@

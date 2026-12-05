@@ -110,7 +110,7 @@ The report reminder shows at most once every 20 minutes (and, with a ledger, not
 
 ## Dispatch check
 
-Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. It does nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and it never blocks a dispatch.
+Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent` tool in the main session and fixes the common waste in code, so it spends no model tokens. The three rules below are for the main session: they do nothing in a subagent or in an embedded host (see [Host mode](agents.md#host-mode)), and they never block a dispatch. A subagent's own dispatch has the separate guard at the end of this section.
 
 - **Opus on a builder.** A `model` of `opus` passed to an Anthology agent other than the architect, researcher and product-planner is rewritten to the agent's own model, and the result carries one line: "Opus is for large or open research, architecture and planning", with the marker below. The three planners default to Sonnet, so an `opus` passed to them is left as written. An error result carries no such line, since it does not say the agent ran.
 - **A model the agent already has.** A `model` that spells the same as the agent's own model is the model the agent would use anyway, so the parameter is dropped and the call is otherwise the same, with no note. Only the spelling is compared: a full model id for the same model is left as written.
@@ -118,6 +118,20 @@ Model choice is a cost. The mod `hooks/mods/dispatchcheck.ts` watches the `Agent
 - **Keeping a model.** Put `[keep model]` in the description and the first two rules leave the `model` as written. Use it when you asked for that model.
 
 The agent's own model is read from the frontmatter of the installed `agents/*.md`, never from a table in the mod. A rewrite happens only when the agent's own model is `sonnet` or `haiku`. A type that is not `anthology:<name>`, an agent file that cannot be read, or any other error leaves the call as it was. Other fields of the call (`run_in_background`, `isolation`, `name` and the rest) are never changed.
+
+### The subagent guard
+
+A Sonnet or Opus agent may start Haiku helpers (see [Who may start whom](agents.md#who-may-start-whom)). Claude Code ignores an `Agent(type)` allowlist inside a subagent, so this hook is the only enforcement. It judges two things, each with the same rules. First, an `Agent` call that carries an `agentId`, that is, one made by a subagent. Second, every `agent.spawn` whose `parentAgentId` is set, which also covers what the Agent tool call does not: a resume of a finished agent through `SendMessage`, a fork and a workflow `agent()` (measured on Claude Code 2.1.332: a `SendMessage` from a subagent to a finished agent raises `agent.spawn` with `resume` and the sender's id as `parentAgentId`, and no `Agent` call). `agent.spawn` can refuse and rewrite a start, so there is no gap; a resume can only be refused, so a resumed helper keeps the model it started on. The main session's own starts and resumes are never touched.
+
+| The subagent starts | Result |
+|---|---|
+| `anthology:scout`, `anthology:ops` or the built-in `Explore` | Allowed. A missing `model`, or any `model` that is not the alias `haiku` (matched without case or edge spaces; a full id such as `claude-haiku-5-5` too), is rewritten to `haiku`; the other fields are copied unchanged. |
+| `anthology:reviewer` or `anthology:ui-reviewer` | Refused: "never start a reviewer from a subagent: the lead runs reviews", with the allowed list. |
+| Any other type, including `anthology:docs-writer` (it works in its own worktree, so an edit never lands in the caller's tree), `general-purpose`, `fork`, a missing type, another plugin's agent and any other spelling (wrong case, extra space) | Refused with the allowed list; the subagent is told to do the work itself or hand it back to the lead. |
+
+Every refusal ends with "The lead may disable this with ANTHOLOGY_DISPATCH_CHECK=0." The guard holds in an embedded host too, since the agents no longer drop the `Agent` tool. `ANTHOLOGY_DISPATCH_CHECK=0` or `ANTHOLOGY_MODS=0` turns it off with the rest of the mod; set one for a run where a general-purpose orchestrator subagent dispatches implementers and reviewers (the opt-in pattern in the superpowers `claude-code-tools` notes). The lead's checks above fail open, but the guard is a refusal and fails closed: a switch that cannot be read leaves it on, and an error while judging or passing on a subagent's start refuses it ("the subagent guard failed"). The three Haiku agents have no `Agent` tool, so nesting stops at two levels.
+
+The coordinator text of [strict delegation](#strict-delegation) is not added to a subagent: Claude Code composes the system prompt once for the session (measured: `prompt.compose` fired once for a main session and two nested subagents), and a subagent runs on its own agent prompt.
 
 ## Switches
 

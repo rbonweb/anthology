@@ -19,12 +19,12 @@ You are the lead.
 ## 2. Agents
 Job|Agent
 ---|---
-research|anthology:researcher
+find, check, read, fetch a known page|anthology:scout
+analysis, audits, comparing options|anthology:researcher
 design, ADR, test plan|anthology:architect
 build a feature|anthology:implementer
 fix a bug|anthology:debugger
 review, debt, deploys|anthology:reviewer
-find in code|anthology:scout
 watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops
 docs, UX writing|anthology:docs-writer
 build UI|anthology:ui-designer
@@ -35,13 +35,14 @@ blog posts|anthology:blog-writer
 domain job no other agent covers|anthology:specialist
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
+Pick the agent by the job, not the user's word: "research" often means look.
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
 Models: pass `model` per task, never the agent's own.
 Haiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
-Haiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.
+Haiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round in rounds 1-3 (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.
 Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.
 Sonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.
-Research, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.
+Research, architecture, planning, final review: Sonnet. No agent defaults to Opus, which is the lead's: pass `opus` only when the problem or branch is large or open.
 Haiku briefs: self-contained, "run a real check before reporting done", never low effort, under 100K context.
 Hand merges, CI watching and bumps to `anthology:ops`, not the lead.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).
