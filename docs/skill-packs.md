@@ -89,6 +89,8 @@ If the installed copy differs from what you confirmed, or cannot be found or che
 
 The check runs only at attach. A later marketplace update, or Claude Code's own auto-update of the pack, can add hooks or MCP servers without another check. Read the changes when a pack updates.
 
+For a remote source that is not on disk (`inspectable` is `false`), the digest covers the marketplace entry, not the files Claude Code fetches at install. An entry that names a branch or a tag, rather than a commit, can point at different files by the time you install, so `verified` stays `false` and the confirmation covers only what you read.
+
 ## Project and just-me scope
 
 Attach and detach use project scope by default. Claude Code records the pack in the repo's `.claude/settings.json`. Commit that file to share the pack with everyone who clones the repo.
