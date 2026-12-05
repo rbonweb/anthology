@@ -86,11 +86,13 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
      allow rules for the old tool are never touched (a legacy `Bash(rtk *)` rule that an earlier
      setup added is replaced by `Bash(atl *)`).
    - **settings.json:** show `settings.diff` as a diff. Values outside
-     `permissions.allow`, `permissions.deny`, `worktree.baseRef` and `crossSessionInbound` show as `"<redacted>"`. Every value under
-     those four is shown as it is, including your own rules, so a token written inside one of your allow or
+     `permissions.allow`, `permissions.deny`, `worktree.baseRef`, `crossSessionInbound`, `model` and `advisorModel` show as `"<redacted>"`. Every value under
+     those six is shown as it is, including your own rules, so a token written inside one of your allow or
      deny rules would reach the conversation. If the diff adds `crossSessionInbound` (`"accept"`), say in one
      line: other Claude Code sessions on this machine may now send this session messages; `hold` or `refuse`
-     in settings.json turns that off. Then print this note verbatim:
+     in settings.json turns that off. If the diff adds `model` (`"sonnet"`) or `advisorModel` (`"opus"`), say in one
+     line: Sonnet runs the session and consults Opus at decision points; `/model opus` gives full Opus for a
+     planning-heavy session. Then print this note verbatim:
      `settings.bypass_note`, which reads: "Note: `Bash(atl *)` approves any line that starts with `atl`, and `atl bypass <cmd>` runs any command. atl's hook judges such a line, and a command it rewrites to atl, as the command it runs: it lets the line through only when that command is read-only or one of your own allow rules covers it, and asks you otherwise. It also applies the deny and ask rules in your settings files (user, project, local and managed), but not rules given with `--settings` or `--disallowedTools`, server-managed settings or an MDM profile."
      If `settings.error` is set, show it and stop: nothing is written to a file that cannot be parsed.
    - **CLAUDE_CODE_SUBAGENT_MODEL:** `subagent_model.set_in` lists where it is set (never its value).
@@ -187,8 +189,8 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    - `settings.diff` as a diff: the settings.json entries Anthology added come out, and
      `worktree.baseRef` goes back to its previous value, as does `env.CLAUDE_CODE_SUBAGENT_MODEL` if setup
      removed it (unless the user has set it again since). Rules the user added themselves are never touched.
-     Values outside `permissions.allow`, `permissions.deny`, `worktree.baseRef` and `crossSessionInbound` show as `"<redacted>"`;
-     those four are shown as they are, including your own rules.
+     Values outside `permissions.allow`, `permissions.deny`, `worktree.baseRef`, `crossSessionInbound`, `model` and `advisorModel` show as `"<redacted>"`;
+     those six are shown as they are, including your own rules.
    - `atl.dir`: the downloaded ATL folder that would be deleted (or why it is left in place).
    - `atl_history.dir`: ATL's local history (the command lines it saw, its recall store and tee spool),
      which would be deleted (`status` says `delete`, `nothing to delete` or why it is left in place).

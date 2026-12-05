@@ -42,12 +42,23 @@ pub const REDACTED: &str = "<redacted>";
 pub const CROSS_SESSION_KEY: &str = "crossSessionInbound";
 /// The value [`cross_session_op`] writes: other sessions' messages are delivered.
 pub const CROSS_SESSION_ACCEPT: &str = "accept";
+/// `MODEL_KEY`: the top-level key for the model that runs the session.
+pub const MODEL_KEY: &str = "model";
+/// The value [`model_op`] writes: Sonnet runs the session.
+pub const MODEL_DEFAULT: &str = "sonnet";
+/// `ADVISOR_MODEL_KEY`: the top-level key for the advisor model the session consults at decision
+/// points.
+pub const ADVISOR_MODEL_KEY: &str = "advisorModel";
+/// The value [`advisor_model_op`] writes: Opus advises.
+pub const ADVISOR_MODEL_DEFAULT: &str = "opus";
 /// `SHOWN_PATHS`: the only places whose values a diff shows.
-pub const SHOWN_PATHS: [&[&str]; 4] = [
+pub const SHOWN_PATHS: [&[&str]; 6] = [
     &["permissions", "allow"],
     &["permissions", "deny"],
     &["worktree", "baseRef"],
     &[CROSS_SESSION_KEY],
+    &[MODEL_KEY],
+    &[ADVISOR_MODEL_KEY],
 ];
 
 /// A settings op (GC-8): `{"op": "add" | "set", "path": [...], "value": v[, "tag": t]}`, or
@@ -222,16 +233,36 @@ pub fn subagent_model_op() -> Op {
 /// set is never overwritten). It is kept out of [`setup_ops`], so the ops version and the session
 /// start check do not change with it: setup adds it to the plan itself.
 pub fn cross_session_op(text: &str) -> Result<Option<Op>, String> {
+    absent_key_op(text, CROSS_SESSION_KEY, CROSS_SESSION_ACCEPT)
+}
+
+/// `model_op(text)`: the op that sets the lead model, `model`, to `sonnet` in the user's
+/// settings.json `text`, or `None` when the key already has any value. Kept out of [`setup_ops`]
+/// like [`cross_session_op`].
+pub fn model_op(text: &str) -> Result<Option<Op>, String> {
+    absent_key_op(text, MODEL_KEY, MODEL_DEFAULT)
+}
+
+/// `advisor_model_op(text)`: the op that sets the advisor model, `advisorModel`, to `opus` in the
+/// user's settings.json `text`, or `None` when the key already has any value. Kept out of
+/// [`setup_ops`] like [`cross_session_op`].
+pub fn advisor_model_op(text: &str) -> Result<Option<Op>, String> {
+    absent_key_op(text, ADVISOR_MODEL_KEY, ADVISOR_MODEL_DEFAULT)
+}
+
+/// The op that sets the top-level `key` to the string `value`, or `None` when `text` already has
+/// `key` with any value (a value the user set is never overwritten).
+fn absent_key_op(text: &str, key: &str, value: &str) -> Result<Option<Op>, String> {
     if !is_blank(text) {
         let doc = parse(text)?;
-        let chain = descend(&doc, &[Value::Str(CROSS_SESSION_KEY.into())])?;
+        let chain = descend(&doc, &[Value::Str(key.into())])?;
         if chain.len() - 1 == 1 {
             return Ok(None);
         }
     }
     Ok(Some(Op::Set {
-        path: vec![CROSS_SESSION_KEY.into()],
-        value: Value::Str(CROSS_SESSION_ACCEPT.into()),
+        path: vec![key.into()],
+        value: Value::Str(value.into()),
         tag: None,
     }))
 }

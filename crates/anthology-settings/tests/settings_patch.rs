@@ -1195,6 +1195,132 @@ mod cross_session_op_test {
     }
 }
 
+mod default_model_ops_test {
+    //! `model` and `advisorModel`: setup writes `sonnet` and `opus` only for the key that is absent,
+    //! and a revert takes each out only while it still reads the value setup wrote.
+    use super::*;
+
+    const MODEL: &str = "model";
+    const ADVISOR: &str = "advisorModel";
+
+    fn model() -> Op {
+        model_op("{}").unwrap().expect("an absent key gives an op")
+    }
+
+    fn advisor() -> Op {
+        advisor_model_op("{}")
+            .unwrap()
+            .expect("an absent key gives an op")
+    }
+
+    #[test]
+    fn test_ops_set_sonnet_and_opus_only_when_the_key_is_absent() {
+        let model_op_value = v(r#"{"op": "set", "path": ["model"], "value": "sonnet"}"#);
+        let advisor_op_value = v(r#"{"op": "set", "path": ["advisorModel"], "value": "opus"}"#);
+        for text in ["", "{}", r#"{"theme": "dark"}"#] {
+            assert_eq!(
+                model_op(text).unwrap().map(|o| o.to_value()),
+                Some(model_op_value.clone()),
+                "{text}"
+            );
+            assert_eq!(
+                advisor_model_op(text).unwrap().map(|o| o.to_value()),
+                Some(advisor_op_value.clone()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_each_key_is_judged_on_its_own() {
+        let only_model = r#"{"model": "opus"}"#;
+        assert_eq!(model_op(only_model).unwrap(), None);
+        assert_eq!(advisor_model_op(only_model).unwrap(), Some(advisor()));
+        let only_advisor = r#"{"advisorModel": "haiku"}"#;
+        assert_eq!(advisor_model_op(only_advisor).unwrap(), None);
+        assert_eq!(model_op(only_advisor).unwrap(), Some(model()));
+    }
+
+    #[test]
+    fn test_any_value_already_set_is_kept() {
+        for text in [
+            r#"{"model": "opus", "advisorModel": "sonnet"}"#,
+            r#"{"model": "sonnet", "advisorModel": "opus"}"#,
+            r#"{"model": "claude-opus-4-5", "advisorModel": ""}"#,
+            r#"{"model": null, "advisorModel": null}"#,
+        ] {
+            assert_eq!(model_op(text).unwrap(), None, "{text}");
+            assert_eq!(advisor_model_op(text).unwrap(), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_apply_then_revert_restores_the_original_bytes() {
+        for text in [
+            "{}",
+            r#"{"theme": "dark", "permissions": {"allow": ["Bash(ls)"]}}"#,
+        ] {
+            let planned = plan(text, &[model(), advisor()]).unwrap();
+            assert_eq!(planned.stored.len(), 2, "{text}");
+            for stored in &planned.stored {
+                assert_eq!(
+                    at(stored, &["previous"]),
+                    &v(r#"{"present": false}"#),
+                    "{text}"
+                );
+            }
+            let (new, _) = apply(text, &planned.ops).unwrap();
+            assert_eq!(
+                at(&v(&new), &[MODEL]),
+                &Value::Str("sonnet".into()),
+                "{text}"
+            );
+            assert_eq!(
+                at(&v(&new), &[ADVISOR]),
+                &Value::Str("opus".into()),
+                "{text}"
+            );
+            assert_eq!(revert(&new, &planned.stored).unwrap(), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_the_diff_shows_the_values_not_a_redaction() {
+        let (_, diff) = apply(r#"{"theme": "dark"}"#, &[model(), advisor()]).unwrap();
+        assert!(diff.contains(r#""model": "sonnet""#), "{diff}");
+        assert!(diff.contains(r#""advisorModel": "opus""#), "{diff}");
+        assert!(!diff.contains(r#""model": "<redacted>""#), "{diff}");
+        assert!(!diff.contains(r#""advisorModel": "<redacted>""#), "{diff}");
+    }
+
+    #[test]
+    fn test_a_value_set_again_since_is_left_alone_on_revert() {
+        let planned = plan("{}", &[model(), advisor()]).unwrap();
+        let (new, _) = apply("{}", &planned.ops).unwrap();
+        let edited = new
+            .replace("\"sonnet\"", "\"haiku\"")
+            .replace("\"opus\"", "\"haiku\"");
+        assert_ne!(edited, new);
+        let (back, diff) = revert_with_diff(&edited, &planned.stored).unwrap();
+        assert_eq!(back, edited);
+        assert_eq!(diff, "");
+    }
+
+    #[test]
+    fn test_not_part_of_the_setup_ops_or_their_version() {
+        for key in [MODEL, ADVISOR] {
+            let key = [key.to_string()];
+            assert!(!ops().iter().any(|o| o.path() == key.as_slice()));
+        }
+    }
+
+    #[test]
+    fn test_keys_are_on_shown_paths() {
+        assert!(SHOWN_PATHS.contains(&[MODEL].as_slice()));
+        assert!(SHOWN_PATHS.contains(&[ADVISOR].as_slice()));
+    }
+}
+
 // --- InvalidInputTest ----------------------------------------------------------------------
 
 #[test]
@@ -1291,7 +1417,7 @@ fn check(text: &str, diff_lines: &[&str], undo_lines: &[&str]) -> (String, Strin
 fn test_minified_file() {
     let text = dumps_sep(
         &v(r#"{"env": {"API_TOKEN": "hunter2", "PLAIN": "sk-live-123"},
-               "model": "opus",
+               "theme": "dark",
                "permissions": {"allow": ["Bash(ls)"]},
                "mcp": {"headers": {"Authorization": "Bearer abc.def"}},
                "hooks": {"Stop": [{"command": "curl https://hooks.example/XYZSECRET"}]},
@@ -1304,7 +1430,7 @@ fn test_minified_file() {
         for part in [
             r#""API_TOKEN":"<redacted>""#,
             r#""PLAIN":"<redacted>""#,
-            r#""model":"<redacted>""#,
+            r#""theme":"<redacted>""#,
             r#""Authorization":"<redacted>""#,
             r#""command":"<redacted>""#,
             r#""proxyUrl":"<redacted>""#,
@@ -1363,14 +1489,14 @@ fn test_pretty_printed_file_with_a_one_line_secret_as_the_last_key() {
 #[test]
 fn test_redaction_keeps_keys_layout_and_line_count() {
     let text = indent2(
-        r#"{"env": {"A": "1", "B": {"c": [1, "x"]}}, "model": "opus", "githubToken": "hunter2"}"#,
+        r#"{"env": {"A": "1", "B": {"c": [1, "x"]}}, "theme": "dark", "githubToken": "hunter2"}"#,
     );
     let out = redact(&text).unwrap();
     assert_eq!(out.lines().count(), text.lines().count());
     assert_eq!(
         v(&out),
         v(
-            r#"{"env": {"A": "<redacted>", "B": {"c": ["<redacted>", "<redacted>"]}}, "model": "<redacted>", "githubToken": "<redacted>"}"#
+            r#"{"env": {"A": "<redacted>", "B": {"c": ["<redacted>", "<redacted>"]}}, "theme": "<redacted>", "githubToken": "<redacted>"}"#
         )
     );
     assert_eq!(redact("").unwrap(), "");

@@ -482,7 +482,8 @@ fn read_settings(path: &Path) -> Result<String, String> {
 ///
 /// The `crossSessionInbound: accept` op (`settings::cross_session_op`) is added only while the
 /// user's settings.json has no such key. Like the subagent-model removal, it is kept out of the
-/// op version.
+/// op version. The same holds for `model: sonnet` (`settings::model_op`) and `advisorModel: opus`
+/// (`settings::advisor_model_op`), each added only while its own key is absent.
 fn settings_plan(root: &Path, env: &Env, remove_model: bool) -> Result<Plan, Refusal> {
     let path = settings::settings_path(env);
     let text = read_settings(&path).map_err(Refusal::Raised)?;
@@ -493,6 +494,12 @@ fn settings_plan(root: &Path, env: &Env, remove_model: bool) -> Result<Plan, Ref
     let previous = settings::stored_ops(state::read(env).get("settings_ops")).map_err(classify)?;
     let mut desired = ops.clone();
     if let Some(op) = settings::cross_session_op(&text).map_err(classify)? {
+        desired.push(op);
+    }
+    if let Some(op) = settings::model_op(&text).map_err(classify)? {
+        desired.push(op);
+    }
+    if let Some(op) = settings::advisor_model_op(&text).map_err(classify)? {
         desired.push(op);
     }
     if remove_model {

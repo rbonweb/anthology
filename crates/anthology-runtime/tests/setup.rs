@@ -2423,6 +2423,104 @@ mod cross_session_test {
     }
 }
 
+mod default_model_test {
+    //! `model: sonnet` and `advisorModel: opus`: setup adds each key to the user settings.json when
+    //! it is absent and shows it in the diff; `remove` takes a key out only while setup's own value
+    //! is there.
+    use super::*;
+
+    const BARE: &str = r#"{"permissions": {"allow": ["Bash(ls)"]}}"#;
+
+    /// `settings.json`'s value of top-level `key`, or `None` when the key is absent.
+    fn value_of(text: &str, key: &str) -> Option<Value> {
+        json::loads(text)
+            .expect("valid JSON")
+            .as_object()
+            .and_then(|m| m.get(key).cloned())
+    }
+
+    fn s(text: &str) -> Option<Value> {
+        Some(Value::Str(text.into()))
+    }
+
+    #[test]
+    fn test_preview_shows_both_values_in_the_diff_and_writes_nothing() {
+        let f = Fx::new();
+        f.c.write_settings(BARE);
+        let before = mem::snapshot(f.tmp());
+        let out = f.preview(None);
+        assert_eq!(mem::snapshot(f.tmp()), before);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(diff.contains(r#""model": "sonnet""#), "{diff}");
+        assert!(diff.contains(r#""advisorModel": "opus""#), "{diff}");
+        assert!(!diff.contains("<redacted>"), "{diff}");
+    }
+
+    #[test]
+    fn test_apply_writes_both_and_a_later_run_keeps_the_record() {
+        let f = Fx::new();
+        let text = f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let written = f.read_settings();
+        assert_eq!(value_of(&written, "model"), s("sonnet"));
+        assert_eq!(value_of(&written, "advisorModel"), s("opus"));
+        assert_eq!(
+            at(&f.preview(None), &["settings", "changed"]),
+            &Value::Bool(false)
+        );
+        assert!(ok(&f.apply()));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), None);
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), None);
+        assert_eq!(f.read_settings(), text);
+    }
+
+    #[test]
+    fn test_a_key_that_has_a_value_is_never_touched() {
+        let f = Fx::new();
+        f.c.write_settings(
+            r#"{"model": "opus", "advisorModel": "haiku", "permissions": {"allow": ["Bash(ls)"]}}"#,
+        );
+        let out = f.preview(None);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(!diff.contains(r#""model": "sonnet""#), "{diff}");
+        assert!(!diff.contains(r#""advisorModel": "opus""#), "{diff}");
+        assert!(ok(&f.apply()));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("haiku"));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("haiku"));
+    }
+
+    #[test]
+    fn test_only_the_missing_key_is_added() {
+        let f = Fx::new();
+        f.c.write_settings(r#"{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}}"#);
+        assert!(ok(&f.apply()));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("opus"));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), None);
+    }
+
+    #[test]
+    fn test_remove_keeps_a_value_changed_since_setup_wrote_it() {
+        let f = Fx::new();
+        f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let edited = f
+            .read_settings()
+            .replace("\"sonnet\"", "\"haiku\"")
+            .replace("\"advisorModel\": \"opus\"", "\"advisorModel\": \"sonnet\"");
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("haiku"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("sonnet"));
+    }
+}
+
 /// Not Python ports: the F-15 additions (D§8.8, GC-14).
 mod guard_binary {
     use super::*;
