@@ -14,4 +14,8 @@ pub mod config;
 pub mod engine;
 pub mod failover;
 pub mod pairing;
+pub mod record;
+pub mod spend;
+pub mod status;
+pub mod store;
 pub mod stream;
