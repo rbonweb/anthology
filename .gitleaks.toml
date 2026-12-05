@@ -52,6 +52,14 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Session-start helper test: it writes a key file that lacks the variable the helper needs (the text OTHER_VAR=canary-1); the generic rule reads the local named key plus that text as a key and a value. The line is in history (commit e32488f0), so renaming the local would not clear a history scan"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/anthology-runtime/tests/session_start\.rs$''']
+regexTarget = "secret"
+regexes = ['''^OTHER_VAR=canary-1$''']
+
+[[allowlists]]
 description = "Rust-port guard rule rows (extracted from test_guard_rules.py): G6 fixtures written with \\u escapes that gitleaks decodes, a sequential-letter fake AWS session key id and two bare private-key headers with no key body (gitleaks matches from one to the other)"
 condition = "AND"
 paths = ['''^crates/anthology-guard/tests/data/test_guard_rules\.jsonl$''']

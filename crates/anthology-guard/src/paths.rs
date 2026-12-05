@@ -22,6 +22,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use anthology_pycompat::json::Value;
 use anthology_pycompat::str as pystr;
@@ -114,6 +115,20 @@ pub(crate) struct Paths<'a> {
     /// Strict, under a relative or empty home: [`STANDIN_HOME`] joined with the home, and its
     /// components (`home_comps` for it).
     standin: Option<(String, Result<Vec<String>, Limit>)>,
+    /// The code texts last scanned for candidates, and what the scan found: G3 and G7 read the
+    /// same code one after the other, and the scan is most of the cost of a large script.
+    code_scan: RefCell<Option<CodeScan>>,
+    /// Test only: how many times a set of code texts was scanned for candidates.
+    #[cfg(test)]
+    pub(crate) candidate_scans: Cell<usize>,
+}
+
+/// The candidates of a set of code texts: the set, and whether a text was too large to scan.
+#[derive(Clone)]
+struct CodeScan {
+    texts: Vec<String>,
+    candidates: Rc<HashSet<String>>,
+    limited: bool,
 }
 
 impl<'a> Paths<'a> {
@@ -174,6 +189,9 @@ impl<'a> Paths<'a> {
             strict,
             capped: Cell::new(false),
             standin,
+            code_scan: RefCell::new(None),
+            #[cfg(test)]
+            candidate_scans: Cell::new(0),
         }
     }
 
@@ -620,9 +638,14 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         cap_blocks: bool,
     ) -> Result<bool, Limit> {
-        self.code_hits(texts, cwd, cap_blocks, may_name_profile, |p, c, cwd| {
-            p.is_profile_path(c, cwd, true)
-        })
+        self.code_hits(
+            texts,
+            cwd,
+            cap_blocks,
+            |_| true,
+            may_name_profile,
+            |p, c, cwd| p.is_profile_path(c, cwd, true),
+        )
     }
 
     /// G7's `_code_hits_profile`: the helper key folder spelled inside any of the code texts.
@@ -633,20 +656,61 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         cap_blocks: bool,
     ) -> Result<bool, Limit> {
-        self.code_hits(texts, cwd, cap_blocks, may_name_key, |p, c, cwd| {
-            p.is_key_path_in_code(c, cwd)
-        })
+        self.code_hits(
+            texts,
+            cwd,
+            cap_blocks,
+            text_may_name_key,
+            may_name_key,
+            |p, c, cwd| p.is_key_path_in_code(c, cwd),
+        )
     }
 
-    /// The words of `texts` that `may_name` lets through, read with `predicate`.
+    /// The words of `texts` that `may_name` lets through, read with `predicate`. `text_may_name`
+    /// tests a whole text first: it must be true whenever any word of that text passes
+    /// `may_name`. Every word is a part of its text, so a text that fails it holds no word to
+    /// test.
     fn code_hits<S: AsRef<str>>(
         &self,
         texts: &[S],
         cwd: Option<&str>,
         cap_blocks: bool,
+        text_may_name: fn(&str) -> bool,
         may_name: fn(&str) -> bool,
         predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
     ) -> Result<bool, Limit> {
+        let CodeScan {
+            candidates,
+            limited,
+            ..
+        } = self.scan_code(texts);
+        let hit = if texts.iter().any(|t| text_may_name(t.as_ref())) {
+            let words: Vec<&String> = candidates.iter().filter(|c| may_name(c)).collect();
+            self.words_hit_with(&words, cwd, cap_blocks, predicate)
+        } else {
+            Ok(false)
+        };
+        if limited {
+            either(Err(Limit), || hit)
+        } else {
+            hit
+        }
+    }
+
+    /// The candidates of `texts` ([`Paths::code_candidates`] over each). G3 and G7 read the same
+    /// code one after the other, so the last scan is kept and handed back for the same texts.
+    fn scan_code<S: AsRef<str>>(&self, texts: &[S]) -> CodeScan {
+        if let Some(scan) = &*self.code_scan.borrow()
+            && scan
+                .texts
+                .iter()
+                .map(String::as_str)
+                .eq(texts.iter().map(AsRef::as_ref))
+        {
+            return scan.clone();
+        }
+        #[cfg(test)]
+        self.candidate_scans.set(self.candidate_scans.get() + 1);
         let mut candidates = HashSet::new();
         let mut limited = false;
         for text in texts {
@@ -657,13 +721,13 @@ impl<'a> Paths<'a> {
                 limited = true;
             }
         }
-        let words: Vec<&String> = candidates.iter().filter(|c| may_name(c)).collect();
-        let hit = self.words_hit_with(&words, cwd, cap_blocks, predicate);
-        if limited {
-            either(Err(Limit), || hit)
-        } else {
-            hit
-        }
+        let scan = CodeScan {
+            texts: texts.iter().map(|t| t.as_ref().to_string()).collect(),
+            candidates: Rc::new(candidates),
+            limited,
+        };
+        *self.code_scan.borrow_mut() = Some(scan.clone());
+        scan
     }
 }
 
@@ -857,13 +921,45 @@ fn may_name_profile(candidate: &str) -> bool {
 fn may_name_key(candidate: &str) -> bool {
     let lowered = pystr::lower(candidate);
     (candidate.contains(['/', '\\']) || lowered.contains("%2f"))
-        && (candidate.contains(['*', '?', '[', '{', '$', '~'])
-            || KEY_ROOTS.iter().any(|root| {
-                root.rsplit('/')
-                    .next()
-                    .is_some_and(|last| lowered.contains(last))
-            }))
+        && (candidate.contains(KEY_SPLICE) || names_key(&lowered))
 }
+
+/// Characters that make a word read as a pattern or splice in a home: a glob, a brace group, `$`
+/// or `~`. A word with one can name the key folder without spelling it.
+const KEY_SPLICE: [char; 6] = ['*', '?', '[', '{', '$', '~'];
+
+/// Whether `lowered` spells the name of a key folder ([`KEY_ROOTS`], its last component).
+fn names_key(lowered: &str) -> bool {
+    KEY_ROOTS.iter().any(|root| {
+        root.rsplit('/')
+            .next()
+            .is_some_and(|last| lowered.contains(last))
+    })
+}
+
+/// [`may_name_key`] for a whole code text, read before its words are: every word is a part of
+/// the text, so a text with no splice character and no key folder name holds no word that
+/// passes. One scan of the text instead of one per word.
+fn text_may_name_key(text: &str) -> bool {
+    search(&KEY_TEXT_HINT, text)
+}
+
+/// [`text_may_name_key`]'s pattern: the folder name of [`KEY_ROOTS`] in any case, or a
+/// [`KEY_SPLICE`] character. One pass over the text, with no lowered copy of it.
+static KEY_TEXT_HINT: std::sync::LazyLock<anthology_pycompat::re::Regex> =
+    std::sync::LazyLock::new(|| {
+        let mut names = String::new();
+        for root in KEY_ROOTS {
+            for c in root.rsplit('/').next().unwrap_or(root).chars() {
+                if !(c.is_alphanumeric() || c == '-' || c == '_') {
+                    names.push('\\');
+                }
+                names.push(c);
+            }
+            names.push('|');
+        }
+        plain(&format!(r"{names}[*?\[{{$~]"), true)
+    });
 
 /// `_PATH_KEY_WORDS`.
 const PATH_KEY_WORDS: &[&str] = &[
@@ -1044,6 +1140,48 @@ mod tests {
         // strict: the whole input is read, at any depth
         path_strings(&deep, &[], None, &mut out);
         assert_eq!(out, ["~/.config/chromium"]);
+    }
+
+    #[test]
+    fn the_code_candidates_of_a_text_are_scanned_once_for_every_rule() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let code = ["x = 'a/b'\nopen('~/.config/chromium/x')".to_string()];
+        let other = ["y = 'c/d'".to_string()];
+        assert_eq!(paths.code_hits_profile(&code, None, true), Ok(true));
+        assert_eq!(paths.code_hits_key(&code, None, true), Ok(false));
+        assert_eq!(
+            paths.candidate_scans.get(),
+            1,
+            "G3 then G7 on the same code"
+        );
+        // other code is scanned afresh: a cached answer is never read for different code
+        assert_eq!(paths.code_hits_key(&other, None, true), Ok(false));
+        assert_eq!(paths.candidate_scans.get(), 2);
+    }
+
+    #[test]
+    fn code_that_cannot_name_the_key_folder_is_not_read_word_by_word() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let hit = |code: &str| paths.code_hits_key(&[code.to_string()], None, true);
+        assert_eq!(hit("x = 'a/b'\ny = 'c/d'"), Ok(false));
+        assert!(!text_may_name_key("x = 'a/b'\ny = 'c/d'"));
+        // the name, in any case, a glob, a brace group, `$` and `~` each keep the words read
+        for code in [
+            "open('~/.config/anthology-helper/k')",
+            "open('~/.config/ANTHOLOGY-Helper/k')",
+            "open('~/.config/anthology-hel*/k')",
+            "open('~/.config/{anthology-,x}helper/k')",
+            "open('$HOME/.config/anthology-helper/k')",
+        ] {
+            assert!(text_may_name_key(code), "{code}");
+            assert_eq!(hit(code), Ok(true), "{code}");
+        }
+        for c in KEY_SPLICE {
+            assert!(text_may_name_key(&format!("open('a/{c}b')")), "{c}");
+        }
+        assert!(!text_may_name_key("open('a/anthology-helpe/b')"));
     }
 
     #[test]

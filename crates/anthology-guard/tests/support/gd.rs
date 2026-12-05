@@ -1,7 +1,7 @@
 //! Lane GD's test support for anthology-guard (included with `#[path]`).
 #![allow(dead_code, reason = "each test binary uses a different part")]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anthology_guard::{TOO_COMPLEX_ID, Verdict, check};
 use anthology_pycompat::json::{Map, Value};
@@ -57,10 +57,32 @@ pub fn rule_of(case: &Value) -> Option<String> {
     verdict_id(check(&items[0], &items[1], HOME))
 }
 
-/// A Python timing bound, in milliseconds. Unoptimized test builds (`cargo test`'s default)
-/// get eight times the bound: the bound is Python's, written for CPython, and the debug build
-/// is several times slower than the shipped release build.
-pub fn bound(ms: u64) -> Duration {
-    let factor = if cfg!(debug_assertions) { 8 } else { 1 };
-    Duration::from_millis(ms * factor)
+/// The least the small run of [`assert_grows_slowly`] adds up to: shorter runs repeat.
+const BASELINE_FLOOR: Duration = Duration::from_millis(50);
+
+/// A timing test that holds on any runner: the work of size `4 * n` must cost under 10 times
+/// the work of size `n`. Linear work costs 4 times as much and quadratic work 16 times, so the
+/// speed of the machine cancels out and a blow-up does not; an absolute bound does the opposite
+/// (a slower runner fails it, and a regression the bound has room for passes it). `make` builds
+/// the input of a size (it is not timed) and `run` is what is timed. The small run repeats
+/// until the repeats add up to [`BASELINE_FLOOR`], so noise on a run of a few milliseconds
+/// cannot fail the test.
+pub fn assert_grows_slowly<T>(what: &str, n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T)) {
+    let small_input = make(n);
+    let began = Instant::now();
+    let mut runs = 0u32;
+    while runs == 0 || began.elapsed() < BASELINE_FLOOR {
+        run(&small_input);
+        runs += 1;
+    }
+    let small = began.elapsed() / runs;
+    let large_input = make(4 * n);
+    let began = Instant::now();
+    run(&large_input);
+    let large = began.elapsed();
+    assert!(
+        large < 10 * small,
+        "{what}: size {n} took {small:?} (a run, of {runs}), size {} took {large:?}; more than 10 times",
+        4 * n
+    );
 }
