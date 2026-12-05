@@ -28,6 +28,7 @@ scoped re-review. Five rounds maximum per task:
 findings to a file and give the dispatch that file's path, with the brief path
 and the report-file path. The fresh dispatch is its own agent, not the
 original implementer; if it fails twice, the next round goes to Sonnet.
+Rounds 4-5 always escalate (below), even for 1-2 files.
 
 **A bigger fix round, rounds 1-3 — resume the original implementer** (the
 agent that did the task) and keep its model. Send it the open findings

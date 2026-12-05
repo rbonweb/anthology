@@ -418,7 +418,7 @@
  
  Before the loop starts, two routes leave it immediately:
  
-@@ -20,7 +24,13 @@
+@@ -20,7 +24,14 @@
  Everything else enters the loop. A fix round is one fix dispatch plus one
  scoped re-review. Five rounds maximum per task:
  
@@ -427,6 +427,7 @@
 +findings to a file and give the dispatch that file's path, with the brief path
 +and the report-file path. The fresh dispatch is its own agent, not the
 +original implementer; if it fails twice, the next round goes to Sonnet.
++Rounds 4-5 always escalate (below), even for 1-2 files.
 +
 +**A bigger fix round, rounds 1-3 — resume the original implementer** (the
 +agent that did the task) and keep its model. Send it the open findings
@@ -443,6 +444,19 @@
 +in hours) live in the `anthology:large-builds` skill. Invoke that skill
 +before Task 1; where it differs from SKILL.md or [fix-loop.md](fix-loop.md),
 +it wins for that run.
+--- a/skills/using-superpowers/references/codex-tools.md
++++ b/skills/using-superpowers/references/codex-tools.md
+@@ -25,7 +25,9 @@
+   delivers your message, triggers a turn, and transparently reloads a
+   child the harness evicted. Never dispatch a fresh implementer on the
+   theory that a spawned agent cannot be messaged again; on V2 it
+-  always can.
++  always can. The one exception is a fix round touching 1-2 files, which
++  is a fresh Haiku dispatch given the findings as a file path (see
++  subagent-driven-development's `references/fix-loop.md`).
+ - **Lifecycle:** V2 has no `close_agent`. Finished children are
+   evicted automatically when slots are needed; leaving them unclosed
+   costs nothing. Only V1 sessions have `close_agent` — there, close
 --- a/skills/writing-plans/SKILL.md
 +++ b/skills/writing-plans/SKILL.md
 @@ -94,6 +94,8 @@

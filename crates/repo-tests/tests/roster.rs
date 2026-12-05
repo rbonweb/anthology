@@ -1347,6 +1347,11 @@ mod roster_test {
         assert!(fix_loop.contains("A fix round touching 1-2 files — a fresh Haiku dispatch."));
         assert!(fix_loop.contains("agent that did the task) and keep its model"));
         assert!(fix_loop.contains("if it fails twice, the next round goes to Sonnet"));
+        assert!(fix_loop.contains("Rounds 4-5 always escalate (below), even for 1-2 files."));
+        let codex = read(
+            "plugins/anthology-superpowers/skills/using-superpowers/references/codex-tools.md",
+        );
+        assert!(codex.contains("The one exception is a fix round touching 1-2 files"));
         let executing = read("plugins/anthology-superpowers/skills/executing-plans/SKILL.md");
         assert!(executing.contains("on Sonnet, or on Opus\nonly when the branch is large or open"));
         assert!(executing.contains("which may not be\nSonnet."));
@@ -1364,23 +1369,46 @@ mod roster_test {
         ] {
             assert!(docs.contains(needle), "docs/agents.md: {needle}");
         }
-        // One escalation wording in every copy of the rule.
+        // One escalation wording in every copy of the rule, so it cannot drift: the trigger
+        // list is the same words (line breaks and bold marks aside), and each copy keeps its own
+        // exact phrase for the one-dispatch job list.
         let guide = read("plugins/anthology/templates/routing-guide.md");
         let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
-        for (name, text) in [
-            ("routing guide", &guide),
-            ("large-builds", &large_builds),
-            ("docs/agents.md", &docs),
-            ("writing-plans", &plans),
-            ("subagent-driven-development", &sdd),
+        let flat = |text: &str| {
+            let text = text.replace('*', "");
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        for (name, text, jobs) in [
+            ("routing guide", &guide, "Haiku-first, one dispatch, for:"),
+            (
+                "large-builds",
+                &large_builds,
+                "Haiku-first, one dispatch, for:",
+            ),
+            (
+                "subagent-driven-development",
+                &sdd,
+                "Haiku-first, one dispatch, for:",
+            ),
+            (
+                "docs/agents.md",
+                &docs,
+                "Haiku, one dispatch; escalation triggers below",
+            ),
+            (
+                "writing-plans",
+                &plans,
+                "haiku, one dispatch; escalation triggers below",
+            ),
         ] {
-            let lower = text.to_lowercase();
+            let text = flat(text);
             for needle in [
-                "one dispatch",
-                "escalate to sonnet when:",
-                "turns pass 15, or 1.5x a budget the brief states",
+                jobs,
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K,",
+                "could not verify",
+                "or the task needs a design decision",
             ] {
-                assert!(lower.contains(needle), "{name}: {needle}");
+                assert!(text.contains(needle), "{name}: {needle}");
             }
         }
     }

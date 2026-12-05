@@ -3032,8 +3032,10 @@ mod guide_test {
         // line is pinned by a test, so none could give up the characters.
         // 4500: the model tiers line and the ops row (owner, 2026-12-04).
         // 5350: the Haiku-first model table, the escalation rule, the Haiku brief rules and the
-        // ops hand-off line (owner, 2026-12-05); the guide is 5349 with them.
-        assert!(text.chars().count() <= 5350);
+        // ops hand-off line (owner, 2026-12-05); the guide was 5349 with them.
+        // 5400: the 1-2 file fresh-Haiku fix round and the Sonnet final review (review round 3,
+        // 2026-12-05); the guide is 5389 with them.
+        assert!(text.chars().count() <= 5400);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3084,12 +3086,12 @@ mod guide_test {
         for needle in [
             "Models: pass `model` per task, never the agent's own.\n",
             "\nHaiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.",
-            "a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer",
+            "\nHaiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.\n",
+            "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.\n",
             "\nSonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.\n",
-            "\nResearch, architecture, planning: Sonnet; Opus only when large or open.\n",
-            "Haiku-first, one dispatch; escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.",
+            "\nResearch, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.\n",
             "Haiku briefs: self-contained, \"run a real check before reporting done\", never low effort, under 100K context.",
-            "Hand merges, CI watching and bumps to `anthology:ops`, not the lead's own turns.",
+            "Hand merges, CI watching and bumps to `anthology:ops`, not the lead.",
         ] {
             assert!(text.contains(needle), "{needle}");
         }
