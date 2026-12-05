@@ -351,12 +351,14 @@ fn edit_is_denied_on_the_key_and_private_folders_the_inputs_and_the_wrapper() {
 #[test]
 fn the_run_folder_is_denied_for_read_and_edit() {
     let fx = Fixture::new();
-    let f = fx.filter(Mode::Write, |_| {});
-    for t in ["Read", "Edit"] {
-        assert!(
-            has(&f.deny_rules, &format!("{t}({})", glob(&fx.run_dir))),
-            "{t}"
-        );
+    for mode in [Mode::Write, Mode::Read] {
+        let f = fx.filter(mode, |_| {});
+        for t in ["Read", "Edit"] {
+            assert!(
+                has(&f.deny_rules, &format!("{t}({})", glob(&fx.run_dir))),
+                "{mode:?} {t}"
+            );
+        }
     }
 }
 

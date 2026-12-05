@@ -144,19 +144,35 @@ fn test_export_and_import_skills() {
     }
 }
 
+/// The lines the setup skill prints for the user to run in their own terminal (the helper step
+/// moves a key file out of the older folder); the skill never runs them.
+const USER_TERMINAL_LINES: [&str; 3] = [
+    "mkdir -p -m 700 ~/.config/anthology-helper",
+    "mv -n ~/.config/anthology/'<name>' ~/.config/anthology-helper/'<name>'",
+    "chmod 600 ~/.config/anthology-helper/'<name>'",
+];
+
 /// F-8: every command a skill runs is `bin/anthology <subcommand>`, and no skill names Python.
+/// The setup skill also runs `helper setup` (its helper step).
 #[test]
 fn every_skill_command_runs_the_anthology_wrapper() {
-    for (name, sub) in [
-        ("setup", "setup"),
-        ("export", "memory"),
-        ("import", "memory"),
+    for (name, subs) in [
+        ("setup", &["setup", "helper setup"][..]),
+        ("export", &["memory"]),
+        ("import", &["memory"]),
     ] {
         let (_, body) = skill(name);
         let cmds = commands(&body);
         assert!(!cmds.is_empty(), "{name}: no command");
         for c in cmds {
-            assert!(c.starts_with(&format!("{ANTHOLOGY} {sub} ")), "{name}: {c}");
+            if name == "setup" && USER_TERMINAL_LINES.contains(&c.as_str()) {
+                continue;
+            }
+            assert!(
+                subs.iter()
+                    .any(|sub| c.starts_with(&format!("{ANTHOLOGY} {sub} "))),
+                "{name}: {c}"
+            );
         }
         assert!(!body.to_lowercase().contains("python"), "{name}: python");
     }

@@ -55,6 +55,7 @@ What Anthology changes outside the plugin, by who writes it:
 
 - the settings entries Anthology added (rules you added yourself are never touched, and `worktree.baseRef` goes back to its previous value; `crossSessionInbound`, `model` and `advisorModel` are each removed only while the key still reads the value setup wrote, `"accept"`, `"sonnet"` and `"opus"`), and the `autoMemoryEnabled` and `attribution` lines in each repo's `.claude/settings.json` that setup added (back to the value they had, or the file deleted if setup created it and nothing else is in it);
 - the downloaded ATL, ATL's history folder, the same two for the legacy rtk install if they are still there, and `state.json`;
+- `~/.claude/anthology/helper/`, the helper's state folder with its role settings, connection state, spend and run record (your key file in `~/.config/anthology-helper/` is not part of it);
 - `~/.claude/anthology/bin/` (the `anthology` binaries), only when `anthology-guardrails` is no longer installed; otherwise it is kept for the guard;
 - optionally, the repo approvals.
 

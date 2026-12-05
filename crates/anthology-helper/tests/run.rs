@@ -1600,6 +1600,13 @@ fn the_run_folder_is_denied_and_the_inputs_live_outside_it() {
     let deny = &job.filter.deny_rules;
     assert!(deny.contains(&format!("Read(/{run_dir}/**)")), "{deny:?}");
     assert!(deny.contains(&format!("Edit(/{run_dir}/**)")), "{deny:?}");
+    // The key folder and the folder of the per-run key scripts are private to the engine.
+    let keyhelpers = fx.helper_dir().join("keyhelpers");
+    let key_dir = keyfile::key_dir(&fx.env);
+    for private in [&keyhelpers, &key_dir] {
+        let rule = format!("Read(/{}/**)", private.display());
+        assert!(deny.contains(&rule), "{rule} is not in {deny:?}");
+    }
     // The inputs sit in their own folder under the helper's, readable and not writable.
     let inputs_root = fx.helper_dir().join("inputs");
     let allowed: Vec<&String> = job
@@ -1630,6 +1637,24 @@ fn the_run_folder_is_denied_and_the_inputs_live_outside_it() {
         .expect("the brief lists the input");
     assert!(Path::new(copy).starts_with(&inputs_root));
     assert!(!Path::new(copy).exists());
+}
+
+#[test]
+fn a_helper_folder_with_a_space_ends_the_job_unavailable_before_the_engine_starts() {
+    // A space cannot sit in a tool rule, so `filter::build` refuses the run folder.
+    let mut fx = fx();
+    let config_dir = fx.side.path().join("claude config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    fx.env = fx.env.clone().with_os("CLAUDE_CONFIG_DIR", &config_dir);
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert!(
+        reason(&r).contains("cannot build the tool rules"),
+        "{:?}",
+        r.reason
+    );
+    assert_eq!(engine.starts(), 0);
 }
 
 #[test]
