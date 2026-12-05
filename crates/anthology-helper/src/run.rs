@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anthology_core::git::{Git, TimedGit};
+use anthology_core::sys::fd_path;
 use anthology_core::{Env, fsx};
 use anthology_pycompat::json::{self, DumpOpts, Int, Map, Value};
 
@@ -444,60 +445,32 @@ impl<'a, 'd> Run<'a, 'd> {
         Ok(real)
     }
 
-    /// The key folder and the helper's own folder.
-    fn private_dirs(&self) -> [PathBuf; 2] {
-        [key_dir(self.env()), helper_dir(self.env())]
+    /// What no job may read: see [`Private`].
+    fn private(&self) -> Private {
+        Private::new(self.env())
     }
 
-    /// Is the real path `real` in a private folder: under the canonical one, spelled with
-    /// `.config` and `anthology-helper` in a row, or the same folder (device and inode) as a
-    /// private one or below it?
     fn is_private(&self, real: &Path) -> bool {
-        let private = self.private_dirs();
-        let inside = private.iter().any(|dir| {
-            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            real.starts_with(dir)
-        });
-        let ids: Vec<(u64, u64)> = private.iter().filter_map(|dir| identity(dir)).collect();
-        inside || names_key_folder(real) || is_or_under(real, &ids)
+        self.private().is_private(real)
     }
 
-    /// Does the real path `real` hold a private folder: is it one of their ancestors, by name or
-    /// by device and inode? A worker that may read `real` may read down into it.
     fn holds_private(&self, real: &Path) -> bool {
-        let Some(id) = identity(real) else {
-            return false;
-        };
-        self.private_dirs().iter().any(|dir| {
-            let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            [dir.as_path(), canonical.as_path()]
-                .iter()
-                .any(|d| d.ancestors().any(|a| identity(a) == Some(id)))
-        })
+        self.private().holds_private(real)
     }
 
-    /// Opens the real path `real` of the spec or an input once, without following a link at the
-    /// last step, and judges the opened file, not the name: it must not be the key file under
-    /// another name (a hard link), and the folder it is in must not be a private one. The caller
-    /// reads from the file it gets, so a path that is swapped for a link after the check on
-    /// `real` is never read.
+    /// Opens the real path `real` of the spec or an input once ([`Private::open`]); the caller
+    /// reads from the file it gets, so a path that is swapped after the check on `real` is never
+    /// read.
     fn open_checked(&self, what: &str, real: &Path, given: &Path) -> Step<File> {
-        let file = open_nofollow(real).map_err(|e| {
-            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
-        })?;
-        let meta = file.metadata().map_err(|e| {
-            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
-        })?;
-        let key_file = key_dir(self.env()).join(&self.cfg.key_file);
-        let is_key_file = identity(&key_file) == Some((meta.dev(), meta.ino()));
-        let parent_private = real.parent().is_some_and(|parent| self.is_private(parent));
-        if is_key_file || parent_private {
-            return Err(Stop::unavailable(format!(
+        self.private().open(real).map_err(|e| match e {
+            Refused::Private => Stop::unavailable(format!(
                 "the {what} {} lies in a private folder of the helper",
                 given.display()
-            )));
-        }
-        Ok(file)
+            )),
+            Refused::Io(e) => {
+                Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
+            }
+        })
     }
 
     /// The inputs, as real paths: each a regular file outside the private folders.
@@ -552,9 +525,11 @@ impl<'a, 'd> Run<'a, 'd> {
         let Some(real) = fs::canonicalize(given).ok().filter(|p| p.is_dir()) else {
             return Err(Stop::unavailable("the folder to read is not a folder"));
         };
-        if self.is_private(&real) {
+        // The worker may read the whole folder, whatever the scope says: a folder that is, or
+        // holds, a private one is a way in.
+        if self.is_private(&real) || self.holds_private(&real) {
             return Err(Stop::unavailable(
-                "the folder to read lies in a private folder of the helper",
+                "the folder to read lies in or holds a private folder of the helper",
             ));
         }
         for entry in self.args.scope.entries() {
@@ -1512,6 +1487,85 @@ impl Drop for Run<'_, '_> {
     }
 }
 
+/// Why a file was not opened for a job.
+enum Refused {
+    /// The file is, or is in, a private folder, or is a file of one under another name.
+    Private,
+    /// It could not be opened or judged. The job refuses it: what cannot be judged is not read.
+    Io(std::io::Error),
+}
+
+/// What no job may read: the key folder, the helper's own folder, and the files in them.
+struct Private {
+    dirs: [PathBuf; 2],
+}
+
+impl Private {
+    fn new(env: &Env) -> Private {
+        Private {
+            dirs: [key_dir(env), helper_dir(env)],
+        }
+    }
+
+    /// Is the real path `real` in a private folder: under the canonical one, spelled with
+    /// `.config` and `anthology-helper` in a row, or the same folder (device and inode) as a
+    /// private one or below it?
+    fn is_private(&self, real: &Path) -> bool {
+        let inside = self.dirs.iter().any(|dir| {
+            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            real.starts_with(dir)
+        });
+        let ids: Vec<(u64, u64)> = self.dirs.iter().filter_map(|dir| identity(dir)).collect();
+        inside || names_key_folder(real) || is_or_under(real, &ids)
+    }
+
+    /// Does the real path `real` hold a private folder: is it one of their ancestors, by name or
+    /// by device and inode? A worker that may read `real` may read down into it.
+    fn holds_private(&self, real: &Path) -> bool {
+        let Some(id) = identity(real) else {
+            return false;
+        };
+        self.dirs.iter().any(|dir| {
+            let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            [dir.as_path(), canonical.as_path()]
+                .iter()
+                .any(|d| d.ancestors().any(|a| identity(a) == Some(id)))
+        })
+    }
+
+    /// The (device, inode) of every regular file directly in a private folder.
+    fn guarded_files(&self) -> Vec<(u64, u64)> {
+        self.dirs
+            .iter()
+            .filter_map(|dir| fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter_map(|entry| fs::symlink_metadata(entry.path()).ok())
+            .filter(|meta| meta.file_type().is_file())
+            .map(|meta| (meta.dev(), meta.ino()))
+            .collect()
+    }
+
+    /// Opens the real path `real` once, without following a link at its last step, and judges
+    /// the file that was opened, not the name. A link in a folder above the file can be swapped
+    /// for another after `real` was made, so the opened file is asked where it really is
+    /// ([`fd_path`]); the answer must not be a private place, and one that cannot be had refuses
+    /// the file. A file with more than one name must not be one of the files of a private folder
+    /// (a hard link to the key file, another key file or the config lies in a folder that is not
+    /// private).
+    fn open(&self, real: &Path) -> Result<File, Refused> {
+        let file = open_nofollow(real).map_err(Refused::Io)?;
+        let meta = file.metadata().map_err(Refused::Io)?;
+        let seen = fd_path(&file).map_err(Refused::Io)?;
+        if self.is_private(&seen) {
+            return Err(Refused::Private);
+        }
+        if meta.nlink() > 1 && self.guarded_files().contains(&(meta.dev(), meta.ino())) {
+            return Err(Refused::Private);
+        }
+        Ok(file)
+    }
+}
+
 /// Opens `path` for reading without following a link at its last step. It does not wait for a
 /// pipe to get a writer; the caller checks that the file it got is a regular one.
 fn open_nofollow(path: &Path) -> std::io::Result<File> {
@@ -1732,6 +1786,80 @@ mod tests {
         assert!(!is_or_under(&other.join("note.md"), &ids));
         assert!(!is_or_under(&dir.path().join("private-not"), &ids));
         assert!(!is_or_under(&private.join("deep/er/note.md"), &[]));
+    }
+
+    /// A home with a key folder and a helper folder, the `Private` of it, and a folder beside it.
+    fn private_world() -> (tempfile::TempDir, Private, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap().join("home");
+        let side = fs::canonicalize(dir.path()).unwrap().join("side");
+        let env = Env::default().with_os("HOME", &home);
+        for folder in [key_dir(&env), helper_dir(&env), side.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(key_dir(&env).join("k.env"), "KEY=1\n").unwrap();
+        fs::write(helper_dir(&env).join("record.json"), "{}\n").unwrap();
+        fs::write(side.join("plain.txt"), "fine\n").unwrap();
+        (dir, Private::new(&env), side)
+    }
+
+    #[test]
+    fn a_file_that_is_opened_through_a_swapped_folder_is_judged_where_it_really_is() {
+        // The path was clean when it was made; the folder in it is a link now. Nothing names a
+        // private folder in the path, only the opened file knows where it is.
+        let (_dir, private, side) = private_world();
+        let to_key = side.join("swapped-key");
+        std::os::unix::fs::symlink(&private.dirs[0], &to_key).unwrap();
+        let to_helper = side.join("swapped-helper");
+        std::os::unix::fs::symlink(&private.dirs[1], &to_helper).unwrap();
+
+        for swapped in [to_key.join("k.env"), to_helper.join("record.json")] {
+            assert!(
+                matches!(private.open(&swapped), Err(Refused::Private)),
+                "{}",
+                swapped.display()
+            );
+        }
+        assert!(private.open(&side.join("plain.txt")).is_ok());
+        assert!(matches!(
+            private.open(&side.join("missing.txt")),
+            Err(Refused::Io(_))
+        ));
+    }
+
+    #[test]
+    fn a_hard_link_to_a_file_of_a_private_folder_is_refused_and_one_to_another_file_is_not() {
+        let (_dir, private, side) = private_world();
+        let other = side.join("other.txt");
+        fs::hard_link(side.join("plain.txt"), &other).unwrap();
+        for (private_file, name) in [
+            (private.dirs[0].join("k.env"), "key.txt"),
+            (private.dirs[1].join("record.json"), "record.txt"),
+        ] {
+            let link = side.join(name);
+            fs::hard_link(&private_file, &link).unwrap();
+            assert!(
+                matches!(private.open(&link), Err(Refused::Private)),
+                "{name}"
+            );
+        }
+        assert!(private.open(&other).is_ok());
+    }
+
+    #[test]
+    fn a_folder_that_holds_a_private_one_is_found_by_name_and_by_identity() {
+        let (_dir, private, side) = private_world();
+        let home = private.dirs[0]
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert!(private.holds_private(&home));
+        assert!(private.holds_private(private.dirs[0].parent().unwrap()));
+        assert!(private.holds_private(&private.dirs[1]));
+        assert!(!private.holds_private(&side));
+        assert!(!private.holds_private(&side.join("missing")));
     }
 
     #[test]

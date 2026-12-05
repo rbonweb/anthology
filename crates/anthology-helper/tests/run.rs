@@ -1885,6 +1885,83 @@ fn a_read_scope_entry_that_reaches_a_helper_folder_is_refused() {
 }
 
 #[test]
+fn a_read_folder_that_holds_a_helper_folder_is_refused_whatever_the_scope() {
+    // The worker may read the whole folder it is given, so a folder above a private one is a way
+    // in whatever the scope says (on macOS the same folder has a second name that the deny rules
+    // do not spell).
+    let fx = fx();
+    std::fs::create_dir_all(fx.helper_dir()).unwrap();
+    write(&fx.home.path().join("notes/a.txt"), "fine\n");
+    write(&fx.home.path().join(".config/other/b.txt"), "fine\n");
+    write(&fx.home.path().join(".claude/c.txt"), "fine\n");
+    let home_link = fx.side.path().join("home-link");
+    std::os::unix::fs::symlink(fx.home.path(), &home_link).unwrap();
+    for (what, folder, scope) in [
+        ("home", fx.home.path().to_path_buf(), "notes"),
+        ("home through a link", home_link, "notes"),
+        (
+            "above the key folder",
+            fx.home.path().join(".config"),
+            "other",
+        ),
+        (
+            "above the helper folder",
+            fx.home.path().join(".claude"),
+            "c.txt",
+        ),
+        (
+            "two above the helper folder",
+            fx.home.path().join(".claude/anthology"),
+            "helper/missing",
+        ),
+    ] {
+        let args = JobArgs {
+            folder: Some(folder),
+            scope: parse_scope(&[scope.to_string()]).unwrap(),
+            ..fx.read_args()
+        };
+        refused_read(&fx, &args, what);
+    }
+}
+
+#[test]
+fn a_hard_link_to_any_file_of_the_key_or_helper_folder_is_no_input() {
+    let fx = fx();
+    std::fs::create_dir_all(fx.helper_dir()).unwrap();
+    write(&fx.helper_dir().join("config.json"), "{\"k\":1}\n");
+    write(
+        &fx.home.path().join(".config/anthology-helper/other.env"),
+        "X=1\n",
+    );
+    let plain = fx.side.path().join("plain.txt");
+    std::fs::write(&plain, "fine\n").unwrap();
+    for (what, private) in [
+        ("another key file", ".config/anthology-helper/other.env"),
+        ("the helper config", ".claude/anthology/helper/config.json"),
+    ] {
+        let link = fx
+            .side
+            .path()
+            .join(format!("{}.txt", what.replace(' ', "-")));
+        std::fs::hard_link(fx.home.path().join(private), &link).unwrap();
+        let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+        let args = JobArgs {
+            inputs: vec![plain.clone(), link],
+            ..fx.args()
+        };
+        let r = fx.run(&args, &engine, &FakeTests::default());
+        assert_eq!(r.status, Status::Unavailable, "{what}: {:?}", r.reason);
+        assert!(
+            reason(&r).contains("private folder"),
+            "{what}: {}",
+            reason(&r)
+        );
+        assert_eq!(engine.starts(), 0, "{what}");
+        assert!(fx.files_in("inputs").is_empty(), "{what}");
+    }
+}
+
+#[test]
 fn a_read_folder_and_scope_outside_the_helper_folders_still_run() {
     let fx = fx();
     // A folder reached through a link is fine when it is no private folder; the worker is given

@@ -5,6 +5,7 @@
 //! - [`local_date`]: `tzset` then `localtime_r`, as `datetime.date.fromtimestamp`.
 //! - [`hostname`]: `gethostname`, as `socket.gethostname`.
 //! - [`uname`]: `uname`'s `sysname` and `machine`, as `platform.system()` and `machine()`.
+//! - [`fd_path`]: where an open file really is (`/proc/self/fd/<n>`, or macOS `F_GETPATH`).
 //! - [`close`]: `close(2)` with its error reported, as Python's `os.close` and file `close()`.
 //! - [`new_session`] and [`kill_group`]: a child in its own session, and `SIGKILL` for its whole
 //!   process group (`anthology check-repo` runs git and the scanners this way).
@@ -21,6 +22,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::io::{IntoRawFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -366,6 +368,37 @@ pub fn catch_termination() -> io::Result<std::io::PipeReader> {
     Ok(reader)
 }
 
+/// The path the system gives `file` now, with every link resolved: where the open file really is,
+/// whatever name it was opened by. Linux reads `/proc/self/fd/<n>`, macOS asks `F_GETPATH`. Any
+/// other system, or a failure, is an error: a caller that judges the path must refuse then.
+#[cfg(target_os = "linux")]
+pub fn fd_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// See the Linux version.
+#[cfg(target_os = "macos")]
+pub fn fd_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `F_GETPATH` writes a NUL-terminated path of at most `PATH_MAX` bytes to the pointer
+    // it is given, and `buf` is `PATH_MAX` bytes long; the descriptor is open while `file` lives.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+/// See the Linux version.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn fd_path(_file: &File) -> io::Result<PathBuf> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
 /// Closes `file` and returns `close(2)`'s error, which dropping a `File` ignores (a delayed
 /// `ENOSPC` or `EIO`, on NFS for example). `EINTR` counts as success: the descriptor is gone
 /// either way, and Python ignores it too (PEP 475).
@@ -410,6 +443,20 @@ fn field(f: &[libc::c_char]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fd_path_is_where_the_file_really_is_not_the_name_it_was_opened_by() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir(real_dir.join("inner")).expect("mkdir");
+        std::fs::write(real_dir.join("inner/f.txt"), "x").expect("write");
+        std::os::unix::fs::symlink(real_dir.join("inner"), real_dir.join("link")).expect("link");
+        let file = File::open(real_dir.join("link/f.txt")).expect("open");
+        assert_eq!(
+            fd_path(&file).expect("fd_path"),
+            real_dir.join("inner/f.txt")
+        );
+    }
 
     #[test]
     fn close_closes_and_reports_success() {
