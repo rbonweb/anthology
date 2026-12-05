@@ -23,4 +23,5 @@ pub mod store;
 pub mod stream;
 
 pub mod claude;
+pub mod pgid;
 pub mod settings;

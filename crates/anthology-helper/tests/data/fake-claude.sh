@@ -5,8 +5,10 @@
 #   HOME    holds .config/anthology-helper/test.env, the key file the key helper reads
 # The first line of the brief on stdin picks the behavior: MODE:ok (replay the stream and end),
 # MODE:note (the same, after saving a note in the memory folder it made),
-# MODE:hang (replay the first line, start a `sleep` child and wait), MODE:orphan (replay the
-# stream, leave a `sleep` child that holds the output pipe, end) or MODE:fail (replay, exit 3).
+# MODE:hang (replay the first line, start a `sleep` child and wait), MODE:tool (the same, with the
+# `sleep` in a process group of its own, as a Bash tool call is), MODE:orphan (replay the
+# stream, leave a `sleep` child that holds the output pipe, end), MODE:fail (replay, exit 3) or
+# MODE:long (replay, then one line of 5 million characters).
 # It never writes the key: only the words helper-ok or helper-bad.
 here=$(dirname "$0")
 cap=${TMPDIR:?TMPDIR names the capture folder}
@@ -37,6 +39,10 @@ fi
 
 # What `claude -p` does in every working folder, session persistence off or not.
 key=$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')
+# A key over 200 characters is cut there and ends with a dash and a hash.
+if [ "${#key}" -gt 200 ]; then
+    key="$(printf '%s' "$key" | cut -c1-200)-h4sh"
+fi
 memory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$key/memory"
 mkdir -p "$memory"
 
@@ -52,6 +58,13 @@ case "$(head -n 1 "$cap/stdin")" in
         echo "$!" > "$cap/sleep.pid"
         wait
         ;;
+    MODE:tool)
+        head -n 1 "$here/stream-ok.jsonl"
+        # What Claude Code's Bash tool does: its shell leads a process group of its own.
+        perl -e 'setpgrp(0, 0); exec "sleep", "300"' &
+        echo "$!" > "$cap/sleep.pid"
+        wait
+        ;;
     MODE:orphan)
         cat "$here/stream-ok.jsonl"
         sleep 300 &
@@ -60,6 +73,11 @@ case "$(head -n 1 "$cap/stdin")" in
     MODE:fail)
         cat "$here/stream-ok.jsonl"
         exit 3
+        ;;
+    MODE:long)
+        cat "$here/stream-ok.jsonl"
+        head -c 5000000 /dev/zero | tr '\0' 'x'
+        echo
         ;;
     *)
         cat "$here/stream-ok.jsonl"
