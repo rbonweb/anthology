@@ -37,13 +37,22 @@ pub const PRECEDENCE: &str = "Precedence: these project rules, then attached ski
 const AGENT_PREFIX: &str = "anthology:";
 
 /// A character that never belongs in a path printed into a prompt: a backtick ends the code span
-/// around it; control, invisible and direction-changing characters can hide or reorder text.
+/// around it; control, invisible and direction-changing characters can hide or reorder text (the
+/// set `project::trimmed` strips from names).
 fn is_odd(c: char) -> bool {
     c == '`'
         || c.is_control()
         || matches!(
             c,
-            '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
         )
 }
 

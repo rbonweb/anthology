@@ -161,6 +161,37 @@ fn rules_paths_outside_the_repo_or_odd_are_skipped() {
     assert_eq!(got, want, "only the valid files, in order, capped");
 }
 
+/// Characters that hide or reorder text in a prompt, the set `project::trimmed` strips too.
+#[test]
+fn paths_with_hidden_characters_are_skipped() {
+    let m = MemCase::new();
+    let repo = m.fake_repo("hidden");
+    let hidden = [
+        '\u{ad}',
+        '\u{61c}',
+        '\u{200b}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{e0041}',
+        '\u{e0100}',
+    ];
+    let mut entries = Vec::new();
+    for c in hidden {
+        let name = format!("a{c}b.md");
+        write(&repo, &name, "x\n");
+        entries.push(Value::Str(name));
+    }
+    write(&repo, "plain.md", "x\n");
+    entries.push(Value::Str("plain.md".into()));
+    let mut cfg = json::Map::new();
+    cfg.insert("rules".into(), Value::Array(entries));
+    config(&repo, &json::dumps(&Value::Object(cfg), &json::PY_DEFAULT));
+    let canon = repo.canonicalize().unwrap();
+    assert_eq!(names(&rules_files(&repo), &canon), ["plain.md"]);
+}
+
 #[test]
 fn a_symlink_that_stays_inside_the_repo_is_listed_by_its_target() {
     let m = MemCase::new();
