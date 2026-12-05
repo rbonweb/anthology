@@ -20,7 +20,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { isEmbeddedHost } from './delegation.ts'
 import { modsOff } from './util.ts'
 
-/** The agents that plan or research, the only ones that earn opus. */
+/** The agents that plan or research, the only ones that earn opus (the lead passes it for large or open work; their own model is sonnet). */
 const PLANNERS: ReadonlySet<string> = new Set(['architect', 'researcher', 'product-planner'])
 /** The aliases an own model may be rewritten to: anything else is left as the caller wrote it. */
 const REWRITE_TO: ReadonlySet<string> = new Set(['sonnet', 'haiku'])
@@ -111,7 +111,7 @@ async function modelRule($: EngineInterface, e: object, name: string): Promise<C
       input: copy,
       claimsRun: true,
       note:
-        `Anthology: Opus is for planning and research, so anthology:${name} ran on ${own}. ` +
+        `Anthology: Opus is for large or open research, architecture and planning, so anthology:${name} ran on ${own}. ` +
         'Add [keep model] to the description if the owner asked for this model.',
     }
   }

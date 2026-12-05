@@ -145,19 +145,27 @@ Use the least powerful model that can do each role well, to conserve cost and in
 
 **Haiku, mechanical work:** lookups, CI and PR watching, merges, version bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
 
-**Haiku-first, one attempt, then Sonnet:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); fix rounds of 1-2 files; scoped re-reviews of non-security fix diffs. When the plan text contains the complete code, the implementation is transcription plus testing.
+**Haiku-first, one dispatch; escalate to Sonnet when:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
 
 **Sonnet:** multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review.
 
 **Research, architecture, planning**: Sonnet; Opus only when the problem is large or open.
-The final whole-branch review is a first review of the whole diff — dispatch it
-on Sonnet at least, not the session default.
+The final whole-branch review runs on Sonnet; Opus only when the branch is
+large or open.
 
-**Escalation**: re-run a Haiku agent on Sonnet when a check fails twice, turns
-pass about 1.5 times the budget, context nears 100K, the agent could not verify
-its work, or the task needs a design decision. Pass the failure log as a file
-path, not a pasted history, and record the escalation in the ledger. Fix-loop
-rounds 4-5: use a model at least one tier above the implementer that got stuck.
+**Plan task model:** pass the task's `Model:` line from the plan as the
+dispatch model, subject to escalation.
+
+**Escalation**: one dispatch; escalate to Sonnet when: a check fails twice,
+turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent
+could not verify its work, or the task needs a design decision. Pass the
+failure log as a file path, not a pasted history, and record the escalation in
+the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
+implementer that got stuck.
+
+**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
+the review findings as a file path; a bigger fix round resumes the original
+agent and keeps its model.
 
 **Haiku briefs:** self-contained; require "run a real check before reporting
 done"; never low effort; keep context under 100K.
@@ -167,7 +175,7 @@ omitted model inherits your session's model — often the most capable and
 most expensive — which silently defeats this section.
 
 **Task complexity signals (implementation tasks):**
-- An exact spec, a runnable test, a few files → haiku, one attempt
+- An exact spec, a runnable test, a few files → haiku, one dispatch
 - Multi-step work, cross-file contracts, UI, or security-sensitive code → sonnet
 - Research, architecture → sonnet; opus only when large or open
 
@@ -214,6 +222,8 @@ and fix-round diffs need it.
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
   returns only status, commits, a one-line test summary, and concerns.
+- **Model:** dispatch with the task's `Model:` line from the plan, subject to
+  escalation (Model Selection above).
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%

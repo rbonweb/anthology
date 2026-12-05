@@ -359,16 +359,19 @@ mod roster_test {
         assert!(!body.contains("BrowserOS"));
     }
 
-    // Model tiers (owner, 2026-12-04): Opus only plans and researches, Sonnet builds, fixes and
-    // reviews, Haiku does the small and mechanical work. Read from the agent files, so a changed
-    // frontmatter fails here even when `expected_roster` is edited to match.
+    // Model tiers (owner, 2026-12-05): every agent defaults to Sonnet except the three Haiku
+    // agents; the lead passes `opus` to the researcher, architect and product-planner for a large
+    // or open problem. Read from the agent files, so a changed frontmatter fails here even when
+    // `expected_roster` is edited to match.
     #[test]
     fn test_model_tiers() {
-        let tiers: [(&str, &[&str]); 3] = [
-            ("opus", &["architect", "researcher", "product-planner"]),
+        let tiers: [(&str, &[&str]); 2] = [
             (
                 "sonnet",
                 &[
+                    "architect",
+                    "researcher",
+                    "product-planner",
                     "implementer",
                     "specialist",
                     "debugger",
@@ -1294,9 +1297,10 @@ mod roster_test {
         .expect("the large-builds skill");
         for needle in [
             "## Models and cost",
-            "Haiku-first, one attempt, then Sonnet",
-            "Opus only when the problem is large or open",
-            "Escalate a Haiku agent to Sonnet when a check fails twice",
+            "Haiku-first, one dispatch; escalate to Sonnet when:",
+            "Opus\n  only when the problem is large or open",
+            "A fix round touching 1-2 files is a fresh Haiku dispatch given the review",
+            "The final whole-branch review runs\n  on Sonnet; Opus only when the branch is large or open.",
             "run a real check before reporting done",
             "never polls CI in its own turns",
             "anthology:ops",
@@ -1314,28 +1318,60 @@ mod roster_test {
         let plans = read("plugins/anthology-superpowers/skills/writing-plans/SKILL.md");
         for needle in [
             "**Model:** haiku | sonnet | opus",
-            "| haiku, one attempt, then sonnet |",
             "sonnet; opus only when the problem is large or open",
             "ends with a real check the agent must run before it reports done",
+            "then one fresh reviewer on Sonnet (Opus only when the branch is large or open)",
         ] {
             assert!(plans.contains(needle), "writing-plans: {needle}");
         }
-        let sdd = read("plugins/anthology-superpowers/skills/subagent-driven-development/SKILL.md");
+        let sdd_dir = "plugins/anthology-superpowers/skills/subagent-driven-development";
+        let sdd = read(&format!("{sdd_dir}/SKILL.md"));
         for needle in [
-            "**Haiku-first, one attempt, then Sonnet:**",
-            "re-run a Haiku agent on Sonnet when a check fails twice",
-            "run a real check before reporting",
+            "**Haiku-first, one dispatch; escalate to Sonnet when:**",
             "never run a Haiku agent at low effort",
+            "run a real check before reporting",
+            "pass the task's `Model:` line from the plan as the\ndispatch model, subject to escalation",
+            "dispatch with the task's `Model:` line from the plan, subject to\n  escalation",
+            "The final whole-branch review runs on Sonnet; Opus only when the branch is\nlarge or open.",
+            "a fix round touching 1-2 files is a fresh Haiku dispatch given\nthe review findings as a file path; a bigger fix round resumes the original\nagent and keeps its model",
         ] {
-            assert!(sdd.contains(needle), "subagent-driven-development: {needle}");
+            assert!(
+                sdd.contains(needle),
+                "subagent-driven-development: {needle}"
+            );
         }
+        let fix_loop = read(&format!("{sdd_dir}/references/fix-loop.md"));
+        assert!(fix_loop.contains("A fix round touching 1-2 files — a fresh Haiku dispatch."));
+        assert!(fix_loop.contains("and keep\nits model"));
+        let final_review = read(&format!("{sdd_dir}/references/final-review.md"));
+        assert!(final_review.contains("on Sonnet, or Opus only when the branch is large or open"));
+        let implementer = read(&format!("{sdd_dir}/implementer-prompt.md"));
+        assert!(implementer.contains("the task's `Model:` line from the plan, subject to"));
         let docs = read("docs/agents.md");
         for needle in [
-            "Haiku, one attempt, then Sonnet",
-            "Escalate Haiku to Sonnet when a check fails twice",
+            "Haiku, one dispatch; escalate to Sonnet when:",
             "run a real check before reporting done",
+            "a bigger fix round resumes the original agent and keeps its model",
+            "The researcher, architect and product-planner default to Sonnet",
         ] {
             assert!(docs.contains(needle), "docs/agents.md: {needle}");
+        }
+        // One escalation wording in every copy of the rule.
+        let guide = read("plugins/anthology/templates/routing-guide.md");
+        let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
+        for (name, text) in [
+            ("routing guide", &guide),
+            ("large-builds", &large_builds),
+            ("docs/agents.md", &docs),
+            ("writing-plans", &plans),
+            ("subagent-driven-development", &sdd),
+        ] {
+            for needle in [
+                "one dispatch; escalate to Sonnet when:",
+                "turns pass 15, or 1.5x a budget the brief states",
+            ] {
+                assert!(text.contains(needle), "{name}: {needle}");
+            }
         }
     }
 

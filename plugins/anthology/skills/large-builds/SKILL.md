@@ -174,31 +174,39 @@ Read this before the first task of a large or long build (many tasks, several ag
 - Haiku does the mechanical work: lookups, CI and PR watching, merges, version
   bumps, lock files, test runs with a pass/fail report, docs from a given diff,
   PR bodies and summaries (`ops`, `scout`, `docs-writer`).
-  Haiku-first, one attempt, then Sonnet: a plan task with an exact spec and a
-  runnable test, a few files, about 10 turns or fewer (a schema, a renderer
-  from fixtures, an installer script, a bug with a reproduction in one module);
-  fix rounds of 1-2 files; scoped re-reviews of non-security fix diffs.
+  Haiku-first, one dispatch; escalate to Sonnet when: a plan task with an
+  exact spec and a runnable test, a few files, about 10 turns or fewer (a
+  schema, a renderer from fixtures, an installer script, a bug with a
+  reproduction in one module); a fix round touching 1-2 files; a scoped
+  re-review of a non-security fix diff.
   Sonnet takes multi-step plan tasks, cross-file contracts, debugging without a
-  clear reproduction, first reviews, UI, any security-sensitive code or
-  security review, and research, architecture and planning.
-  Opus only when the problem is large or open.
+  clear reproduction, first reviews, UI, and any security-sensitive code or
+  security review. Research, architecture and planning also go to Sonnet; Opus
+  only when the problem is large or open. The final whole-branch review runs
+  on Sonnet; Opus only when the branch is large or open.
   Why: Sonnet carried 79% of agents and 80% of tokens, though many plan tasks
   hold the code and need only transcription and a test. But Haiku is close to
   Sonnet only on single-shot coding: on long multi-step work it is far behind
   (Terminal-Bench 39% against 71%), and its price rises five times above 100K
   tokens of prompt.
-- Escalate a Haiku agent to Sonnet when a check fails twice, turns pass about
-  1.5 times the budget, context nears 100K, the agent could not verify its
-  work, or the task needs a design decision. Pass the failure log as a file
-  path, not a pasted history. The lead records the escalation in the ledger.
+- Escalate a Haiku agent to Sonnet when: a check fails twice,
+  turns pass 15, or 1.5x a budget the brief states, context nears 100K, the
+  agent could not verify its work, or the task needs a design decision. Pass
+  the failure log as a file path, not a pasted history. The lead records the
+  escalation in the ledger.
+- A fix round touching 1-2 files is a fresh Haiku dispatch given the review
+  findings as a file path; a bigger fix round resumes the original agent and
+  keeps its model.
 - A Haiku brief is self-contained, never asks for low effort and keeps context
   under 100K. It requires "run a real check before reporting done". Why: Haiku
   at low effort skips verification, and Anthropic advises raising effort before
   switching model. The Haiku agents set medium effort and a 100K compaction
   window in their frontmatter.
-- The lead passes the model per task; each agent keeps its own default `model:`
-  in its frontmatter. Never pass an agent's own model. Why: a model equal to the
-  agent's own does nothing.
+- The lead passes the model per task, from the plan's `Model:` line, subject to
+  escalation; each agent keeps its own default `model:` in its frontmatter. The
+  researcher, architect and product-planner default to Sonnet, so the lead
+  passes `opus` for large or open work. Never pass an agent's own model. Why:
+  a model equal to the agent's own does nothing.
 - The lead never polls CI in its own turns. Use a background shell watcher
   (`gh run watch` or `gh pr checks --watch` costs no tokens) or hand the watch
   to `anthology:ops`; give it merges of PRs the lead names, bumps and test-run

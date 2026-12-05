@@ -214,7 +214,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
     vec![
         spec(
             "researcher",
-            "opus",
+            "sonnet",
             "no",
             false,
             vec![],
@@ -228,7 +228,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
         ),
         spec(
             "architect",
-            "opus",
+            "sonnet",
             "no",
             false,
             vec!["writing-plans"],
@@ -329,7 +329,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
         ),
         spec(
             "product-planner",
-            "opus",
+            "sonnet",
             "docs",
             false,
             vec![],

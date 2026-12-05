@@ -37,9 +37,10 @@ security scan|`claude-security`; a clone: `/anthology:check-repo`
 
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
 Models: pass `model` per task, never the agent's own.
-Haiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries. Also, one attempt: a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer; a fix round of 1-2 files; a scoped re-review of a non-security fix diff.
-Sonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review, research, architecture, planning. Opus only when large or open.
-Escalate Haiku to Sonnet when a check fails twice, turns pass 1.5x the budget, context nears 100K, it could not verify, or the task needs a design decision; pass the failure log as a file path.
+Haiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries. Also a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer; a fix round of 1-2 files; a scoped re-review of a non-security fix diff.
+Haiku-first, one dispatch; escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.
+Sonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.
+Research, architecture, planning: Sonnet; Opus only when large or open.
 Haiku briefs: self-contained, "run a real check before reporting done", never low effort, under 100K context.
 Hand merges, CI watching and bumps to `anthology:ops`, not the lead's own turns.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).
