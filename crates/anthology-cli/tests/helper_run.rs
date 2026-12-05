@@ -882,18 +882,26 @@ fn run_leftovers(rig: &Rig) -> Vec<PathBuf> {
     left
 }
 
-#[test]
-fn a_termination_signal_during_the_tests_ends_the_job_clean() {
-    let rig = Rig::new();
+/// Sends SIGTERM to `child`.
+fn term(child: &std::process::Child) {
+    let signaled = Command::new("sh")
+        .args(["-c", "kill -TERM \"$1\"", "sh", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(signaled.success());
+}
+
+/// A write job that is in its test phase: the fake Docker holds the test run until it is killed,
+/// and the job has a worktree, an input copy and a key helper.
+fn job_in_its_tests(rig: &Rig) -> std::process::Child {
     rig.save_config();
-    // The fake Docker holds the test run until it is killed.
     fs::write(rig.p("bin/docker-block"), "").unwrap();
     write(&rig.p("side/note.txt"), "an input file\n");
     let note = rig.p("side/note.txt");
     let mut args = rig.job();
     args.extend(["--input".to_string(), note.to_str().unwrap().to_string()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut child = rig
+    let child = rig
         .command(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -902,7 +910,6 @@ fn a_termination_signal_during_the_tests_ends_the_job_clean() {
     wait_for("the test run to start", || {
         rig.p("bin/run-started").exists()
     });
-    // The job is in its test phase: it has a worktree and an input copy.
     assert!(
         entries(&rig.helper_dir().join("inputs")).len() == 2,
         "the input copy is made (its folder and the file)"
@@ -914,12 +921,63 @@ fn a_termination_signal_during_the_tests_ends_the_job_clean() {
             .any(|e| e.file_name().to_string_lossy().starts_with("helper-")),
         "a worktree exists"
     );
+    assert!(
+        !run_leftovers(rig).is_empty(),
+        "the run has files that cleanup must remove"
+    );
+    child
+}
 
-    let signaled = Command::new("sh")
-        .args(["-c", "kill -TERM \"$1\"", "sh", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(signaled.success());
+#[test]
+fn a_termination_signal_during_the_tests_ends_the_job_clean() {
+    interrupt_the_tests(0);
+}
+
+#[test]
+fn a_relayed_repeat_of_the_signal_changes_nothing() {
+    // npm, make or a closing terminal send the same stop twice, a moment apart.
+    interrupt_the_tests(2);
+}
+
+#[test]
+fn a_late_second_signal_cleans_up_before_the_process_exits() {
+    let rig = Rig::new();
+    // The label search takes far longer than the second signal needs: the job is still busy
+    // stopping its containers when the user signals again.
+    fs::write(rig.p("bin/docker-slow-ps"), "").unwrap();
+    let mut child = job_in_its_tests(&rig);
+    let first = Instant::now();
+    term(&child);
+    std::thread::sleep(Duration::from_millis(3500));
+    term(&child);
+    let mut status = None;
+    wait_for("the helper to exit", || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().code(), Some(143));
+    // The job's own search would have held it for 20 s: it was the second signal that ended it.
+    assert!(
+        first.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        first.elapsed()
+    );
+    assert_eq!(run_leftovers(&rig), Vec::<PathBuf>::new());
+    let calls = fs::read_to_string(rig.p("bin/calls")).unwrap();
+    assert!(
+        calls.lines().filter(|l| l.starts_with("ps -q")).count() >= 2,
+        "the second signal looked for the containers too: {calls}"
+    );
+}
+
+fn interrupt_the_tests(repeats: u32) {
+    let rig = Rig::new();
+    let mut child = job_in_its_tests(&rig);
+    term(&child);
+    for _ in 0..repeats {
+        std::thread::sleep(Duration::from_millis(100));
+        term(&child);
+    }
     let mut status = None;
     wait_for("the helper to exit", || {
         status = child.try_wait().unwrap();

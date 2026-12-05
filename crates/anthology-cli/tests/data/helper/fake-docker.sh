@@ -4,6 +4,7 @@
 #   docker-down   when this file exists, `docker info` fails as it does with no daemon
 #   docker-block  when this file exists, `docker run` writes run-started and then waits to be
 #                 killed, as a test run that never ends does
+#   docker-slow-ps  when this file exists, `docker ps` takes 30 s once the test run has started
 #   calls         every call is appended here, one line each
 # `docker ps` names one container, as a label search would; any other call succeeds. `docker run`
 # (the test container) otherwise prints one line and succeeds.
@@ -18,6 +19,9 @@ case "$1" in
         echo "fake docker"
         ;;
     ps)
+        if [ -e "$here/docker-slow-ps" ] && [ -e "$here/run-started" ]; then
+            sleep 30
+        fi
         echo abc123
         ;;
     run)

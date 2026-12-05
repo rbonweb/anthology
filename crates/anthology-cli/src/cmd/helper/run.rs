@@ -27,8 +27,8 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anthology_core::git::find_on_absolute_path;
@@ -50,6 +50,10 @@ use crate::cmd::Output;
 
 /// How long `docker info` may take before Docker counts as not running.
 const DOCKER_INFO_TIME: Duration = Duration::from_secs(10);
+/// How long a repeat signal is taken for a relay of the first and ignored.
+const REPEAT_QUIET: Duration = Duration::from_secs(3);
+/// How long each `docker` call of the emergency cleanup may take.
+const EMERGENCY_DOCKER: Duration = Duration::from_secs(5);
 /// The reason for a job that asks for a folder this version cannot trust (Task 25).
 const UNTRUSTED: &str = "untrusted folders are not supported yet";
 /// The variables `docker` gets: where the daemon is and where its config is, nothing else.
@@ -297,6 +301,13 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         claude,
         parent: env.clone(),
     };
+    if let Ok(mut known) = stop.emergency.lock() {
+        *known = Some(Emergency {
+            env: env.clone(),
+            docker: docker.clone(),
+            docker_env: docker_env(env),
+        });
+    }
     let tests = DockerTests {
         docker: docker.clone(),
         env: docker_env(env),
@@ -408,6 +419,16 @@ struct Interrupt {
     /// Set by the first signal. `run_job` gets it through `Deps::cancel` and stops the worker and
     /// the test run, cleans up and ends `failed` with the reason `interrupted`.
     cancel: Arc<AtomicBool>,
+    /// What a late repeat signal needs to clean up with; `None` until the gate has passed.
+    emergency: Mutex<Option<Emergency>>,
+}
+
+/// What [`emergency_cleanup`] needs to find a run's leftovers and its test containers.
+#[derive(Clone)]
+struct Emergency {
+    env: Env,
+    docker: PathBuf,
+    docker_env: Env,
 }
 
 impl Interrupt {
@@ -424,21 +445,267 @@ impl Interrupt {
 }
 
 /// Catches `SIGINT`, `SIGTERM` and `SIGHUP`. The first signal sets the cancel flag and the job
-/// unwinds on its own, cleaning up as it goes. A second signal exits the process at once, as the
-/// last resort of a user who will not wait: it skips every cleanup.
+/// unwinds on its own, cleaning up as it goes. Signals that follow within [`REPEAT_QUIET`] are
+/// ignored: a relay (npm, make) or a closing terminal sends the same stop twice. A later one is
+/// the last resort of a user who will not wait: [`emergency_cleanup`] ends what is running, then
+/// the process exits.
 fn watch_signals(stop: &Arc<Interrupt>) -> std::io::Result<()> {
     let mut pipe = sys::catch_termination()?;
     let stop = Arc::clone(stop);
     std::thread::spawn(move || {
         let mut byte = [0u8; 1];
+        let mut first: Option<Instant> = None;
         while pipe.read_exact(&mut byte).is_ok() {
             let sig = i32::from(byte[0]);
-            if stop.caught().is_some() {
-                std::process::exit(128 + sig);
+            match first {
+                None => {
+                    first = Some(Instant::now());
+                    stop.signal.store(sig, Ordering::SeqCst);
+                    stop.cancel.store(true, Ordering::SeqCst);
+                }
+                Some(at) if at.elapsed() < REPEAT_QUIET => {}
+                Some(_) => {
+                    emergency_cleanup(&stop);
+                    std::process::exit(128 + sig);
+                }
             }
-            stop.signal.store(sig, Ordering::SeqCst);
-            stop.cancel.store(true, Ordering::SeqCst);
         }
     });
     Ok(())
+}
+
+/// The part of a run folder's name that holds the process id of the helper that made it:
+/// `<yyyymmddThhmmss>-<pid>-<4 hex digits>`.
+fn run_of(name: &str, pid: u32) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    parts.len() == 3
+        && parts[1] == pid.to_string()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The minimum safe cleanup before a process exits with work in progress: for each run folder
+/// that this process made, end the worker's process group (the record is the worker's own, and a
+/// worker of ours that is not reaped yet keeps its group id), kill the run's test containers by
+/// label, and delete the key helper, the settings, the MCP subset, the test wrapper, the worker
+/// record and the input copies. Every wait is bounded and every error is ignored. Where the gate
+/// has not passed, nothing is known and nothing is done.
+fn emergency_cleanup(stop: &Interrupt) {
+    let Some(known) = stop.emergency.lock().ok().and_then(|g| g.clone()) else {
+        return;
+    };
+    let helper = config::helper_dir(&known.env);
+    let Ok(runs) = std::fs::read_dir(helper.join("runs")) else {
+        return;
+    };
+    let pid = std::process::id();
+    for entry in runs.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if run_of(&name, pid) {
+            end_run(&known, &helper, &name, &entry.path());
+        }
+    }
+}
+
+/// The worker group in a full record (`<pgid> <worker start> <helper pid> <helper start>`), only
+/// when the helper is this process and the group's leader started when the record says: a
+/// folder left by an earlier process that had the same number, or a number the system has given
+/// to something else since, is never signaled. A record that holds only the group (the helper has
+/// not finished writing it) is not trusted either.
+fn recorded_group(text: &str) -> Option<u32> {
+    use anthology_helper::pgid::process_start_epoch;
+    let nums: Vec<u64> = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [group, worker_start, helper, helper_start] = nums[..] else {
+        return None;
+    };
+    let (group, helper) = (u32::try_from(group).ok()?, u32::try_from(helper).ok()?);
+    let me = std::process::id();
+    let same_moment = |a: u64, b: u64| a.abs_diff(b) <= 2;
+    let ours =
+        helper == me && process_start_epoch(me).is_some_and(|s| same_moment(s, helper_start));
+    let leader = process_start_epoch(group).is_some_and(|s| same_moment(s, worker_start));
+    (ours && leader && group > 1).then_some(group)
+}
+
+fn end_run(known: &Emergency, helper: &Path, id: &str, dir: &Path) {
+    let record = dir.join(anthology_helper::pgid::RECORD);
+    let group = std::fs::read_to_string(&record)
+        .ok()
+        .and_then(|t| recorded_group(&t));
+    if let Some(group) = group {
+        // What the worker started leaves its group (a Bash tool shell has one of its own).
+        let below = anthology_helper::pgid::groups_below(group);
+        sys::kill_group(group);
+        for g in below {
+            sys::kill_group(g);
+        }
+    }
+    let label = format!("label=anthology-helper-run={id}");
+    let listed = docker_call(
+        &known.docker,
+        &known.docker_env,
+        &["ps", "-q", "--filter", &label],
+        EMERGENCY_DOCKER,
+    );
+    let text = String::from_utf8_lossy(&listed.unwrap_or_default()).into_owned();
+    let ids: Vec<&str> = text
+        .split_whitespace()
+        .filter(|i| i.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    if !ids.is_empty() {
+        let mut args = vec!["kill"];
+        args.extend(ids);
+        let _ = docker_call(&known.docker, &known.docker_env, &args, EMERGENCY_DOCKER);
+    }
+    for name in [
+        "settings.json",
+        "mcp.json",
+        "run-tests",
+        anthology_helper::pgid::RECORD,
+    ] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    let _ = std::fs::remove_file(helper.join("keyhelpers").join(format!("{id}.sh")));
+    let _ = std::fs::remove_dir_all(helper.join("inputs").join(id));
+}
+
+/// `docker <args>`: its output when it succeeds inside `limit`; `None` when it fails, cannot
+/// start or runs out of time (its group is then ended).
+fn docker_call(docker: &Path, env: &Env, args: &[&str], limit: Duration) -> Option<Vec<u8>> {
+    let (mut reader, writer) = std::io::pipe().ok()?;
+    let mut cmd = Command::new(docker);
+    cmd.args(args)
+        .env_clear()
+        .envs(env.iter())
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::null());
+    sys::new_session(&mut cmd);
+    let spawned = cmd.spawn();
+    // The pipe ends when the child's copies close: ours must go first.
+    drop(cmd);
+    let mut child = spawned.ok()?;
+    let read = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out);
+        out
+    });
+    let deadline = Instant::now() + limit;
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                // Not reaped yet, so its group id is still its own.
+                sys::kill_group(child.id());
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let out = read.join().unwrap_or_default();
+    ok.then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Child;
+
+    use anthology_helper::pgid::process_start_epoch;
+
+    use super::*;
+
+    /// A `sleep` in a session of its own, as a worker is.
+    fn worker() -> Child {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("300").stdin(Stdio::null());
+        sys::new_session(&mut cmd);
+        cmd.spawn().expect("start sleep")
+    }
+
+    /// A run folder of this process with a key helper, settings and an input copy, and an
+    /// `Interrupt` that knows where to look. `helper_pid` is the pid the worker record names.
+    fn world(home: &Path, worker: &Child, helper_pid: u32) -> (Interrupt, PathBuf, String) {
+        let env = Env::default().with_os("HOME", home);
+        let helper = config::helper_dir(&env);
+        let id = format!("20261206T000000-{}-abcd", std::process::id());
+        let dir = helper.join("runs").join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(helper.join("keyhelpers")).unwrap();
+        std::fs::create_dir_all(helper.join("inputs").join(&id)).unwrap();
+        for file in [
+            dir.join("settings.json"),
+            dir.join("run-tests"),
+            helper.join("keyhelpers").join(format!("{id}.sh")),
+            helper.join("inputs").join(&id).join("note.txt"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let group = worker.id();
+        let record = format!(
+            "{group} {} {helper_pid} {}\n",
+            process_start_epoch(group).expect("worker start"),
+            process_start_epoch(helper_pid).unwrap_or(0)
+        );
+        std::fs::write(dir.join(anthology_helper::pgid::RECORD), record).unwrap();
+        let stop = Interrupt::default();
+        *stop.emergency.lock().unwrap() = Some(Emergency {
+            env,
+            docker: PathBuf::from("/nonexistent/docker"),
+            docker_env: Env::default(),
+        });
+        (stop, helper, id)
+    }
+
+    #[test]
+    fn the_emergency_cleanup_ends_the_worker_and_deletes_the_run_files() {
+        let home = tempfile::tempdir().unwrap();
+        let mut sleeper = worker();
+        let (stop, helper, id) = world(home.path(), &sleeper, std::process::id());
+        emergency_cleanup(&stop);
+        let status = sleeper.wait().unwrap();
+        assert_eq!(status.signal(), Some(9), "the worker was killed");
+        let dir = helper.join("runs").join(&id);
+        assert!(!dir.join("settings.json").exists());
+        assert!(!dir.join("run-tests").exists());
+        assert!(!dir.join(anthology_helper::pgid::RECORD).exists());
+        assert!(!helper.join("keyhelpers").join(format!("{id}.sh")).exists());
+        assert!(!helper.join("inputs").join(&id).exists());
+    }
+
+    #[test]
+    fn a_record_of_another_helper_is_not_signaled() {
+        let home = tempfile::tempdir().unwrap();
+        let mut sleeper = worker();
+        // The record names another process as the helper: the group is not ours to end.
+        let (stop, _helper, _id) = world(home.path(), &sleeper, 1);
+        emergency_cleanup(&stop);
+        assert!(
+            sleeper.try_wait().unwrap().is_none(),
+            "the group was left alone"
+        );
+        sleeper.kill().unwrap();
+        let _ = sleeper.wait();
+    }
+
+    #[test]
+    fn nothing_is_done_before_the_gate_has_passed() {
+        let stop = Interrupt::default();
+        // No panic, no wait: there is nothing known to clean.
+        emergency_cleanup(&stop);
+    }
+
+    #[test]
+    fn only_a_folder_of_this_process_is_a_run_of_it() {
+        assert!(run_of("20261206T000000-4242-abcd", 4242));
+        assert!(!run_of("20261206T000000-4243-abcd", 4242));
+        assert!(!run_of("20261206T000000-4242", 4242));
+        assert!(!run_of("20261206T000000-4242-ab/../x", 4242));
+    }
 }
