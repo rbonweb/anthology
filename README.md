@@ -67,7 +67,7 @@ The first session after you install downloads the plugins' `anthology` program. 
 
 **Updating.** With auto-update on (install step 3), Claude Code updates the plugins after a session starts, and the new version loads after `/reload-plugins` or at your next launch. To update by hand, run `claude plugin marketplace update anthology`, then `claude plugin update anthology@anthology` (and the same for `anthology-guardrails` and `anthology-superpowers`), and restart Claude Code. See [Updating](docs/setup.md#updating).
 
-**Removing.** Run `/anthology:setup remove`. It takes out the settings entries Anthology added and the downloaded ATL and its history, and never deletes your memory notes. Then uninstall the plugin:
+**Removing.** Run `/anthology:setup remove`. It takes out the settings entries Anthology added, the downloaded ATL and its history, and the helper's state folder (`~/.claude/anthology/helper/`), and never deletes your memory notes. Then uninstall the plugin:
 
 ```text
 claude plugin uninstall anthology@anthology --prune -y
