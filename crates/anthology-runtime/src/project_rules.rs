@@ -38,6 +38,8 @@ pub const DEFAULT_RULES_REL: &str = ".claude/anthology/project-rules.md";
 pub const MAX_RULES: usize = 8;
 /// The largest file listed, in bytes.
 pub const MAX_RULES_BYTES: u64 = 262_144;
+/// The longest `rules` entry, in bytes.
+pub const MAX_RULE_LEN: usize = 256;
 
 /// The first line of the context.
 pub const RULES_HEAD: &str = "Project rules (this repo is approved in /anthology:setup). Before any other work, Read these files, in order:";
@@ -50,9 +52,11 @@ const AGENT_PREFIX: &str = "anthology:";
 /// A character that never belongs in a path printed into a prompt: a backtick ends the code span
 /// around it; control, invisible and direction-changing characters can hide or reorder text (the
 /// set `project::trimmed` strips from names), and so can any space but a plain one (line and
-/// paragraph separators, no-break and wide spaces).
+/// paragraph separators, no-break and wide spaces). U+FFFD is what a name that is not UTF-8 turns
+/// into when it is read lossily, so it marks a path no one can name exactly.
 fn is_odd(c: char) -> bool {
     c == '`'
+        || c == '\u{fffd}'
         || c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(
@@ -85,15 +89,37 @@ fn entries(repo: &Path) -> Vec<String> {
     }
 }
 
+/// Whether `rel` has the shape of a rules entry: not empty, at most [`MAX_RULE_LEN`] bytes, only
+/// plain path text (see [`is_odd`]), relative, and made of normal names and `.` only (no `..`,
+/// no root).
+fn plain_relative(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= MAX_RULE_LEN
+        && !rel.chars().any(is_odd)
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Whether setup may write `rel` into `rules` for `repo`: the shape above, and when the file is
+/// already there, the checks the reader makes (a regular file inside the repo once links are
+/// resolved, small enough). A file that is not there yet is accepted: the user may make it next.
+/// The same test the reader applies, so setup never writes an entry the reader would skip.
+pub fn rules_entry_ok(repo: &Path, rel: &str) -> bool {
+    if !plain_relative(rel) {
+        return false;
+    }
+    let Ok(root) = fs::canonicalize(repo) else {
+        return false;
+    };
+    fs::symlink_metadata(root.join(rel)).is_err() || usable(&root, rel).is_some()
+}
+
 /// The canonical path of `rel` under `root` (the canonical repo), when it may be listed: relative
 /// and without `..`, a regular file inside the repo once links are resolved, small enough, and
 /// with plain path text.
 fn usable(root: &Path, rel: &str) -> Option<PathBuf> {
-    let rel = Path::new(rel);
-    let plain = rel
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if !plain {
+    if !plain_relative(rel) {
         return None;
     }
     let path = fs::canonicalize(root.join(rel)).ok()?;
@@ -226,21 +252,25 @@ pub fn write_setting(repo: &Path, key: &str, value: Value) -> Result<bool, Strin
     let text = json::dumps(&Value::Object(map), &opts) + "\n";
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let temp = dir.join(format!(".anthology.json.{}.tmp", std::process::id()));
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    // The name is predictable, so a repo can have a file or a link there: when the open fails,
+    // what stands at the name is not ours and stays. Only a temp file we made is removed.
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(failed)?;
     let written = (|| {
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         out.write_all(text.as_bytes())?;
         if let Some(mode) = mode {
             out.set_permissions(mode)?;
         }
-        drop(out);
         fs::rename(&temp, &file)
     })();
+    drop(out);
     written.map_err(|e| {
         let _ = fs::remove_file(&temp);
-        format!("{}: {e}", file.display())
+        failed(e)
     })?;
     Ok(true)
 }

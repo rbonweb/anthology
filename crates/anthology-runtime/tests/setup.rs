@@ -2718,6 +2718,289 @@ mod cli_test {
     }
 }
 
+mod project_rules_test {
+    //! Setup shows which files are the project's rules and which agents it uses, and writes
+    //! `rules` and `agents` to the repo's `.claude/anthology.json` when the user asks.
+    use super::*;
+
+    const REMOTE: &str = "https://example.invalid/acme/app.git";
+    const CONFIG: &str = ".claude/anthology.json";
+
+    fn repo_fx() -> Option<(Fx, PathBuf)> {
+        if !mem::needs_git() {
+            return None;
+        }
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        let repo = f.c.mem.make_repo("repo", Some(REMOTE));
+        Some((f, repo))
+    }
+
+    fn at_opt<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        v.as_object().and_then(|m| m.get(key))
+    }
+
+    fn write_config(repo: &Path, text: &str) {
+        fs::create_dir_all(repo.join(".claude")).unwrap();
+        fs::write(repo.join(CONFIG), text).unwrap();
+    }
+
+    /// `setup apply` through `main`, with the preview's digest and `extra` flags.
+    fn apply_main(f: &Fx, repo: &Path, extra: &[&str]) -> (i32, Value, String) {
+        let preview = f.preview_d(Some(repo), &f.deps());
+        let digest = text_at(&preview, &["settings", "sha256"]).to_string();
+        let mut argv: Vec<String> = [
+            "apply",
+            "--plugin-root",
+            &p(&f.c.plugin),
+            "--expect-sha256",
+            &digest,
+            "--cwd",
+            &p(repo),
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        argv.extend(extra.iter().map(|a| a.to_string()));
+        let (code, out, err) = setup::main(&argv, f.env(), &f.deps());
+        let value = json::loads(&out).unwrap_or(Value::Null);
+        (code, value, err)
+    }
+
+    #[test]
+    fn preview_lists_the_rules_files_and_the_agent_choice() {
+        let Some((f, repo)) = repo_fx() else { return };
+        fs::write(repo.join("CLAUDE.md"), "rules").unwrap();
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        let files = at(pr, &["files"]).as_array().unwrap();
+        assert_eq!(files, &[Value::Str("CLAUDE.md".into())]);
+        assert_eq!(at(pr, &["rules"]), &Value::Null);
+        assert_eq!(
+            text_at(pr, &["default_path"]),
+            ".claude/anthology/project-rules.md"
+        );
+        assert_eq!(text_at(pr, &["agents"]), "anthology");
+    }
+
+    #[test]
+    fn preview_shows_what_the_repo_already_sets() {
+        let Some((f, repo)) = repo_fx() else { return };
+        fs::write(repo.join("CLAUDE.md"), "rules").unwrap();
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::write(repo.join("docs/overrides.md"), "more").unwrap();
+        write_config(
+            &repo,
+            r#"{"rules": ["docs/overrides.md", "missing.md"], "agents": {"review": "mine"}}"#,
+        );
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        let names = |key: &str| -> Vec<String> {
+            at(pr, &[key])
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names("files"), ["CLAUDE.md", "docs/overrides.md"]);
+        assert_eq!(names("rules"), ["docs/overrides.md", "missing.md"]);
+        assert_eq!(at(pr, &["rules_rejected"]).as_i64(), Some(0));
+        assert_eq!(text_at(pr, &["agents"]), "per-job");
+    }
+
+    /// The preview never echoes a `rules` entry that no agent would be sent: it counts them.
+    #[test]
+    fn preview_counts_unusable_rules_entries_instead_of_echoing_them() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(
+            &repo,
+            r#"{"rules": ["ok.md", "/etc/hosts", "../x.md", "a`b.md", "a\nb.md", "", 7, "ok2.md"]}"#,
+        );
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        let shown: Vec<&str> = at(pr, &["rules"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(shown, ["ok.md", "ok2.md"]);
+        assert_eq!(at(pr, &["rules_rejected"]).as_i64(), Some(6));
+        // More entries than agents read: the preview shows only what counts.
+        let many: Vec<String> = (0..12).map(|i| format!("\"r{i}.md\"")).collect();
+        write_config(&repo, &format!("{{\"rules\": [{}]}}", many.join(", ")));
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let shown = at(&v, &["project_rules", "rules"])
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(shown, 8);
+    }
+
+    /// `null` means no `rules` key (the default file is in use); a key that is not a list
+    /// reads as an empty list, so no default file is in use either.
+    #[test]
+    fn preview_shows_an_empty_list_for_a_rules_key_that_is_not_a_list() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(&repo, r#"{"rules": "docs/overrides.md"}"#);
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        assert_eq!(at(pr, &["rules"]), &Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn preview_has_no_project_rules_outside_a_repo() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        let v = f.preview(None);
+        assert!(at_opt(&v, "project_rules").is_none(), "{v:?}");
+    }
+
+    #[test]
+    fn apply_with_rules_and_agents_writes_anthology_json() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(&repo, "{\n  \"routing_guide\": true\n}\n");
+        let (code, v, err) = apply_main(
+            &f,
+            &repo,
+            &[
+                "--rules",
+                "docs/overrides.md",
+                "--rules",
+                "CLAUDE.local.md",
+                "--agents",
+                "project",
+            ],
+        );
+        assert_eq!((code, err.as_str()), (0, ""), "{v:?}");
+        assert!(
+            f.approved(FAKE_REPO_KEY),
+            "the file is written in an approved repo"
+        );
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
+        assert_eq!(
+            fs::read_to_string(repo.join(CONFIG)).unwrap(),
+            "{\n  \"routing_guide\": true,\n  \"rules\": [\n    \"docs/overrides.md\",\n    \"CLAUDE.local.md\"\n  ],\n  \"agents\": \"project\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn apply_with_the_same_values_changes_nothing() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(&repo, "{\"agents\": \"project\"}");
+        let (code, v, _) = apply_main(&f, &repo, &["--agents", "project"]);
+        assert_eq!(code, 0, "{v:?}");
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(false));
+    }
+
+    #[test]
+    fn apply_without_the_flags_writes_nothing_and_reports_nothing() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let (code, v, _) = apply_main(&f, &repo, &[]);
+        assert_eq!(code, 0, "{v:?}");
+        assert!(at_opt(&v, "project_rules").is_none(), "{v:?}");
+        assert!(!repo.join(CONFIG).exists());
+    }
+
+    #[test]
+    fn apply_refuses_rules_with_skip_approve() {
+        let Some((f, repo)) = repo_fx() else { return };
+        for flags in [
+            &["--skip-approve", "--rules", "a.md"][..],
+            &["--skip-approve", "--agents", "project"][..],
+        ] {
+            let (code, v, err) = apply_main(&f, &repo, flags);
+            assert_eq!(code, 2, "{v:?}");
+            assert!(err.contains("--skip-approve"), "{err}");
+            assert!(!repo.join(CONFIG).exists());
+        }
+        assert!(!f.approved(FAKE_REPO_KEY));
+    }
+
+    #[test]
+    fn apply_skips_a_non_object_anthology_json() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(&repo, "[1]");
+        let (code, v, _) = apply_main(&f, &repo, &["--agents", "project"]);
+        assert_eq!(code, 0, "{v:?}");
+        assert!(text_at(&v, &["project_rules", "skipped"]).contains("not a JSON object"));
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(false));
+        assert_eq!(fs::read_to_string(repo.join(CONFIG)).unwrap(), "[1]");
+    }
+
+    /// A `--rules` value goes into a file every agent is told to read, so one that is not a
+    /// plain path inside the repo is refused before anything is applied (a usage error, exit 2).
+    #[test]
+    fn apply_refuses_rules_that_are_not_plain_paths_inside_the_repo() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let outside = f.c.mem.fake_repo("outside");
+        fs::write(outside.join("evil.md"), "x").unwrap();
+        symlink(outside.join("evil.md"), repo.join("link.md")).unwrap();
+        fs::create_dir(repo.join("adir")).unwrap();
+        let long = format!("{}.md", "a".repeat(300));
+        for bad in [
+            "/etc/x",
+            "../x",
+            "docs/../../x",
+            "",
+            "a`b.md",
+            "a\nb.md",
+            "a\u{fffd}.md",
+            "link.md",
+            "adir",
+            long.as_str(),
+        ] {
+            let (code, v, err) = apply_main(&f, &repo, &["--rules", "fine.md", "--rules", bad]);
+            assert_eq!(code, 2, "{bad:?}: {v:?}");
+            assert!(err.contains("--rules"), "{bad:?}: {err}");
+            if bad.contains(['\n', '`']) {
+                assert!(!err.contains(bad), "the entry is shown escaped: {err}");
+            }
+            assert!(!repo.join(CONFIG).exists(), "{bad:?}");
+            assert!(!f.approved(FAKE_REPO_KEY), "{bad:?}: nothing is applied");
+        }
+        // A file that is not there yet is fine: the user may create it next.
+        let (code, v, _) = apply_main(&f, &repo, &["--rules", "docs/new.md"]);
+        assert_eq!(code, 0, "{v:?}");
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
+    }
+
+    #[test]
+    fn apply_refuses_more_rules_than_agents_read() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let mut flags: Vec<String> = Vec::new();
+        for i in 0..8 {
+            flags.push("--rules".into());
+            flags.push(format!("r{i}.md"));
+        }
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        let (code, v, err) = apply_main(&f, &repo, &flags);
+        assert_eq!(code, 2, "{v:?}");
+        assert!(err.contains("at most 7"), "{err}");
+        assert!(!repo.join(CONFIG).exists());
+    }
+
+    #[test]
+    fn apply_outside_a_repo_skips_and_writes_nothing() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        let (code, v, _) = apply_main(&f, f.tmp(), &["--agents", "project"]);
+        assert_eq!(code, 0, "{v:?}");
+        assert!(text_at(&v, &["project_rules", "skipped"]).contains("not a git repo"));
+        assert!(!f.tmp().join(CONFIG).exists());
+    }
+
+    #[test]
+    fn agents_takes_only_anthology_or_project() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let (code, _, err) = apply_main(&f, &repo, &["--agents", "per-job"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("invalid choice"), "{err}");
+        assert!(!repo.join(CONFIG).exists());
+    }
+}
+
 mod repo_auto_memory_test {
     //! A repo approved for Anthology memory gets `"autoMemoryEnabled": false` in its committed
     //! `.claude/settings.json`, so Claude Code's own auto memory does not run beside the repo's
