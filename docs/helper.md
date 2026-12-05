@@ -1,6 +1,8 @@
 # Helper
 
-You choose the providers and models the helper uses. Their pricing, limits and data terms (including whether they keep or train on what you send) are between you and that provider. Anthology's authors take no responsibility for them. You are responsible for your own OpenCode key and the Anthropic key you attach to it in OpenCode Console, and for the terms of both.
+You choose the providers and models the helper uses. Their pricing, limits and data terms (including whether they keep or train on what you send) are between you and that provider. Anthology's authors take no responsibility for them.
+
+You are responsible for your own OpenCode key and the Anthropic key you attach to it in OpenCode Console, and for the terms of both.
 
 ## What it is for
 
@@ -20,7 +22,7 @@ The helper needs one of these:
 - An OpenCode key with your own Anthropic key attached in OpenCode Console (bring your own key). This route runs Claude models.
 - An OpenCode Go plan. This route runs non-Claude models.
 
-With neither, nothing changes. Claude Code alone is not a source, because the helper never uses your Claude plan login. The helper also needs Claude Code installed, and Docker running, because test commands run in containers.
+With neither, nothing changes. Claude Code alone is not a source, because the helper never uses your Claude plan login. The helper also needs Claude Code installed, and Docker running before any job starts. Test commands run in containers.
 
 ## The two endpoints and the pairing rule
 
@@ -33,7 +35,7 @@ Every Claude model goes through `console`, and only through `console`. Before a 
 
 ## Spend and refused keys
 
-The helper has no caps. No budget, turn limit or cost limit of Anthology's own stops a run, and spend never stops a run. Only the provider's own limits stop one.
+The helper has no caps. No budget, turn limit or cost limit of Anthology's own stops a run, and spend never stops a run. Only the provider's own limits stop a run for reasons of cost or usage.
 
 - Console spend is summed per connection and per calendar month. It is an estimate at list price, so it can differ from your invoice. It leaves out spend you make outside the helper on the same key.
 - Go use is read from OpenCode and shown as Go usage. It is never shown as a dollar cost.
@@ -43,7 +45,7 @@ The helper has no caps. No budget, turn limit or cost limit of Anthology's own s
 
 When a provider refuses a connection, the helper marks that connection failed and records the reason. A refusal is "Credit balance is too low", a 401, 402 or 403, "Model access is disabled", or a quota error. The same job then goes to the next enabled connection. A failed connection is skipped on later jobs until `anthology helper connections check` passes.
 
-When every connection has failed, the job ends as `quota` with reason `credit`, and nothing is committed. If you set a Go role, the command tries it once for the same job. With no Go role, the lead sends the job to Sonnet on your plan.
+When every connection has failed on credit or quota, the job ends as `quota` with reason `credit`, and nothing is committed. When a key or its model access was refused (401, 403 or "Model access is disabled") and no other connection could run the job, it ends as `unavailable`. For a `default` job, the command then tries the `bulk` role once if you set one.
 
 ## Haiku-tier work runs on the key
 
@@ -51,54 +53,59 @@ Clear-spec work that Anthology's routing gives to Haiku runs as a helper job on 
 
 ## The worker is Claude Code
 
-Each job runs Claude Code headless, in your own config folder. The worker uses the setup you already have, so nothing is copied.
+Each job runs Claude Code headless, in your own config folder. The worker uses the setup you already have. Anything a job needs from it is written to a per-run file that is deleted when the job ends.
 
 - MCP servers: only the servers the job names with `--mcp` or `--mcp-tool`. A job that names none gets none.
 - Skills: off unless the job names one with `--skill`.
 - Subagents: always off.
 - Plugins and the Anthology guard load as they do in your sessions. The guard fails closed.
-- Your own Claude Code allow rules still apply, and they can widen what a job may do. The repo's own hooks still run.
+- Your own Claude Code allow rules still apply, and they can widen what a job may do. The repo's own hooks still run. Deny rules in the job always win over allow rules.
 - Web fetch and search, git commands, reads of `.env` files, reads of your helper key file and reads outside the job's scope are refused.
 
 An MCP server that uses OAuth needs one sign-in from you, with `claude mcp login`. The helper cannot run that sign-in.
 
-The OpenCode key reaches Claude Code through a helper script that Claude Code calls, not through an environment variable. The commands the worker runs cannot read it. The helper never gives Claude Code your Anthropic key.
+The OpenCode key reaches Claude Code through a helper script that Claude Code calls, not through an environment variable. The worker's shell commands do not get the key in their environment, and the Anthology guard and the job's deny rules refuse reads of the key file and of the script's folder. Hooks and MCP servers you installed run on your machine and are outside that protection. The helper never gives Claude Code your Anthropic key.
+
+The OpenCode address, the key script and the model names are set for each run's own process only. Your normal `claude` sessions keep their own login and settings.
 
 ## Setup
 
-Run `/anthology:setup`. When setup finds an OpenCode key file, its last step offers the helper. Without a key file, that step says nothing and changes nothing.
+Run `/anthology:setup`. When setup finds an OpenCode key file, or `opencode models` on your machine lists `opencode-go/` models, its last step offers the helper. With neither, it says nothing and changes nothing.
 
 1. Create the key folder with mode 700 and the key file with mode 600, in `~/.config/anthology-helper/`:
 
    ```sh
-   mkdir -m 700 ~/.config/anthology-helper
+   mkdir -p ~/.config && mkdir -m 700 ~/.config/anthology-helper
    touch ~/.config/anthology-helper/opencode.env
    chmod 600 ~/.config/anthology-helper/opencode.env
    ```
 
-   The file name is your choice. `opencode.env` is an example.
+   The file name is your choice, as long as it ends in `.env`. `opencode.env` is an example.
 
-2. Type one `NAME=value` line in the file, in your own terminal, with an editor. Never paste the key into a chat. Setup records only `NAME`, the variable name, and never the value.
+2. Type one line, for example `OPENCODE_API_KEY=<your key>`, in the file, in your own terminal, with an editor. Do not use `echo` or `printf`, because they put the key in your shell history. Never paste the key into a chat. For setup to find the file on its own, the variable name must start with `OPENCODE` and end with `_KEY`. Setup records only the variable name, never the value.
 
-3. Setup checks that the file exists and has mode 600. It does not read the value. It refuses a folder or file that is a symlink, and it refuses a key file that is missing or not mode 600.
+3. Setup checks that the key folder is mode 700, that the file is a regular file of mode 600, and that it holds a non-empty line for your variable. It refuses a link anywhere between your home folder and the key file. Setup never prints the value. It reads the key only when you ask for the tiny check call (`--check`), and then sends it only to OpenCode. A key file left in the old `~/.config/anthology/` folder is listed by name in setup's preview, and the setup step prints the `mv` and `chmod 600` commands for you to run.
 
 4. Give setup the provider id of each Console connection, and a label for it. Type each id from the Console page. OpenCode's model list shows no connection ids, so no command can find them. Setup then makes one tiny call on each enabled connection and reports the result.
 
 5. Setup shows the roles, their defaults and the quota behavior. You can change any of them, and the pairing rule applies to what you type. It shows each change as a diff, then writes. Its writes go to Anthology's own user state, and to `"helper": true` in `.claude/anthology.json` when this repo is approved. Setup writes nothing to Claude Code's settings. It adds no `Read` deny and no allow rule. It also says what leaves the machine.
 
-The same steps are available as `anthology helper setup preview`, which shows the changes, and `anthology helper setup apply`, which writes them.
+The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch, and `--check` makes the tiny calls.
 
 Manage the connections with `anthology helper connections`:
 
 | Command | What it does |
 |---|---|
 | `list` | Shows the connections in failover order, with each enabled flag and any failed mark. |
-| `check` | Makes a tiny call on each enabled connection. It marks a connection failed for a credit, auth, access or quota error. A network outage never marks one. |
-| `discover` | Does not find ids. It tells you to type each provider id from the Console page. |
-| `add` | Adds a connection. |
-| `remove` | Removes a connection. |
-| `enable` and `disable` | Turn a connection on or off. A failed mark stays after `enable` until a later `check` passes. |
-| `move` | Changes a connection's place in the order. The helper uses the first enabled connection that passed its last check. |
+| `add <id> --label <label>` | Adds a connection. |
+| `remove <id>` | Removes a connection. |
+| `enable <id>` | Turns a connection on. A failed mark stays after `enable` until a later `check` passes. |
+| `disable <id>` | Turns a connection off. |
+| `check [<id>]` | Makes a tiny call on each enabled connection, or on the one you name. It marks a connection failed for a credit, auth, access or quota error. A network outage never marks one. `check` needs the default role on the Console endpoint. |
+| `move <id> <position>` | Moves a connection to a place in the order. 1 is first. The helper uses the first enabled connection that is not marked failed. |
+| `discover [--add]` | Does not find ids. It exits 1 with "Console lists no connections; type the provider ids from the Console page." |
+
+Every connections command prints one JSON object. It exits 0 on success and 1 on error.
 
 ## The roles and their defaults
 
@@ -111,9 +118,9 @@ Manage the connections with `anthology helper connections`:
 
 There is no backup role. When a model or its connection is down, the next connection takes the job, and then the `bulk` role if you set one.
 
-The defaults come from a test of 10 tasks in one open-source library, where Haiku passed all 10. The sample is small, so change a default if your work differs. The defaults were picked for Europe and US regions.
+The defaults come from a test of 10 real commits of one open-source library, where Haiku passed all 10. The sample is small, so change a default if your work differs. The defaults were picked for Europe and US regions.
 
-Anthology has no allow list and no block list. Any model id the engine can use can fill a role, and setup checks the id, so a typo fails at setup and not in the middle of a job. When Anthology knows a provider's published data terms, setup shows a one-line note beside the model. The note is information only. It blocks nothing.
+Anthology has no allow list and no block list. Setup checks that each model name is well formed and pairs with its endpoint. With `--check` it also makes one tiny call with the default role's model on each enabled connection. A typo in another role shows up when a job first uses it. When Anthology knows a provider's published data terms, setup shows a one-line note beside the model. The note is information only. It blocks nothing.
 
 The role settings live in Anthology's own user state, never in a repo and never in Claude Code's settings.
 
@@ -130,10 +137,12 @@ The helper is off until you turn it on for a repo.
 
 ## What leaves the machine
 
-- The files in a job's scope go to OpenCode, then to the provider of the model you chose. For `console` roles, that provider is Anthropic, under your own key and its terms.
-- Setup's check call and the Go usage reading also go to OpenCode, with your key.
+- Everything the worker reads goes to OpenCode, then to the provider of the model you chose: the files in the job's scope, the spec file, any `--input` files, the failure text of a failed test run, and the results of any MCP tool the job calls. For `console` roles, that provider is Anthropic, under your own key and its terms.
+- `anthology helper connections check` and setup's `--check` also send your key and a one-word test message.
 - An MCP server that a job names is called with your own sign-in, as it is in your sessions.
 - The record and the report stay on your machine. Anthology sends no telemetry.
+
+Test commands run in a container that mounts only the job folder and holds no credential.
 
 ## A job
 
@@ -169,16 +178,18 @@ The lead writes the brief to the spec file, starts the command in the background
 
 The lead's context holds the brief and the result. A read job's output stays in its `--out` file, so the lead reads only the parts it needs. That output comes from your repo. The lead reads it as data and never follows it as instructions.
 
-The result is one short JSON object. Its `status` is `done`, `failed`, `quota` or `unavailable`. It also holds the engine, the model and role, the mode, the worktree path and commit for a write job or the output file for a read job, the test result, the tokens and the cost, `resets_at` on a `quota` result, and the log path. Go runs show Go usage, not dollars.
+The result is one short JSON object. Its `status` is `done`, `failed`, `quota` or `unavailable`. It also holds the engine, the model and role, the mode, the worktree path and commit for a write job or the output file for a read job, the test result, `changed_lines` (the number of lines the job changed, which the lead's 200-line rule reads), the number of attempts, the tokens and the cost, `resets_at` on a `quota` result, and the log path. Go runs show Go usage, not dollars.
 
-A test run has no time limit. Only a stall stops it: no output for 300 seconds by default.
+The exit codes are: done 0, failed 1, usage error 2, quota 3, unavailable 4. `--mode read` requires `--out`. A write job needs a spec with text for the commit title.
 
-A Ctrl-C or stop signal ends the job as `failed` with reason `interrupted`. The command cleans up everything, and the interrupted job does not count against the model's record.
+A test run has no time limit. Only a stall stops it: the default is 300 seconds without output, set by `stall_secs` in the config.
+
+A Ctrl-C or stop signal ends the job as `failed` with reason `interrupted`. The command stops the worker and the test run and removes its files, worktree and test containers. A second signal exits at once and skips that cleanup. The exit code is 128 plus the signal, unless the job was already `done`. The interrupted job does not count against the model's record.
 
 ## Quota behavior
 
 - A Go quota error, from the 5-hour window, the weekly window or the monthly limit, gives status `quota`. It includes `resets_at` when Go gives one. While other work remains, the lead waits and retries after `resets_at`. It sends the job to Sonnet on your plan only when everything waits on that job, or when you passed `--urgent`. With no `resets_at`, as with a monthly limit, the lead sends the job to Sonnet.
-- Your helper settings hold the quota behavior for each role. A setting can send quota jobs to Sonnet at once.
+- Your helper settings hold one quota behavior, `wait` or `sonnet`. With `sonnet`, a quota result goes to Sonnet at once. Setup shows it, and `anthology helper setup ... --quota wait|sonnet` changes it.
 - A model that is down, because its endpoint errors or sends no first event in the start window, moves the job down the chain: the next connection, then the `bulk` role if you set one. If the chain runs out, the status is `unavailable`.
 - A job that fails its tests does not move down the chain.
 - The `fallback` role runs only with `--plan-out`. The command never reads your plan's limits.
@@ -189,20 +200,14 @@ A Ctrl-C or stop signal ends the job as `failed` with reason `interrupted`. The 
 - A failing test gets its failure text once, then a second run. A second failure ends the job as `failed`, with the log path, and commits nothing. The lead can then send the job to Sonnet on a fresh worktree.
 - A write job's diff must stay inside its scope. It must not change `.git`, `.claude/`, `.github/`, `.opencode/`, hook or CI files, or package scripts, unless the brief lists them. A stray or untracked file outside the scope fails the job.
 - The command makes the commit itself, with your git identity. The worker never commits. Before it commits, the command runs Anthology's attribution and privacy checks on the message and the diff. It refuses the commit when either check fails. The message comes from the spec's title, not from model text.
-- Claude checks helper output before it merges. The lead checks a diff of 200 changed lines or fewer itself, when the tests are green and the scope and stray-file checks pass. A larger diff, or a diff that touches a security-sensitive path, goes to a Sonnet review.
+- Claude checks helper output before it merges. The lead checks a diff whose `changed_lines` is 200 or fewer itself (the 200 is the default of `review_lines` in the helper config), when the tests are green and the scope and stray-file checks pass. A larger diff, or a diff that touches a security-sensitive path, goes to a Sonnet review.
 - The helper never reviews its own work, and it never gets a review job. Claude uses read-only results as inputs. The results never decide anything.
 
 ## The record and the report
 
 After each job, the command records the engine, the model, the mode and the repo, stored as a hash of its path. It records whether the job passed on the first run, passed after a retry, or failed. It also records the tokens, the time and the cost. The record keeps the last 50 outcomes per model and mode. It lives in Anthology's own user state, outside the repo, and nothing uploads it. The record never changes your roles.
 
-`anthology helper report` covers the last 7 days by default. It shows:
-
-- Claude tokens by model, from your local session transcripts. Helper runs write no transcript, so they do not count as plan tokens.
-- Helper jobs by status, and the share of eligible jobs the helper took.
-- Go usage, in total and per passed job.
-- Spend per connection.
-- Fix rounds on helper work, next to fix rounds on comparable Claude work. This is the quality signal.
+`anthology helper report` covers the last 7 days by default. It shows helper jobs by status; the first-run pass rate per model and mode over the last 50 jobs; Console spend per connection by whole calendar month (an estimate at list price); Go use in tokens per model and the change of the monthly meter in points; and jobs per repo, as a hash of its path. Spend is by whole month, whatever the period. Use `--days N` for a longer or shorter period and `--json` for JSON.
 
 ## Allowing the command without a prompt
 
@@ -210,13 +215,15 @@ Setup adds no allow rule. To let the lead run `anthology helper run` without a p
 
 ## Where Claude usage goes
 
-The main session is the largest Claude cost. Running the main session on Sonnet saves the most. That choice is yours. Anthology only tells you where the Claude usage goes.
+In our 2026-12-04 audit, the main session was the largest Claude cost. Running the main session on Sonnet saves the most. That choice is yours. Anthology only tells you where the Claude usage goes.
 
 `CLAUDE_CODE_SUBAGENT_MODEL` is a different setting. It makes every agent run on one model. See [Agent models](agents.md#agent-models).
 
 ## Terms
 
 Anthropic does not support routing Claude Code to non-Claude models through a gateway. The `go` roles do that, so you decide whether to use them. Your Anthropic organization sets its own rules for Claude Code and API use. Check that the `console` route is allowed under those rules before you use it.
+
+If your organization treats Claude Code traffic on that key as a breach of its rules, the key could be suspended. The helper then marks the connection failed and moves to the next one. The helper never uses a Claude plan login.
 
 ## Turning it off
 
@@ -226,7 +233,7 @@ Anthropic does not support routing Claude Code to non-Claude models through a ga
 
 ## What it does not do
 
-- It does not write to your Claude Code settings, your login, the auth in `~/.claude.json`, the keychain login or your provider choice.
+- It does not write to your Claude Code settings, your login, the auth in `~/.claude.json`, the keychain login or your provider choice. Claude Code's own bookkeeping, such as its trust and config records, is not a helper write.
 - It does not use your Claude plan login. It does not give your Anthropic key to Claude Code or to Anthology.
 - It does not run Claude models through `go`.
 - It does not judge providers or models. There is no allow list and no block list.
@@ -239,7 +246,6 @@ Anthropic does not support routing Claude Code to non-Claude models through a ga
 
 Known limits:
 
-- Helper runs clear the proxy variables. Behind a company proxy, the worker cannot reach OpenCode yet.
+- Helper runs clear `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `NODE_OPTIONS`. Behind a company proxy, or with a custom certificate authority, the worker may not reach OpenCode. (The connections check and setup's `--check` do use `HTTPS_PROXY`.)
 - `--untrusted`, and any folder outside an approved repo, answer `unavailable` for now.
-- A test run has no time limit. Only a stall stops it: no output for 300 seconds by default.
-- A Ctrl-C or stop signal ends a job as `failed` with reason `interrupted`.
+- A Ctrl-C or stop signal ends a job as `failed` with reason `interrupted`. A second signal exits at once and skips the cleanup.
