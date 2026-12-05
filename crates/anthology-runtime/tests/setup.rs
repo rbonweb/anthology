@@ -2837,6 +2837,11 @@ mod project_rules_test {
             .unwrap()
             .len();
         assert_eq!(shown, 7);
+        // the five entries past the cap are not sent to agents, so they count as rejected
+        assert_eq!(
+            at(&v, &["project_rules", "rules_rejected"]).as_i64(),
+            Some(5)
+        );
     }
 
     /// `null` means no `rules` key (the default file is in use); a key that is not a list

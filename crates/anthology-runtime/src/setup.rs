@@ -1465,14 +1465,17 @@ fn project_rules_preview(root: &Path) -> Value {
             let mut names: Vec<String> = Vec::new();
             let mut rejected = 0_i64;
             for item in items {
+                // An entry past the cap is not sent either, so it counts with the rejected ones.
                 match item.as_str() {
-                    Some(rel) if project_rules::rules_entry_ok(root, rel) => {
+                    Some(rel)
+                        if names.len() < project_rules::MAX_RULE_ENTRIES
+                            && project_rules::rules_entry_ok(root, rel) =>
+                    {
                         names.push(rel.to_string());
                     }
                     _ => rejected += 1,
                 }
             }
-            names.truncate(project_rules::MAX_RULE_ENTRIES);
             (strs(&names), rejected)
         }
         Some(_) => (Value::Array(Vec::new()), 0),

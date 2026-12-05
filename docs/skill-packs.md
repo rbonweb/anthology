@@ -81,9 +81,11 @@ A dependency may not be readable. If no marketplace you added holds it, `inspect
 
 ### After the install
 
-When the install finishes, `attach` reads the installed copy and compares it with the files you confirmed. `verified` is `true` when the two match. It is `false` when there was nothing to compare: the pack's source was not on disk before the install (`inspectable` is `false`), the marketplace lists the name more than once, Claude Code lists more than one copy of the pack at this scope, or the pack is too large to read in full. In those cases the pack stays installed, and `verified` tells you the copy was not checked.
+When the install finishes, `attach` reads the installed copy and compares it with the files you confirmed. `verified` is `true` when the two match. It is `false` when there was nothing to compare: the pack's source was not on disk before the install (`inspectable` is `false`), the marketplace lists the name more than once, or the pack is too large to read in full. In those cases the pack stays installed, and `verified` tells you the copy was not checked.
 
-If the installed copy differs from what you confirmed, or cannot be found or checked (for example, `claude plugin list` fails after the install), `attach` uninstalls it and exits 3 with an `error` line. For a copy that differs, the line says that confirming again will not help. The output says whether the uninstall worked. If it did not, the output gives the `claude plugin uninstall` command to run yourself.
+If the installed copy differs from what you confirmed, or cannot be found or checked (for example, `claude plugin list` fails after the install), `attach` uninstalls it and exits 3 with an `error` line. For a copy that differs, the line says that confirming again will not help, and the output has no `confirm` note. The output says whether the uninstall worked. If it did not, the output gives the `claude plugin uninstall` command to run yourself.
+
+If Claude Code lists two copies of the pack at this scope and project, `attach` exits 3 with an `error` line. The line names the copies, the scope and the project, and gives the `claude plugin uninstall` command to remove the one you do not want. `attach` removes neither copy, because one may be your own earlier install, and the output has no `confirm` note.
 
 ### What the check does not cover
 
@@ -112,7 +114,7 @@ After an attach or a detach, restart Claude Code or reload plugins. Agents that 
 | 0 | Done. |
 | 1 | `claude` failed, is missing, or ran past 180 seconds. Or no pack has that name, or there was nothing to detach. |
 | 2 | Wrong arguments, a name that more than one marketplace holds, or `attach` or `detach` outside a git repository. `attach` also refuses an Anthology plugin. |
-| 3 | `attach` needs your confirmation, and nothing is installed. Or the installed copy did not match what you confirmed, and `attach` tried to uninstall it. If the uninstall fails, the output gives the `claude plugin uninstall` command to run yourself. |
+| 3 | `attach` needs your confirmation, and nothing is installed. Or the installed copy did not match what you confirmed, or could not be found or checked, and `attach` tried to uninstall it. Or two copies of the pack are installed at this scope and project, and `attach` removes neither. If an uninstall fails, the output gives the `claude plugin uninstall` command to run yourself. |
 
 ## Project rules and skill text
 
