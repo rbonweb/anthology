@@ -9,8 +9,8 @@
 //! The key helper, the run settings, the MCP subset and the test wrapper are deleted on every way
 //! out, a panic included ([`Cleanup`]).
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -435,19 +435,69 @@ impl<'a, 'd> Run<'a, 'd> {
         let real = fs::canonicalize(given).map_err(|e| {
             Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
         })?;
-        let private = [key_dir(self.env()), helper_dir(self.env())];
-        let inside = private.iter().any(|dir| {
-            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            real.starts_with(dir)
-        });
-        let ids: Vec<(u64, u64)> = private.iter().filter_map(|dir| identity(dir)).collect();
-        if inside || names_key_folder(&real) || is_or_under(&real, &ids) {
+        if self.is_private(&real) {
             return Err(Stop::unavailable(format!(
                 "the {what} {} lies in a private folder of the helper",
                 given.display()
             )));
         }
         Ok(real)
+    }
+
+    /// The key folder and the helper's own folder.
+    fn private_dirs(&self) -> [PathBuf; 2] {
+        [key_dir(self.env()), helper_dir(self.env())]
+    }
+
+    /// Is the real path `real` in a private folder: under the canonical one, spelled with
+    /// `.config` and `anthology-helper` in a row, or the same folder (device and inode) as a
+    /// private one or below it?
+    fn is_private(&self, real: &Path) -> bool {
+        let private = self.private_dirs();
+        let inside = private.iter().any(|dir| {
+            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            real.starts_with(dir)
+        });
+        let ids: Vec<(u64, u64)> = private.iter().filter_map(|dir| identity(dir)).collect();
+        inside || names_key_folder(real) || is_or_under(real, &ids)
+    }
+
+    /// Does the real path `real` hold a private folder: is it one of their ancestors, by name or
+    /// by device and inode? A worker that may read `real` may read down into it.
+    fn holds_private(&self, real: &Path) -> bool {
+        let Some(id) = identity(real) else {
+            return false;
+        };
+        self.private_dirs().iter().any(|dir| {
+            let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            [dir.as_path(), canonical.as_path()]
+                .iter()
+                .any(|d| d.ancestors().any(|a| identity(a) == Some(id)))
+        })
+    }
+
+    /// Opens the real path `real` of the spec or an input once, without following a link at the
+    /// last step, and judges the opened file, not the name: it must not be the key file under
+    /// another name (a hard link), and the folder it is in must not be a private one. The caller
+    /// reads from the file it gets, so a path that is swapped for a link after the check on
+    /// `real` is never read.
+    fn open_checked(&self, what: &str, real: &Path, given: &Path) -> Step<File> {
+        let file = open_nofollow(real).map_err(|e| {
+            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
+        })?;
+        let key_file = key_dir(self.env()).join(&self.cfg.key_file);
+        let is_key_file = identity(&key_file) == Some((meta.dev(), meta.ino()));
+        let parent_private = real.parent().is_some_and(|parent| self.is_private(parent));
+        if is_key_file || parent_private {
+            return Err(Stop::unavailable(format!(
+                "the {what} {} lies in a private folder of the helper",
+                given.display()
+            )));
+        }
+        Ok(file)
     }
 
     /// The inputs, as real paths: each a regular file outside the private folders.
@@ -461,6 +511,9 @@ impl<'a, 'd> Run<'a, 'd> {
                     given.display()
                 )));
             }
+            // The same check on the opened file now, so a refused input ends the job before any
+            // folder is made; the copy checks again on the file it reads.
+            self.open_checked("input", &real, given)?;
             self.input_sources.push(real);
         }
         Ok(())
@@ -468,28 +521,54 @@ impl<'a, 'd> Run<'a, 'd> {
 
     fn read_spec(&self) -> Step<String> {
         let given = &self.args.spec;
-        let path = &self.real_path("spec", given)?;
+        let real = self.real_path("spec", given)?;
         let unreadable = |why: &str| {
             Stop::unavailable(format!("cannot read the spec {}: {why}", given.display()))
         };
-        let meta = fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?;
+        let file = self.open_checked("spec", &real, given)?;
+        let meta = file.metadata().map_err(|e| unreadable(&e.to_string()))?;
         if !meta.is_file() {
             return Err(unreadable("it is not a file"));
         }
         if meta.len() > MAX_SPEC_BYTES {
             return Err(unreadable("it is over 1 MiB"));
         }
-        fs::read_to_string(path).map_err(|e| unreadable(&e.to_string()))
+        // The size can change after the stat: the read itself is capped.
+        let mut text = String::new();
+        file.take(MAX_SPEC_BYTES + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| unreadable(&e.to_string()))?;
+        if text.len() as u64 > MAX_SPEC_BYTES {
+            return Err(unreadable("it is over 1 MiB"));
+        }
+        Ok(text)
     }
 
-    /// Step 2: a read job's folder is a folder and its scope fits the limit.
+    /// Step 2: a read job's folder is a folder outside the private folders, no scope entry is or
+    /// holds one, and the scope fits the limit. The worker gets the folder as the system resolves
+    /// it.
     fn check_read_job(&mut self) -> Step<()> {
-        if let Some(folder) = &self.args.folder {
-            self.read_folder = folder.clone();
-        }
-        if !self.read_folder.is_dir() {
+        let given = self.args.folder.as_deref().unwrap_or(self.repo);
+        let Some(real) = fs::canonicalize(given).ok().filter(|p| p.is_dir()) else {
             return Err(Stop::unavailable("the folder to read is not a folder"));
+        };
+        if self.is_private(&real) {
+            return Err(Stop::unavailable(
+                "the folder to read lies in a private folder of the helper",
+            ));
         }
+        for entry in self.args.scope.entries() {
+            // An entry that is not there counts for nothing; one that is, is judged as it resolves.
+            let Ok(path) = fs::canonicalize(real.join(entry)) else {
+                continue;
+            };
+            if self.is_private(&path) || self.holds_private(&path) {
+                return Err(Stop::unavailable(format!(
+                    "the scope entry {entry} lies in or holds a private folder of the helper"
+                )));
+            }
+        }
+        self.read_folder = real;
         let limit = self.cfg.read_limit_bytes;
         match scope::text_size(&self.read_folder, &self.args.scope, limit) {
             Ok(size) if size > limit => Err(Stop::unavailable(format!(
@@ -570,7 +649,8 @@ impl<'a, 'd> Run<'a, 'd> {
             .create(&dir)
             .map_err(|e| fail("folder", e))?;
         self.files.dirs.push(dir.clone());
-        for (i, source) in self.input_sources.iter().enumerate() {
+        let sources = self.input_sources.clone();
+        for (i, source) in sources.iter().enumerate() {
             let name: String = source
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -589,9 +669,21 @@ impl<'a, 'd> Run<'a, 'd> {
             if target.exists() {
                 target = dir.join(format!("{}-{name}", i + 1));
             }
-            fs::copy(source, &target).map_err(|e| fail("file", e))?;
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o600))
-                .map_err(|e| fail("mode", e))?;
+            // The copy is read from the file that was checked, not from the name again.
+            let mut from = self.open_checked("input", source, source)?;
+            if !from.metadata().is_ok_and(|m| m.is_file()) {
+                return Err(Stop::unavailable(format!(
+                    "input {} is not a regular file",
+                    source.display()
+                )));
+            }
+            let mut to = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&target)
+                .map_err(|e| fail("file", e))?;
+            std::io::copy(&mut from, &mut to).map_err(|e| fail("file", e))?;
             self.input_files.push(target);
         }
         self.inputs_dir = Some(dir);
@@ -767,7 +859,6 @@ impl<'a, 'd> Run<'a, 'd> {
     /// Runs `docker <args>` with the job's pinned environment and returns its output. It ends the
     /// call after [`DOCKER_CALL`], and waits at most [`DOCKER_READ`] more for its output.
     fn docker(&self, args: &[&str]) -> Result<Vec<u8>, DockerError> {
-        use std::io::Read;
         use std::process::{Command, Stdio};
         let (mut reader, writer) =
             std::io::pipe().map_err(|e| DockerError::Failed(format!("no pipe: {e}")))?;
@@ -1421,6 +1512,15 @@ impl Drop for Run<'_, '_> {
     }
 }
 
+/// Opens `path` for reading without following a link at its last step. It does not wait for a
+/// pipe to get a writer; the caller checks that the file it got is a regular one.
+fn open_nofollow(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// The device and inode of `path`, when it exists.
 fn identity(path: &Path) -> Option<(u64, u64)> {
     fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
@@ -1491,19 +1591,40 @@ fn iso_epoch(text: &str) -> Option<i64> {
                 num(digits.get(..2)?)?,
                 num(digits.get(2..4).unwrap_or("0"))?,
             );
-            let secs = h * 3600 + mi * 60;
-            if sign == '+' { secs } else { -secs }
+            let secs = h.checked_mul(3600)?.checked_add(mi.checked_mul(60)?)?;
+            if sign == '+' {
+                secs
+            } else {
+                secs.checked_neg()?
+            }
         }
         _ => 0,
     };
-    // Days from the civil date (Howard Hinnant).
-    let y = if m <= 2 { y - 1 } else { y };
+    // Days from the civil date (Howard Hinnant). Every figure comes from text that is not ours (an
+    // API error message), so each step is checked: a time that does not fit is no time.
+    let y = if m <= 2 { y.checked_sub(1)? } else { y };
     let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
+    let doy = 153i64
+        .checked_mul(m.checked_add(9)? % 12)?
+        .checked_add(2)?
+        .checked_div(5)?
+        .checked_add(day)?
+        .checked_sub(1)?;
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe / 4)?
+        .checked_sub(yoe / 100)?
+        .checked_add(doy)?;
+    let days = era
+        .checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)?;
+    days.checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?
+        .checked_sub(offset)
 }
 
 /// The word a failed connection is marked with.
@@ -1611,6 +1732,47 @@ mod tests {
         assert!(!is_or_under(&other.join("note.md"), &ids));
         assert!(!is_or_under(&dir.path().join("private-not"), &ids));
         assert!(!is_or_under(&private.join("deep/er/note.md"), &[]));
+    }
+
+    #[test]
+    fn a_time_reads_as_epoch_seconds_in_utc() {
+        assert_eq!(iso_epoch("2026-12-05T18:00:00Z"), Some(1_796_493_600));
+        assert_eq!(iso_epoch("2026-12-05T18:00"), Some(1_796_493_600));
+        assert_eq!(iso_epoch("2026-12-05T18:00:00.250Z"), Some(1_796_493_600));
+        // 03:00 at +05:00 is 22:00 UTC the day before.
+        assert_eq!(iso_epoch("2026-12-06T03:00:00+05:00"), Some(1_796_508_000));
+        assert_eq!(iso_epoch("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_epoch("not a time"), None);
+    }
+
+    #[test]
+    fn a_time_that_does_not_fit_in_a_number_is_no_time() {
+        // The year comes from the text of an API error: none of these may panic or wrap.
+        for text in [
+            "9223372036854775807-12-05T18:00:00Z",
+            "9223372036854775807-01-01T00:00:00Z",
+            "999999999999-01-01T00:00:00Z",
+            "2026-9223372036854775807-05T18:00:00Z",
+            "2026-12-9223372036854775807T18:00:00Z",
+            "2026-12-05T9223372036854775807:00:00Z",
+            "2026-12-05T18:9223372036854775807:00Z",
+            "2026-12-05T18:00:9223372036854775807Z",
+            "99999999999999999999-12-05T18:00:00Z",
+        ] {
+            assert_eq!(iso_epoch(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_link_is_not_opened_and_a_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        fs::write(&file, "x").unwrap();
+        let link = dir.path().join("l.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_nofollow(&file).is_ok());
+        assert!(open_nofollow(&link).is_err());
+        assert!(open_nofollow(&dir.path().join("none")).is_err());
     }
 
     #[test]
