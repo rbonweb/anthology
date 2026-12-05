@@ -9,5 +9,8 @@
 //! - [`config`]: the roles, the connections and the private `config.json`.
 #![deny(unsafe_code)]
 
+pub mod commit;
 pub mod config;
+pub mod container;
 pub mod pairing;
+pub mod worktree;
