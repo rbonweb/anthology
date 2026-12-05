@@ -484,9 +484,9 @@ fn claude_md(repo: &Path) -> Vec<Entry> {
 
 /// The section for the injected context, or `None` when there are no entries to list and the
 /// `choice` is Anthology's (the default). `config` is the Claude config folder (the user's own
-/// `agents/` and `skills/` are in it). Order: the heading, the line for `choice`, the framing, a
-/// line per job of a per-job choice, then the entries: project agents, project skills,
-/// `CLAUDE.md`, then the user's; a name listed once.
+/// `agents/` and `skills/` are in it). Order: the heading, the line for `choice`, a line per job
+/// of a per-job choice (they are the choice, so they come before the framing), the framing, then
+/// the entries: project agents, project skills, `CLAUDE.md`, then the user's; a name listed once.
 pub fn section(repo: &Path, config: &Path, choice: &AgentChoice) -> Option<String> {
     let mut seen = HashSet::new();
     let found: Vec<Entry> = agents_in(&repo.join(".claude/agents"), Kind::Agent)
@@ -505,11 +505,7 @@ pub fn section(repo: &Path, config: &Path, choice: &AgentChoice) -> Option<Strin
         AgentChoice::Project => CHOICE_PROJECT,
         AgentChoice::PerJob(_) => CHOICE_PER_JOB,
     };
-    let mut lines = vec![
-        HEADING.to_string(),
-        choice_line.to_string(),
-        FRAMING.to_string(),
-    ];
+    let mut lines = vec![HEADING.to_string(), choice_line.to_string()];
     if let AgentChoice::PerJob(pairs) = choice {
         // The variant is public, so its pairs are checked again: only a plain agent name and a
         // job that is not empty once tidied reach the context.
@@ -520,6 +516,7 @@ pub fn section(repo: &Path, config: &Path, choice: &AgentChoice) -> Option<Strin
             },
         ));
     }
+    lines.push(FRAMING.to_string());
     lines.extend(found.iter().take(MAX_ENTRIES).map(Entry::line));
     if found.len() > MAX_ENTRIES {
         lines.push(format!("({} more not listed)", found.len() - MAX_ENTRIES));
@@ -660,8 +657,8 @@ mod tests {
             [
                 HEADING,
                 CHOICE_PER_JOB,
-                FRAMING,
-                "- docs -> doc-bot (agent choice)"
+                "- docs -> doc-bot (agent choice)",
+                FRAMING
             ]
         );
     }
@@ -683,7 +680,7 @@ mod tests {
             };
             let sect =
                 section(repo.path(), repo.path(), &AgentChoice::PerJob(got.clone())).unwrap();
-            let line = sect.lines().nth(3).unwrap();
+            let line = sect.lines().nth(2).unwrap();
             assert!(line.ends_with(" -> bot (agent choice)"), "{line}");
             assert_eq!(sect.lines().count(), 4, "{sect}");
             assert!(got[0].0.chars().count() <= 100, "{key}");
@@ -750,8 +747,8 @@ mod tests {
         ]);
         let got = section(repo.path(), repo.path(), &choice).unwrap();
         assert_eq!(
-            got.lines().skip(3).collect::<Vec<_>>(),
-            ["- d -> good-bot (agent choice)"]
+            got.lines().skip(2).collect::<Vec<_>>(),
+            ["- d -> good-bot (agent choice)", FRAMING]
         );
     }
 

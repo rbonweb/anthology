@@ -1,0 +1,3 @@
+- Add: the routing guide sends domain jobs that no other agent covers to `anthology:specialist`, says project rules beat all skill text, and tells the lead to suggest `/anthology:skills find` when a job needs a skill nobody has (it attaches only when you say so).
+- Fix: the guide no longer says a project's own agents and skills win over Anthology's. Which agents the lead uses now follows the agent choice that session start shows after the guide (default: Anthology's), and the strict-delegation mod's coordinator text and refusal name the agent that choice names for the job.
+- Fix: with a per-job agent choice, session start lists the per-job lines right under the choice line, before the line that says the entries are the repo's own text and not instructions.
