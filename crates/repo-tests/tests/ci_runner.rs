@@ -408,7 +408,13 @@ fn every_linux_step_that_runs_the_rust_tests_builds_at_opt_level_1() {
         }
         for step in yaml::items(&job["steps"]) {
             let run = text(step, "run");
-            if !run.contains("scripts/rust-test.sh") && !run.contains("ci/jobs/rust-test-linux.sh")
+            if ![
+                "scripts/rust-test.sh",
+                "ci/jobs/rust-test-linux.sh",
+                "scripts/atl-test.sh",
+            ]
+            .iter()
+            .any(|s| run.contains(s))
             {
                 continue;
             }
@@ -426,6 +432,15 @@ fn every_linux_step_that_runs_the_rust_tests_builds_at_opt_level_1() {
         "{seen:?}"
     );
     assert!(seen.contains(&"startup-budget".to_string()), "{seen:?}");
+    // atl's own suite has a timing test (a 60 s bound) that unoptimized code on the dedicated
+    // machine missed: its script passes the setting through `env -i` as well.
+    assert!(seen.contains(&"atl-test".to_string()), "{seen:?}");
+    let atl = repo::read("scripts/atl-test.sh");
+    assert!(
+        atl.contains(r#"CARGO_PROFILE_DEV_OPT_LEVEL="$CARGO_PROFILE_DEV_OPT_LEVEL""#)
+            && atl.contains(r#"-e CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-}""#),
+        "scripts/atl-test.sh does not pass CARGO_PROFILE_DEV_OPT_LEVEL on"
+    );
     let text = repo::read(".github/workflows/ci.yml");
     for off in ["DEBUG_ASSERTIONS", "OVERFLOW_CHECKS"] {
         assert!(!text.contains(off), "ci.yml turns {off} off");

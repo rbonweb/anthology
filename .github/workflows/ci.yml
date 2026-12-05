@@ -227,6 +227,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Run the atl tests in the pinned Rust image
+        env:
+          # See the shard job: optimized test builds, on every runner. atl has a timing test (a
+          # 60 s bound) that unoptimized code on the dedicated machine did not meet.
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: scripts/atl-test.sh
       - name: Run the release binary with the network off
         run: scripts/atl-net-test.sh
