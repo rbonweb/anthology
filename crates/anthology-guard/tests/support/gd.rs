@@ -37,7 +37,7 @@ pub fn gh_token() -> String {
     ["gh", "p_", "abc123"].concat()
 }
 
-/// The id a verdict shows (`G1`..`G6`, `G0` for too complex), or `None` for an allow;
+/// The id a verdict shows (`G1`..`G7`, `G0` for too complex), or `None` for an allow;
 /// `internal` for the limit block.
 pub fn verdict_id(v: Verdict) -> Option<String> {
     match v {

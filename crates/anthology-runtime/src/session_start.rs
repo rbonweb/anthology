@@ -1004,6 +1004,9 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
             )),
         }
     }
+    if project::opt_in_state(env, cwd, project::HELPER_KEY) == project::Switch::Ignored {
+        notes.push(project::HELPER_IGNORED.to_string());
+    }
     (guide_off, notes)
 }
 

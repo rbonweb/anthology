@@ -1,0 +1,9 @@
+---
+name: 'Helper engine task 15 (worktree, container, commit) review findings'
+description: 'Round 2 at c7437c31: C1, I1-I7, M1-M3, M6 fixed; open gitlink-under-paths filter run, repo-wide worktree prune in discard, symlinked .claude'
+metadata:
+  type: project
+  modified: 2026-12-05
+---
+
+Round 1 at 0f70f4bd: CHANGES for git run on a worker-writable .git file, no staged-path check, binary diff blind spot, allow file read from the worktree, no expected HEAD, free-form title. Round 2 at c7437c31 (fix 1): all of those hold. Git is pinned with git-dir and work-tree, core.hooksPath is /dev/null, the env is a whitelist, Title is a newtype, check_staged compares the index to paths, the diff uses --text (checked: it also beats the -diff attribute), the allow file comes from the main repo. Still open after round 2: (1) git add of a pathspec that covers a gitlink already in the base tree runs git status inside the nested folder, so a worker-written filter clean in that nested config runs on the host (reproduced with git 2.47 and a forged nested repo; -c core.fsmonitor=false does not stop filters); an unindexed embedded repo and a plain commit do not trigger it; fix is to refuse any 160000 entry under paths before add. (2) discard fallback runs git worktree prune, which prunes every prunable worktree of the repo, not only the helper one (reproduced). (3) discard refuses when .claude is a symlink because the parent compare is not canonical. (4) commit does not canonicalize folder and does not check git_dir lies outside folder. (5) check_inputs does not refuse gid 0. (6) undo resets the index even for the wrong-branch refusal, which unstages the main checkout if a caller passes the wrong git_dir. (7) git_env lacks DISPLAY, DBUS, XDG_RUNTIME_DIR for GUI pinentry signing. Why: repeat these checks when Task 20 or later callers of commit, create and discard are reviewed.

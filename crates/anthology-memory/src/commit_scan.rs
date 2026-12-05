@@ -13,12 +13,15 @@
 //! uses the helpers of [`crate::privacy`] for the home literal, the machine names and the email
 //! exemptions, so a commit and a repo-memory write treat the same values the same way.
 
+use std::ffi::OsStr;
+use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use anthology_core::Env;
 use regex::Regex;
 
-use crate::privacy::{exempt_email, home_literal, hostname_names};
+use crate::privacy::{exempt_email, home_literal, hostname_names, secret_match_starts};
 
 /// What the owner's details are, for one scan.
 #[derive(Clone, Debug, Default)]
@@ -81,6 +84,186 @@ const SHOWN: usize = 3;
 
 /// The longest a banned-names note is read.
 const NOTE_MAX: u64 = 1 << 20;
+
+/// The most of a message file or the allow file that is read.
+const FILE_CAP: u64 = 1 << 20;
+
+/// User names that are no one's own: a handle is never one of these.
+const GENERIC_HANDLES: [&str; 11] = [
+    "root",
+    "user",
+    "admin",
+    "runner",
+    "node",
+    "ubuntu",
+    "ec2-user",
+    "vscode",
+    "codespace",
+    "app",
+    "shared",
+];
+
+/// What the scan looks for: the owner's home, handles, git email, host name, banned names and the
+/// repo's allow file. `git_out` runs `git` in the repo with the given arguments and returns its
+/// output, or `None` when the call fails.
+pub fn context_for(
+    env: &Env,
+    top: &Path,
+    repo: &str,
+    git_out: &dyn Fn(&[&str]) -> Option<Vec<u8>>,
+) -> ScanContext {
+    let home = env
+        .get("HOME")
+        .filter(|h| !h.is_empty())
+        .map(str::to_string);
+    let mut handles: Vec<String> = Vec::new();
+    let named = [
+        home.as_deref()
+            .and_then(|h| Path::new(h).file_name())
+            .and_then(OsStr::to_str),
+        env.get("USER"),
+        env.get("LOGNAME"),
+    ];
+    for name in named.into_iter().flatten() {
+        let lower = name.to_ascii_lowercase();
+        if name.chars().count() >= 3
+            && !GENERIC_HANDLES.contains(&lower.as_str())
+            && !handles.iter().any(|h| h.eq_ignore_ascii_case(name))
+        {
+            handles.push(name.to_string());
+        }
+    }
+    let emails = git_out(&["config", "user.email"])
+        .map(|b| String::from_utf8_lossy(first_line(&b)).trim().to_string())
+        .filter(|e| !e.is_empty())
+        .into_iter()
+        .collect();
+    let allow = read_small(&top.join(".claude").join("privacy-allow.txt"))
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    ScanContext {
+        home,
+        handles,
+        emails,
+        hostname: anthology_core::sys::hostname().map(|h| h.to_string_lossy().into_owned()),
+        banned: banned_names(&anthology_core::paths::anthology_home(env), repo),
+        allow,
+    }
+}
+
+/// The text of a regular file of at most 1 MiB; `None` for anything else (a missing file, a
+/// larger one, a FIFO or a device: reading one could block the hook until its timeout).
+pub fn read_small(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(FILE_CAP + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > FILE_CAP {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The bytes up to the first newline.
+pub fn first_line(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    &bytes[..end]
+}
+
+/// True when a line of `text` carries an assistant attribution: `co-authored-by:` followed later
+/// on the same line by the assistant's name or its maker's, or `generated with`, one or more
+/// spaces, an optional `[`, then the assistant's name. ASCII case-insensitive, one line at a time
+/// (a line ends at `\n` or `\r`). Only a space separates `generated with` from the name: a tab
+/// does not, because the hook sees it as the two characters `\t`. It is the rule of `text_re` in
+/// `plugins/anthology/hooks/no-attribution.sh`; a test runs both on one corpus.
+pub fn attribution_found(text: &str) -> bool {
+    // The assistant's and its maker's names are built from parts, so this file holds neither.
+    const ASSISTANT: &str = concat!("cla", "ude");
+    const MAKER: &str = concat!("anthro", "pic");
+    text.split(['\n', '\r']).any(|line| {
+        let lower = line.to_ascii_lowercase();
+        let trailer = lower.find("co-authored-by:").is_some_and(|at| {
+            let rest = &lower[at + "co-authored-by:".len()..];
+            rest.contains(ASSISTANT) || rest.contains(MAKER)
+        });
+        trailer
+            || occurrences(&lower, "generated with").any(|at| {
+                let rest = &lower[at + "generated with".len()..];
+                // Only a space counts: the hook greps the JSON-escaped command, where a tab is
+                // the two characters `\t`, which `[[:space:]]` does not match.
+                let after_space = rest.trim_start_matches(' ');
+                after_space.len() < rest.len()
+                    && after_space
+                        .strip_prefix('[')
+                        .unwrap_or(after_space)
+                        .starts_with(ASSISTANT)
+            })
+    })
+}
+
+/// The labels of the secrets in the added lines of a unified diff, each label once, in the order
+/// [`secret_match_starts`] finds them. The added lines of each file are scanned together, so a
+/// match never pairs lines of two files. A `+++ ` line is a file header (and not scanned) only
+/// outside a hunk body; the `@@` counts say which lines are the body, so an added line `++ x`
+/// (`+++ x` in the diff) is scanned. A pattern the engine could not finish counts as a find.
+/// Never the matched text.
+pub fn added_secret_labels(diff: &str) -> Vec<&'static str> {
+    // One list of added lines per file.
+    let mut files: Vec<Vec<&str>> = vec![Vec::new()];
+    let (mut old_left, mut new_left) = (0usize, 0usize);
+    for raw in diff.split('\n') {
+        if old_left > 0 || new_left > 0 {
+            match raw.as_bytes().first() {
+                Some(b'+') => {
+                    files.last_mut().expect("one list").push(&raw[1..]);
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b'-') => {
+                    old_left = old_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b' ') => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                // `\ No newline at end of file`
+                Some(b'\\') => continue,
+                // Not a body line: the hunk was shorter than its header said.
+                _ => {
+                    old_left = 0;
+                    new_left = 0;
+                }
+            }
+        }
+        if raw.starts_with("diff --git ") || raw.starts_with("+++ ") {
+            files.push(Vec::new());
+        } else if raw.starts_with("@@ ") {
+            if let Some(((_, old), (_, new))) = hunk_counts(raw) {
+                old_left = old;
+                new_left = new;
+            }
+        } else if let Some(text) = raw.strip_prefix('+') {
+            // An added line outside a counted hunk (a diff written by hand).
+            files.last_mut().expect("one list").push(text);
+        }
+    }
+    let mut labels: Vec<&'static str> = Vec::new();
+    for added in files.iter().filter(|f| !f.is_empty()) {
+        for (label, _) in secret_match_starts(&added.join("\n")) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    labels
+}
 
 /// The findings in the added lines of a `git diff -U0` (staged or not). A removed or context line
 /// is not part of the commit, and the file header lines are not scanned. Line numbers come from
@@ -172,7 +355,6 @@ pub fn banned_names(anthology_home: &Path, repo_name: &str) -> Vec<String> {
 }
 
 fn read_names(path: &Path) -> Vec<String> {
-    use std::io::Read;
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
@@ -591,5 +773,93 @@ impl Matcher {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token that [`privacy::SECRET_PATTERNS`] knows, built at run time so this file holds none.
+    fn token() -> String {
+        format!("{}_{}", "ghp", "a".repeat(36))
+    }
+
+    #[test]
+    fn added_secret_labels_reads_only_added_lines() {
+        let removed = format!("--- a/f\n+++ b/f\n@@ -1 +0,0 @@\n-key = {}\n", token());
+        assert!(added_secret_labels(&removed).is_empty());
+        let added = format!("--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+key = {}\n", token());
+        assert_eq!(added_secret_labels(&added), ["github-token"]);
+    }
+
+    #[test]
+    fn a_file_header_line_is_no_added_line() {
+        let header = format!("--- a/f\n+++ b/{}\n", token());
+        assert!(added_secret_labels(&header).is_empty());
+    }
+
+    #[test]
+    fn attribution_needs_the_name_on_the_trailer_line() {
+        let name = concat!("cla", "ude");
+        assert!(attribution_found(&format!(
+            "Co-Authored-By: {name} <x@y.test>"
+        )));
+        assert!(attribution_found(&format!(
+            "a\nco-authored-by: Z, {name}\nb"
+        )));
+        assert!(!attribution_found(&format!("Co-Authored-By:\n{name}")));
+        assert!(!attribution_found("Co-Authored-By: Ada <ada@example.test>"));
+        assert!(!attribution_found(&format!("{name} wrote this")));
+    }
+
+    #[test]
+    fn generated_with_needs_whitespace_then_the_name() {
+        let name = concat!("Cla", "ude");
+        assert!(attribution_found(&format!("Generated with {name} Code")));
+        assert!(attribution_found(&format!("generated with  [{name}")));
+        assert!(!attribution_found(&format!("Generated with[{name}")));
+        assert!(!attribution_found("Generated with tools"));
+        assert!(!attribution_found(&format!("Generated with\n{name}")));
+        assert!(!attribution_found(&format!("Generated with\t{name}")));
+        assert!(!attribution_found(&format!("Generated with\r{name}")));
+    }
+
+    #[test]
+    fn a_tab_before_the_name_still_matches_a_trailer() {
+        let name = concat!("Cla", "ude");
+        assert!(attribution_found(&format!("Co-Authored-By:\t{name}")));
+    }
+
+    #[test]
+    fn an_added_line_that_starts_with_two_plus_signs_is_scanned_inside_a_hunk() {
+        // The added text `++<token>` is `+++<token>` in the diff.
+        let diff = format!("--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+x\n+++{}\n", token());
+        assert_eq!(added_secret_labels(&diff), ["github-token"]);
+        let spaced = format!("--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+++ {}\n", token());
+        assert_eq!(added_secret_labels(&spaced), ["github-token"]);
+    }
+
+    #[test]
+    fn the_next_files_header_is_no_added_line() {
+        let diff = format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\ndiff --git a/g b/g\n--- a/g\n+++ b/{}\n@@ -0,0 +1 @@\n+y\n",
+            token()
+        );
+        assert!(added_secret_labels(&diff).is_empty());
+        // The same in a plain diff, with no `diff --git` line between the files.
+        let plain = format!(
+            "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\n--- a/g\n+++ b/{}\n@@ -0,0 +1 @@\n+y\n",
+            token()
+        );
+        assert!(added_secret_labels(&plain).is_empty());
+    }
+
+    #[test]
+    fn a_match_never_pairs_lines_of_two_files() {
+        let one_file = "--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+password\n+= realsecret1\n";
+        assert_eq!(added_secret_labels(one_file), ["credential-assignment"]);
+        let two_files = "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+password\n--- a/g\n+++ b/g\n@@ -0,0 +1 @@\n+= realsecret1\n";
+        assert!(added_secret_labels(two_files).is_empty());
     }
 }

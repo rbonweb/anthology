@@ -28,7 +28,7 @@ use anthology_pycompat::str as pystr;
 use anthology_pycompat::{fnmatch, path as pypath, quote};
 use anthology_shell::{Limits, expand_with, normalize_with};
 
-use crate::data::{PREFIX_VARIANTS, PROFILE_ROOTS};
+use crate::data::{KEY_ROOTS, PREFIX_VARIANTS, PROFILE_ROOTS};
 use crate::rules::{Limit, any_of, either};
 
 /// `_MAX_WALK_DEPTH`: nested dict/list values read in a tool input.
@@ -101,6 +101,8 @@ pub(crate) struct Paths<'a> {
     pub(crate) home: &'a str,
     limits: &'a Limits,
     profile: Vec<(Vec<String>, bool)>,
+    /// The helper key folder (G7): [`KEY_ROOTS`], each component matched whole.
+    key: Vec<(Vec<String>, bool)>,
     memory: Vec<(Vec<String>, bool)>,
     /// `[c for c in _normalize(home, home, None).split("/") if c] if home else []`.
     home_comps: Result<Vec<String>, Limit>,
@@ -123,6 +125,14 @@ impl<'a> Paths<'a> {
             .map(|root| {
                 let comps = pystr::lower(root).split('/').map(str::to_string).collect();
                 (comps, root.starts_with(".config/"))
+            })
+            .collect();
+        // the same shape as `profile`, never a prefix: `anthology-helperx` is another folder
+        let key = KEY_ROOTS
+            .iter()
+            .map(|root| {
+                let comps = pystr::lower(root).split('/').map(str::to_string).collect();
+                (comps, false)
             })
             .collect();
         let comps_of = |home: &str| {
@@ -157,6 +167,7 @@ impl<'a> Paths<'a> {
             home,
             limits,
             profile,
+            key,
             memory,
             home_comps,
             globs: RefCell::new(HashMap::new()),
@@ -367,6 +378,7 @@ impl<'a> Paths<'a> {
                 || self
                     .profile
                     .iter()
+                    .chain(&self.key)
                     .chain(&self.memory)
                     .any(|(sequence, prefix)| {
                         let last = sequence.len() - 1;
@@ -406,6 +418,7 @@ impl<'a> Paths<'a> {
         let mut needles: Vec<String> = self
             .profile
             .iter()
+            .chain(&self.key)
             .chain(&self.memory)
             .flat_map(|(sequence, _)| sequence.iter().map(|c| pystr::lower(c)))
             .collect();
@@ -475,19 +488,40 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         anywhere: bool,
     ) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.profile, anywhere)
+    }
+
+    /// G7's `_is_profile_path`: whether `candidate` names the helper key folder or something
+    /// under it. Read the way a profile path is, minus the channel suffixes.
+    pub(crate) fn is_key_path(&self, candidate: &str, cwd: Option<&str>) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.key, false)
+    }
+
+    /// [`Paths::is_key_path`] for a word found in code (`anywhere`, as G3 reads code).
+    fn is_key_path_in_code(&self, candidate: &str, cwd: Option<&str>) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.key, true)
+    }
+
+    /// `_is_profile_path(candidate, home, cwd, anywhere)` for any home-relative `sequences`.
+    fn is_home_sequence_path(
+        &self,
+        candidate: &str,
+        cwd: Option<&str>,
+        sequences: &[(Vec<String>, bool)],
+        anywhere: bool,
+    ) -> Result<bool, Limit> {
         let Ok(home_comps) = &self.home_comps else {
             return Err(Limit);
         };
-        if self.skip_long(candidate, cwd, &self.profile) {
+        if self.skip_long(candidate, cwd, sequences) {
             return Ok(false);
         }
         let hit = any_of(bases(cwd), |base| {
             let path = self.normalize(candidate, base)?;
-            Ok(!path.is_empty()
-                && self.contains_sequence(&path, &self.profile, home_comps, anywhere))
+            Ok(!path.is_empty() && self.contains_sequence(&path, sequences, home_comps, anywhere))
         });
         either(hit, || {
-            self.standin_hit(candidate, cwd, &self.profile, true, anywhere)
+            self.standin_hit(candidate, cwd, sequences, true, anywhere)
         })
     }
 
@@ -586,6 +620,33 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         cap_blocks: bool,
     ) -> Result<bool, Limit> {
+        self.code_hits(texts, cwd, cap_blocks, may_name_profile, |p, c, cwd| {
+            p.is_profile_path(c, cwd, true)
+        })
+    }
+
+    /// G7's `_code_hits_profile`: the helper key folder spelled inside any of the code texts.
+    /// `cap_blocks` is as in [`Paths::code_hits_profile`].
+    pub(crate) fn code_hits_key<S: AsRef<str>>(
+        &self,
+        texts: &[S],
+        cwd: Option<&str>,
+        cap_blocks: bool,
+    ) -> Result<bool, Limit> {
+        self.code_hits(texts, cwd, cap_blocks, may_name_key, |p, c, cwd| {
+            p.is_key_path_in_code(c, cwd)
+        })
+    }
+
+    /// The words of `texts` that `may_name` lets through, read with `predicate`.
+    fn code_hits<S: AsRef<str>>(
+        &self,
+        texts: &[S],
+        cwd: Option<&str>,
+        cap_blocks: bool,
+        may_name: fn(&str) -> bool,
+        predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
+    ) -> Result<bool, Limit> {
         let mut candidates = HashSet::new();
         let mut limited = false;
         for text in texts {
@@ -596,10 +657,8 @@ impl<'a> Paths<'a> {
                 limited = true;
             }
         }
-        let words: Vec<&String> = candidates.iter().filter(|c| may_name_profile(c)).collect();
-        let hit = self.words_hit_with(&words, cwd, cap_blocks, |p, c, cwd| {
-            p.is_profile_path(c, cwd, true)
-        });
+        let words: Vec<&String> = candidates.iter().filter(|c| may_name(c)).collect();
+        let hit = self.words_hit_with(&words, cwd, cap_blocks, predicate);
         if limited {
             either(Err(Limit), || hit)
         } else {
@@ -790,6 +849,20 @@ pub(crate) fn brace_groups_as_globs(path: &str) -> String {
 fn may_name_profile(candidate: &str) -> bool {
     (candidate.contains(['/', '\\']) || pystr::lower(candidate).contains("%2f"))
         && search(&CODE_ROOT_HINT, candidate)
+}
+
+/// [`may_name_profile`] for the key folder: a separator (or an encoded `%2F`) and the folder's
+/// name, a glob or brace group (`{anthology-,x}helper`), or a `$` or `~` that splices in a home. G3's root hint (`config`, `chrom`) is
+/// not used: a relative word such as `anthology-helper/k.env` has no `config` in it.
+fn may_name_key(candidate: &str) -> bool {
+    let lowered = pystr::lower(candidate);
+    (candidate.contains(['/', '\\']) || lowered.contains("%2f"))
+        && (candidate.contains(['*', '?', '[', '{', '$', '~'])
+            || KEY_ROOTS.iter().any(|root| {
+                root.rsplit('/')
+                    .next()
+                    .is_some_and(|last| lowered.contains(last))
+            }))
 }
 
 /// `_PATH_KEY_WORDS`.

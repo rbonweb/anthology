@@ -7,7 +7,7 @@ use super::{Limit, either};
 use crate::paths::{Paths, code_strings, path_strings, search_roots};
 
 /// `_PLAIN_TEXT_KEYS`: written text and the shell command, never read as paths.
-const PLAIN_TEXT_KEYS: &[&str] = &[
+pub(super) const PLAIN_TEXT_KEYS: &[&str] = &[
     "content",
     "new_string",
     "new_source",
