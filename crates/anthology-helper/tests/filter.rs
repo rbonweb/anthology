@@ -1,9 +1,11 @@
 //! The deny-first tool filter: what a helper job may use, and what is refused even inside its folder.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use anthology_helper::config::Mode;
-use anthology_helper::filter::{Filter, FilterInput, build, path_globs};
+use anthology_helper::filter::{ALWAYS_OFF, Filter, FilterInput, build, parse_skill, path_globs};
 use anthology_helper::mcp::McpTool;
 
 /// The name of a rule: `Read(//a/**)` is `Read`.
@@ -19,6 +21,7 @@ struct Fixture {
     folder: PathBuf,
     key_dir: PathBuf,
     private: Vec<PathBuf>,
+    run_dir: PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -29,19 +32,25 @@ impl Fixture {
         let folder = root.join("job");
         let key_dir = root.join("keys");
         let private = vec![root.join("private-a"), root.join("private-b")];
-        for d in [&folder, &key_dir, &private[0], &private[1]] {
+        let run_dir = root.join("run");
+        for d in [&folder, &key_dir, &private[0], &private[1], &run_dir] {
             std::fs::create_dir_all(d).unwrap();
         }
         Fixture {
             folder,
             key_dir,
             private,
+            run_dir,
             _tmp: tmp,
         }
     }
 
-    fn filter<'a>(&'a self, mode: Mode, f: impl FnOnce(&mut FilterInput<'a>)) -> Filter {
-        let mut input = FilterInput {
+    fn root(&self) -> &Path {
+        self.folder.parent().unwrap()
+    }
+
+    fn input(&self, mode: Mode) -> FilterInput<'_> {
+        FilterInput {
             mode,
             folder: &self.folder,
             inputs_dir: None,
@@ -50,26 +59,34 @@ impl Fixture {
             skills: &[],
             private_dirs: &self.private,
             key_dir: &self.key_dir,
-        };
+            run_dir: &self.run_dir,
+        }
+    }
+
+    fn filter<'a>(&'a self, mode: Mode, f: impl FnOnce(&mut FilterInput<'a>)) -> Filter {
+        self.try_filter(mode, f).unwrap()
+    }
+
+    fn try_filter<'a>(
+        &'a self,
+        mode: Mode,
+        f: impl FnOnce(&mut FilterInput<'a>),
+    ) -> Result<Filter, String> {
+        let mut input = self.input(mode);
         f(&mut input);
         build(&input)
     }
 }
 
-const ALWAYS_OFF: [&str; 6] = [
-    "WebFetch",
-    "WebSearch",
-    "Agent",
-    "Task",
-    "NotebookEdit",
-    "SlashCommand",
-];
+fn glob(p: &Path) -> String {
+    format!("/{}/**", p.display())
+}
 
 #[test]
 fn a_read_job_gets_no_tool_that_writes_or_runs() {
     let fx = Fixture::new();
-    let inputs = fx.folder.join("inputs");
-    let wrapper = fx.folder.join("run-tests");
+    let inputs = fx.root().join("inputs");
+    let wrapper = fx.root().join("run-tests");
     let f = fx.filter(Mode::Read, |i| {
         i.inputs_dir = Some(&inputs);
         i.wrapper = Some(&wrapper);
@@ -89,7 +106,7 @@ fn a_read_job_gets_no_tool_that_writes_or_runs() {
     // The read tools stay inside the folder.
     assert!(has(
         &f.allowed_tools,
-        &format!("Read(/{}/**)", fx.folder.display())
+        &format!("Read({})", glob(&fx.folder))
     ));
     assert!(!has(&f.allowed_tools, "Read"));
 }
@@ -103,9 +120,9 @@ fn a_write_job_without_tests_gets_no_shell() {
         "{:?}",
         f.allowed_tools
     );
-    let glob = format!("/{}/**", fx.folder.display());
+    let g = glob(&fx.folder);
     for t in ["Read", "Edit", "Write", "Glob", "Grep"] {
-        assert!(has(&f.allowed_tools, &format!("{t}({glob})")), "{t}");
+        assert!(has(&f.allowed_tools, &format!("{t}({g})")), "{t}");
     }
     // A write job may not touch anything outside the folder.
     assert!(
@@ -118,9 +135,9 @@ fn a_write_job_without_tests_gets_no_shell() {
 #[test]
 fn a_write_job_with_a_wrapper_gets_only_that_wrapper_and_the_inputs_for_reading() {
     let fx = Fixture::new();
-    let inputs = fx.folder.parent().unwrap().join("inputs");
+    let inputs = fx.root().join("inputs");
     std::fs::create_dir_all(&inputs).unwrap();
-    let wrapper = fx.folder.parent().unwrap().join("run-tests");
+    let wrapper = fx.root().join("run-tests");
     let f = fx.filter(Mode::Write, |i| {
         i.inputs_dir = Some(&inputs);
         i.wrapper = Some(&wrapper);
@@ -134,7 +151,7 @@ fn a_write_job_with_a_wrapper_gets_only_that_wrapper_and_the_inputs_for_reading(
         .filter(|r| tool_name(r) == "Bash")
         .collect();
     assert_eq!(bash.len(), 2, "{bash:?}");
-    let ig = format!("/{}/**", inputs.display());
+    let ig = glob(&inputs);
     for t in ["Read", "Glob", "Grep"] {
         assert!(has(&f.allowed_tools, &format!("{t}({ig})")), "{t}");
     }
@@ -149,24 +166,52 @@ fn a_write_job_with_a_wrapper_gets_only_that_wrapper_and_the_inputs_for_reading(
 #[test]
 fn allow_rules_are_the_allowed_tools() {
     let fx = Fixture::new();
-    let wrapper = fx.folder.join("w");
+    let wrapper = fx.root().join("w");
     let f = fx.filter(Mode::Write, |i| i.wrapper = Some(&wrapper));
     assert_eq!(f.allow_rules, f.allowed_tools);
 }
 
 #[test]
-fn web_agent_and_task_tools_are_off_in_both_modes() {
+fn the_always_off_tools_are_off_in_both_modes_and_denied_by_name() {
     let fx = Fixture::new();
     for mode in [Mode::Write, Mode::Read] {
         let f = fx.filter(mode, |_| {});
         for t in ALWAYS_OFF {
-            assert!(has(&f.disallowed_tools, t), "{t}");
+            assert!(has(&f.disallowed_tools, t), "{t} not disallowed");
+            assert!(has(&f.deny_rules, t), "{t} not denied");
             assert!(
                 !f.allowed_tools.iter().any(|r| tool_name(r) == t),
                 "{t} allowed"
             );
         }
     }
+}
+
+#[test]
+fn the_always_off_list_has_the_pinned_tools() {
+    for t in [
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "Task",
+        "NotebookEdit",
+        "SlashCommand",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "EnterWorktree",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "TaskStop",
+        "Workflow",
+    ] {
+        assert!(ALWAYS_OFF.contains(&t), "{t}");
+    }
+    assert_eq!(ALWAYS_OFF.len(), 18);
 }
 
 #[test]
@@ -189,7 +234,10 @@ fn a_named_tool_is_the_only_mcp_rule() {
         server: "github".into(),
         tool: "create_issue".into(),
     }];
-    let skills = ["pdf".to_string()];
+    let skills = [
+        "pdf".to_string(),
+        "anthology-superpowers:brainstorming".to_string(),
+    ];
     let f = fx.filter(Mode::Write, |i| {
         i.mcp_tools = &tools;
         i.skills = &skills;
@@ -206,28 +254,67 @@ fn a_named_tool_is_the_only_mcp_rule() {
         f.disallowed_tools
     );
     assert!(has(&f.allowed_tools, "Skill(pdf)"));
+    assert!(has(
+        &f.allowed_tools,
+        "Skill(anthology-superpowers:brainstorming)"
+    ));
     assert!(!has(&f.disallowed_tools, "Skill"));
+}
+
+#[test]
+fn a_skill_or_tool_name_a_rule_cannot_hold_is_refused() {
+    let fx = Fixture::new();
+    for bad in ["*", "a)", "a b", "", "a(b"] {
+        let skills = [bad.to_string()];
+        let err = fx
+            .try_filter(Mode::Write, |i| i.skills = &skills)
+            .unwrap_err();
+        assert!(err.contains("not a skill name"), "{bad:?}: {err}");
+    }
+    let tools = [McpTool {
+        server: "a)".into(),
+        tool: "b".into(),
+    }];
+    assert!(
+        fx.try_filter(Mode::Write, |i| i.mcp_tools = &tools)
+            .is_err()
+    );
+}
+
+#[test]
+fn parse_skill_takes_letters_digits_underscore_colon_and_dash_only() {
+    assert_eq!(parse_skill("a_b-c:D9").unwrap(), "a_b-c:D9");
+    for bad in ["", "*", "a*", "a b", "a/b", "a(b)", "a,b", "é"] {
+        assert!(parse_skill(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
 fn env_files_and_the_key_folder_are_denied_even_inside_the_folder() {
     let fx = Fixture::new();
     // The folder is the parent of the key folder and of both private folders.
-    let parent = fx.folder.parent().unwrap().to_path_buf();
+    let parent = fx.root().to_path_buf();
     for mode in [Mode::Write, Mode::Read] {
-        let f = fx.filter(mode, |i| i.folder = &parent);
-        assert!(has(
-            &f.allowed_tools,
-            &format!("Read(/{}/**)", parent.display())
-        ));
+        let f = fx.filter(mode, |i| {
+            i.folder = &parent;
+            // The run folder sits inside this folder here, so use another one.
+            i.run_dir = Path::new("/var/empty/run-x");
+        });
+        assert!(has(&f.allowed_tools, &format!("Read({})", glob(&parent))));
         for rule in [
-            format!("Read(/{}/**)", fx.key_dir.display()),
-            format!("Read(/{}/**)", fx.private[0].display()),
-            format!("Read(/{}/**)", fx.private[1].display()),
+            format!("Read({})", glob(&fx.key_dir)),
+            format!("Read({})", glob(&fx.private[0])),
+            format!("Read({})", glob(&fx.private[1])),
             "Read(**/.env)".to_string(),
             "Read(**/.env.*)".to_string(),
             "Edit(**/.env)".to_string(),
             "Edit(**/.env.*)".to_string(),
+            // The relative forms match only below the job folder (measured), so the absolute
+            // forms are what hold for an env file anywhere else.
+            "Read(//**/.env)".to_string(),
+            "Read(//**/.env.*)".to_string(),
+            "Edit(//**/.env)".to_string(),
+            "Edit(//**/.env.*)".to_string(),
             "Bash(git:*)".to_string(),
             "Bash(curl:*)".to_string(),
             "Bash(wget:*)".to_string(),
@@ -242,26 +329,76 @@ fn env_files_and_the_key_folder_are_denied_even_inside_the_folder() {
 }
 
 #[test]
+fn edit_is_denied_on_the_key_and_private_folders_the_inputs_and_the_wrapper() {
+    let fx = Fixture::new();
+    let inputs = fx.root().join("inputs");
+    let wrapper = fx.root().join("run-tests");
+    let f = fx.filter(Mode::Write, |i| {
+        i.inputs_dir = Some(&inputs);
+        i.wrapper = Some(&wrapper);
+    });
+    for dir in [&fx.key_dir, &fx.private[0], &fx.private[1], &inputs] {
+        assert!(
+            has(&f.deny_rules, &format!("Edit({})", glob(dir))),
+            "{dir:?}"
+        );
+    }
+    assert!(has(&f.deny_rules, &format!("Edit(/{})", wrapper.display())));
+    // The inputs stay readable.
+    assert!(!has(&f.deny_rules, &format!("Read({})", glob(&inputs))));
+}
+
+#[test]
+fn the_run_folder_is_denied_for_read_and_edit() {
+    let fx = Fixture::new();
+    let f = fx.filter(Mode::Write, |_| {});
+    for t in ["Read", "Edit"] {
+        assert!(
+            has(&f.deny_rules, &format!("{t}({})", glob(&fx.run_dir))),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn inputs_inside_the_run_folder_stay_readable_while_the_rest_of_it_is_denied() {
+    let fx = Fixture::new();
+    let inputs = fx.run_dir.join("inputs");
+    std::fs::create_dir_all(&inputs).unwrap();
+    let f = fx.filter(Mode::Write, |i| i.inputs_dir = Some(&inputs));
+    assert!(has(&f.allowed_tools, &format!("Read({})", glob(&inputs))));
+    assert!(!has(&f.deny_rules, &format!("Read({})", glob(&fx.run_dir))));
+    for file in ["settings.json", "mcp.json", "log.jsonl", "brief.md"] {
+        assert!(
+            has(
+                &f.deny_rules,
+                &format!("Read(/{}/{file})", fx.run_dir.display())
+            ),
+            "{file}"
+        );
+    }
+    // Nothing in the run folder may be changed, the inputs included.
+    assert!(has(&f.deny_rules, &format!("Edit({})", glob(&fx.run_dir))));
+}
+
+#[test]
 fn a_symlinked_key_folder_is_denied_under_both_spellings() {
     let fx = Fixture::new();
-    let link = fx.folder.parent().unwrap().join("keys-link");
+    let link = fx.root().join("keys-link");
     std::os::unix::fs::symlink(&fx.key_dir, &link).unwrap();
     let f = fx.filter(Mode::Write, |i| i.key_dir = &link);
-    assert!(has(&f.deny_rules, &format!("Read(/{}/**)", link.display())));
-    assert!(has(
-        &f.deny_rules,
-        &format!("Read(/{}/**)", fx.key_dir.display())
-    ));
+    assert!(has(&f.deny_rules, &format!("Read({})", glob(&link))));
+    assert!(has(&f.deny_rules, &format!("Read({})", glob(&fx.key_dir))));
 }
 
 #[test]
 fn a_symlinked_folder_gets_rules_for_both_spellings() {
     let fx = Fixture::new();
-    let link = fx.folder.parent().unwrap().join("job-link");
+    let link = fx.root().join("job-link");
     std::os::unix::fs::symlink(&fx.folder, &link).unwrap();
     let f = fx.filter(Mode::Write, |i| i.folder = &link);
-    let given = format!("/{}/**", link.display());
-    let real = format!("/{}/**", fx.folder.display());
+    let given = glob(&link);
+    let real = glob(&fx.folder);
     for t in ["Read", "Edit", "Write", "Glob", "Grep"] {
         assert!(
             has(&f.allowed_tools, &format!("{t}({given})")),
@@ -274,17 +411,190 @@ fn a_symlinked_folder_gets_rules_for_both_spellings() {
 #[test]
 fn path_globs_gives_two_spellings_for_a_link_and_one_for_a_real_folder() {
     let fx = Fixture::new();
-    let link = fx.folder.parent().unwrap().join("l");
+    let link = fx.root().join("l");
     std::os::unix::fs::symlink(&fx.folder, &link).unwrap();
-    let given = format!("/{}/**", link.display());
-    let real = format!("/{}/**", fx.folder.display());
+    let given = glob(&link);
+    let real = glob(&fx.folder);
     assert_eq!(path_globs(&link), [given, real.clone()]);
     assert_eq!(path_globs(&fx.folder), [real]);
     // A folder that does not exist yet has only the given spelling.
     let missing = fx.folder.join("not-there");
-    assert_eq!(path_globs(&missing), [format!("/{}/**", missing.display())]);
+    assert_eq!(path_globs(&missing), [glob(&missing)]);
     // A trailing slash does not double up.
     let slash = PathBuf::from(format!("{}/", fx.folder.display()));
-    assert_eq!(path_globs(&slash), [format!("/{}/**", fx.folder.display())]);
+    assert_eq!(path_globs(&slash), [glob(&fx.folder)]);
     assert!(path_globs(Path::new("/x"))[0].starts_with("//x"));
+}
+
+/// Every path the rules cannot hold, with the part of the message that names why.
+fn bad_paths() -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (PathBuf::from("/tmp/a[x]"), "holds"),
+        (PathBuf::from("/tmp/a*b"), "holds"),
+        (PathBuf::from("/tmp/a?b"), "holds"),
+        (PathBuf::from("/tmp/a{b}"), "holds"),
+        (PathBuf::from("/tmp/a(b)"), "holds"),
+        (PathBuf::from("/tmp/a b"), "holds"),
+        (PathBuf::from("/tmp/a,b"), "holds"),
+        (PathBuf::from("/tmp/a\\b"), "holds"),
+        (PathBuf::from("/tmp/a\nb"), "holds"),
+        (PathBuf::from("relative/path"), "absolute"),
+        (PathBuf::from(""), "absolute"),
+        (PathBuf::from("/"), "root"),
+        (PathBuf::from("/tmp/../etc"), ".."),
+        (PathBuf::from("/tmp/./x"), "."),
+        (PathBuf::from("/tmp//x"), "empty"),
+        (
+            PathBuf::from(OsString::from_vec(b"/tmp/bad\xff".to_vec())),
+            "UTF-8",
+        ),
+    ]
+}
+
+#[test]
+fn a_job_folder_the_rules_cannot_hold_is_refused() {
+    let fx = Fixture::new();
+    for (bad, why) in bad_paths() {
+        let err = fx.try_filter(Mode::Write, |i| i.folder = &bad).unwrap_err();
+        assert!(err.contains("job folder"), "{bad:?}: {err}");
+        assert!(err.contains(why), "{bad:?} wanted {why}: {err}");
+    }
+}
+
+#[test]
+fn every_path_the_rules_use_is_checked() {
+    let fx = Fixture::new();
+    let bad = PathBuf::from("/tmp/a*b");
+    let list = [bad.clone()];
+    let cases: Vec<(&str, Result<Filter, String>)> = vec![
+        (
+            "inputs folder",
+            fx.try_filter(Mode::Write, |i| i.inputs_dir = Some(&bad)),
+        ),
+        (
+            "test wrapper",
+            fx.try_filter(Mode::Write, |i| i.wrapper = Some(&bad)),
+        ),
+        (
+            "key folder",
+            fx.try_filter(Mode::Write, |i| i.key_dir = &bad),
+        ),
+        (
+            "run folder",
+            fx.try_filter(Mode::Write, |i| i.run_dir = &bad),
+        ),
+        (
+            "private folder",
+            fx.try_filter(Mode::Write, |i| i.private_dirs = &list),
+        ),
+    ];
+    for (what, got) in cases {
+        let err = got.unwrap_err();
+        assert!(err.starts_with(what), "{what}: {err}");
+    }
+    // A read job checks the wrapper too, though it never uses it.
+    let err = fx
+        .try_filter(Mode::Read, |i| i.wrapper = Some(&bad))
+        .unwrap_err();
+    assert!(err.starts_with("test wrapper"), "{err}");
+}
+
+#[test]
+fn a_link_that_leads_to_a_folder_the_rules_cannot_hold_is_refused() {
+    let fx = Fixture::new();
+    let odd = fx.root().join("has space");
+    std::fs::create_dir_all(&odd).unwrap();
+    let link = fx.root().join("clean-link");
+    std::os::unix::fs::symlink(&odd, &link).unwrap();
+    let err = fx
+        .try_filter(Mode::Write, |i| i.folder = &link)
+        .unwrap_err();
+    assert!(err.contains("job folder") && err.contains("holds"), "{err}");
+}
+
+#[test]
+fn a_path_with_dots_dashes_and_underscores_is_accepted() {
+    let fx = Fixture::new();
+    let good = PathBuf::from("/tmp/helper-run_1.2/job-a1/");
+    let f = fx.filter(Mode::Write, |i| i.folder = &good);
+    assert!(has(
+        &f.allowed_tools,
+        "Read(//tmp/helper-run_1.2/job-a1/**)"
+    ));
+}
+
+#[test]
+fn a_wrapper_or_run_folder_inside_the_job_or_inputs_folder_is_refused() {
+    let fx = Fixture::new();
+    let inputs = fx.root().join("inputs");
+    std::fs::create_dir_all(&inputs).unwrap();
+    let in_job = fx.folder.join("run-tests");
+    let in_inputs = inputs.join("run-tests");
+    let run_in_job = fx.folder.join("run");
+    let run_in_inputs = inputs.join("run");
+    let e = fx
+        .try_filter(Mode::Write, |i| i.wrapper = Some(&in_job))
+        .unwrap_err();
+    assert!(
+        e.contains("test wrapper") && e.contains("job folder"),
+        "{e}"
+    );
+    let e = fx
+        .try_filter(Mode::Write, |i| {
+            i.inputs_dir = Some(&inputs);
+            i.wrapper = Some(&in_inputs);
+        })
+        .unwrap_err();
+    assert!(
+        e.contains("test wrapper") && e.contains("inputs folder"),
+        "{e}"
+    );
+    let e = fx
+        .try_filter(Mode::Write, |i| i.run_dir = &run_in_job)
+        .unwrap_err();
+    assert!(e.contains("run folder") && e.contains("job folder"), "{e}");
+    let e = fx
+        .try_filter(Mode::Write, |i| {
+            i.inputs_dir = Some(&inputs);
+            i.run_dir = &run_in_inputs;
+        })
+        .unwrap_err();
+    assert!(
+        e.contains("run folder") && e.contains("inputs folder"),
+        "{e}"
+    );
+    // The folder itself counts as inside.
+    let e = fx
+        .try_filter(Mode::Write, |i| i.wrapper = Some(&fx.folder))
+        .unwrap_err();
+    assert!(e.contains("job folder"), "{e}");
+}
+
+#[test]
+fn nesting_is_seen_through_a_link() {
+    let fx = Fixture::new();
+    let link = fx.root().join("job-link");
+    std::os::unix::fs::symlink(&fx.folder, &link).unwrap();
+    // The wrapper is spelled through the link; the job folder is spelled the real way.
+    let wrapper = link.join("run-tests");
+    let e = fx
+        .try_filter(Mode::Write, |i| i.wrapper = Some(&wrapper))
+        .unwrap_err();
+    assert!(e.contains("job folder"), "{e}");
+}
+
+#[test]
+fn a_wrapper_next_to_the_inputs_in_the_run_folder_is_fine() {
+    let fx = Fixture::new();
+    let inputs = fx.run_dir.join("inputs");
+    let wrapper = fx.run_dir.join("run-tests");
+    std::fs::create_dir_all(&inputs).unwrap();
+    let f = fx.filter(Mode::Write, |i| {
+        i.inputs_dir = Some(&inputs);
+        i.wrapper = Some(&wrapper);
+    });
+    assert!(has(
+        &f.allowed_tools,
+        &format!("Bash({})", wrapper.display())
+    ));
 }

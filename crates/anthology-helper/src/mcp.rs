@@ -5,9 +5,9 @@
 //! must not choose which servers a job runs. A server that signs in through OAuth is copied as
 //! `type` and `url` only, so no login detail leaves the user's config.
 
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anthology_core::{Env, paths};
@@ -33,17 +33,33 @@ fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Parses `server/tool`; each part is `[A-Za-z0-9_-]+`.
+/// The built-in server Claude Code names `ide`; a user server of that name would be
+/// indistinguishable from it in a rule.
+const RESERVED_SERVER: &str = "ide";
+
+/// Parses `server/tool`; each part is `[A-Za-z0-9_-]+`. The server name holds no `__` (it would
+/// split the rule `mcp__<server>__<tool>` in two places) and is never `ide`.
 pub fn parse_tool(s: &str) -> Result<McpTool, String> {
-    match s.split_once('/') {
-        Some((server, tool)) if is_name(server) && is_name(tool) => Ok(McpTool {
-            server: server.to_string(),
-            tool: tool.to_string(),
-        }),
-        _ => Err(format!(
-            "{} is not a server/tool name (letters, digits, _ and -)",
+    let bad = |why: &str| {
+        Err(format!(
+            "{} is not a server/tool name ({why})",
             s.escape_debug()
-        )),
+        ))
+    };
+    match s.split_once('/') {
+        Some((server, tool)) if is_name(server) && is_name(tool) => {
+            if server.contains("__") {
+                return bad("a server name has no double underscore");
+            }
+            if server == RESERVED_SERVER {
+                return bad("ide is a built-in server");
+            }
+            Ok(McpTool {
+                server: server.to_string(),
+                tool: tool.to_string(),
+            })
+        }
+        _ => bad("letters, digits, _ and -"),
     }
 }
 
@@ -86,9 +102,11 @@ fn servers_of(scope: &Value) -> Option<&Map> {
     scope.as_object()?.get("mcpServers")?.as_object()
 }
 
-/// The named servers from the user's Claude Code config: user scope first, then
-/// `projects[<repo>].mcpServers`. Never the repo's `.mcp.json`. A name in neither scope is an
-/// error. An OAuth entry is reduced to `type` and `url`; every other entry is kept whole.
+/// The named servers from the user's Claude Code config: `projects[<repo>].mcpServers` (local
+/// scope) and user scope `mcpServers`, local first on a clash, as Claude Code resolves it. Never
+/// the repo's `.mcp.json`. A name in neither scope is an error, and so is an entry whose `type`
+/// is not `stdio`, `http` or `sse`. An OAuth entry is reduced to `type` and `url`; every other
+/// entry is kept whole.
 pub fn subset(claude_json: &Value, repo: &Path, servers: &[String]) -> Result<Map, String> {
     let user = servers_of(claude_json);
     let local = repo
@@ -103,15 +121,24 @@ pub fn subset(claude_json: &Value, repo: &Path, servers: &[String]) -> Result<Ma
         .and_then(servers_of);
     let mut out = Map::new();
     for name in servers {
-        let found = user
+        let found = local
             .and_then(|m| m.get(name))
-            .or_else(|| local.and_then(|m| m.get(name)));
+            .or_else(|| user.and_then(|m| m.get(name)));
         let Some((found, entry)) = found.and_then(|f| Some((f, f.as_object()?))) else {
             return Err(format!(
                 "{} is not a user or local MCP server",
                 name.escape_debug()
             ));
         };
+        if entry
+            .get("type")
+            .is_some_and(|t| !matches!(t.as_str(), Some("stdio" | "http" | "sse")))
+        {
+            return Err(format!(
+                "{} has an MCP type that is not stdio, http or sse",
+                name.escape_debug()
+            ));
+        }
         let value = if kind(entry) == ServerKind::OAuth {
             let mut slim = Map::new();
             for key in ["type", "url"] {
@@ -129,19 +156,29 @@ pub fn subset(claude_json: &Value, repo: &Path, servers: &[String]) -> Result<Ma
 }
 
 /// Writes `<run_dir>/mcp.json` as `{"mcpServers":…}`, mode 0600 (it can hold header credentials).
+/// A regular file that is already there is removed first, so the new file is created private
+/// and nothing it held is kept. A symlink at that path is refused, never followed or replaced.
 pub fn write_subset(run_dir: &Path, servers: &Map) -> io::Result<PathBuf> {
     let mut top = Map::new();
     top.insert("mcpServers".to_string(), Value::Object(servers.clone()));
     let text = json::dumps(&Value::Object(top), &json::COMPACT_SORTED);
     let path = run_dir.join("mcp.json");
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mcp.json is a symlink; refusing to write through it",
+            ));
+        }
+        Ok(_) => fs::remove_file(&path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&path)?;
-    // A file that was already there keeps its old mode: tighten it before any secret goes in.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(text.as_bytes())?;
     Ok(path)
 }

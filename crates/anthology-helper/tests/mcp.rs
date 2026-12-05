@@ -52,6 +52,18 @@ fn parse_tool_takes_server_slash_tool() {
 }
 
 #[test]
+fn a_server_name_with_a_double_underscore_or_named_ide_is_refused() {
+    for bad in ["a__b/c", "__a/c", "a__/c", "ide/open"] {
+        assert!(parse_tool(bad).is_err(), "{bad:?} must be refused");
+    }
+    // Only the server part is checked: a double underscore in the tool part is allowed.
+    assert_eq!(parse_tool("a/b__c").unwrap().rule(), "mcp__a__b__c");
+    // One underscore, and a name that only starts with ide, are fine.
+    assert_eq!(parse_tool("a_b/c").unwrap().rule(), "mcp__a_b__c");
+    assert_eq!(parse_tool("idea/c").unwrap().rule(), "mcp__idea__c");
+}
+
+#[test]
 fn kind_tells_the_three_apart() {
     let k = |t: &str| kind(&entry(t));
     assert_eq!(k(r#"{"type":"http","url":"https://x"}"#), ServerKind::OAuth);
@@ -135,10 +147,14 @@ fn a_header_entry_is_copied_whole_only_when_named() {
 }
 
 #[test]
-fn a_local_server_comes_from_the_repo_entry_and_user_scope_wins_a_clash() {
+fn a_local_server_comes_from_the_repo_entry_and_local_scope_wins_a_clash() {
     let cj = fixture(CLAUDE_JSON);
     let got = subset(&cj, "/work/repo".as_ref(), &["pg".into(), "both".into()]).unwrap();
     assert!(got.get("pg").is_some());
+    let both = got.get("both").unwrap().as_object().unwrap();
+    assert_eq!(both.get("command").unwrap().as_str(), Some("from-project"));
+    // In another repo the same name is the user's entry.
+    let got = subset(&cj, "/work/other".as_ref(), &["both".into()]).unwrap();
     let both = got.get("both").unwrap().as_object().unwrap();
     assert_eq!(both.get("command").unwrap().as_str(), Some("from-user"));
     // Another repo's local servers are not reachable from this repo.
@@ -214,6 +230,47 @@ fn the_subset_file_is_private() {
             .get("headers")
             .is_some()
     );
+}
+
+#[test]
+fn an_entry_of_an_unknown_type_is_refused() {
+    for ty in [r#""ws""#, r#""""#, "5", "null", r#""HTTP""#] {
+        let cj = fixture(&format!(
+            r#"{{"mcpServers": {{"odd": {{"type": {ty}, "url": "https://x"}}}}}}"#
+        ));
+        let err = subset(&cj, "/r".as_ref(), &["odd".into()]).unwrap_err();
+        assert!(err.starts_with("odd has an MCP type"), "{ty}: {err}");
+    }
+    // The three known types, and no type at all, pass.
+    let cj = fixture(
+        r#"{"mcpServers": {"a": {"type": "stdio", "command": "x"}, "b": {"command": "y"},
+            "c": {"type": "http", "url": "https://x"}, "d": {"type": "sse", "url": "https://y"}}}"#,
+    );
+    let names = ["a", "b", "c", "d"].map(String::from);
+    assert_eq!(subset(&cj, "/r".as_ref(), &names).unwrap().len(), 4);
+}
+
+#[test]
+fn a_symlink_at_the_subset_path_is_refused_and_its_target_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.txt");
+    std::fs::write(&target, "keep me").unwrap();
+    let path = dir.path().join("mcp.json");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let err = write_subset(dir.path(), &json::Map::new()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A dangling link is refused too.
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &path).unwrap();
+    assert!(write_subset(dir.path(), &json::Map::new()).is_err());
+    assert!(!dir.path().join("nowhere").exists());
 }
 
 #[test]
