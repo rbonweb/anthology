@@ -264,7 +264,7 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         Err(e) => return refuse(&format!("key file: {e}")),
     };
     // A signal that came while the gate ran: start nothing.
-    if stop.cancelled() {
+    if stop.canceled() {
         return report(&ended(
             Status::Failed,
             flags.mode,
@@ -439,7 +439,7 @@ impl Interrupt {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    fn canceled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
 }

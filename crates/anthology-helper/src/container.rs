@@ -24,7 +24,7 @@ const KEEP_BYTES: usize = 4 * TAIL_CHARS;
 /// How long `docker rm -f` of a stalled container may take.
 const REMOVE_TIME: Duration = Duration::from_secs(30);
 
-/// How often a run that can be cancelled looks at its flag.
+/// How often a run that can be canceled looks at its flag.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What to run: a shell command, in this image.
@@ -252,11 +252,11 @@ impl DockerTests {
 
         let mut kept: Vec<u8> = Vec::new();
         let mut stalled = false;
-        let mut cancelled = false;
+        let mut canceled = false;
         let mut last_output = Instant::now();
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                cancelled = true;
+                canceled = true;
                 // The child is not reaped yet, so its group id is still its own.
                 sys::kill_group(child.id());
                 break;
@@ -290,7 +290,7 @@ impl DockerTests {
             }
         }
         let status = child.wait();
-        let passed = !stalled && !cancelled && status.is_ok_and(|s| s.success());
+        let passed = !stalled && !canceled && status.is_ok_and(|s| s.success());
         // A run that did not pass may have left its container behind (docker killed, a client that
         // died before the daemon heard it): it is removed by name, whatever the reason.
         if !passed {

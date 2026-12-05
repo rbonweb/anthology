@@ -6,6 +6,7 @@
 #                 killed, as a test run that never ends does
 #   docker-slow-ps  when this file exists, `docker ps` takes 30 s once the test run has started
 #   calls         every call is appended here, one line each
+#   killed        written by `docker kill`; `docker ps` names no container after it
 # `docker ps` names one container, as a label search would; any other call succeeds. `docker run`
 # (the test container) otherwise prints one line and succeeds.
 here=$(dirname "$0")
@@ -22,7 +23,13 @@ case "$1" in
         if [ -e "$here/docker-slow-ps" ] && [ -e "$here/run-started" ]; then
             sleep 30
         fi
-        echo abc123
+        # The runner lists again after `docker kill` to check that it took: nothing is left then.
+        if [ ! -e "$here/killed" ]; then
+            echo abc123
+        fi
+        ;;
+    kill)
+        echo killed > "$here/killed"
         ;;
     run)
         if [ -e "$here/docker-block" ]; then

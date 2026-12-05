@@ -29,7 +29,7 @@ use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, 
 use crate::container::{TestRunner, TestSpec};
 use crate::engine::{Engine, EngineJob, EngineRun, Filter, Next};
 use crate::failover::{Failure, iso_utc};
-use crate::filter::{self, FilterInput, path_globs};
+use crate::filter::{self, FilterInput};
 use crate::http::{Endpoints, go_usage};
 use crate::keyfile::{Secret, key_dir};
 use crate::mcp::{self, McpTool};
@@ -897,15 +897,12 @@ impl<'a, 'd> Run<'a, 'd> {
         text
     }
 
-    /// The tool rules of the job. The run folder is denied whole, to Read and to Edit; the inputs
-    /// sit outside it.
-    fn filter(&self, folder: &Path, wrapper: Option<&Path>) -> Filter {
-        let private = [
-            self.run_dir.clone(),
-            helper_dir(self.env()).join("keyhelpers"),
-        ];
+    /// The tool rules of the job. The filter denies the run folder to Read and to Edit, except
+    /// that the inputs may sit inside it; a path it cannot hold stops the job.
+    fn filter(&self, folder: &Path, wrapper: Option<&Path>) -> Step<Filter> {
+        let private = [helper_dir(self.env()).join("keyhelpers")];
         let key = key_dir(self.env());
-        let mut filter = filter::build(&FilterInput {
+        filter::build(&FilterInput {
             mode: self.args.mode,
             folder,
             inputs_dir: self.inputs_dir.as_deref(),
@@ -914,14 +911,9 @@ impl<'a, 'd> Run<'a, 'd> {
             skills: &self.args.skills,
             private_dirs: &private,
             key_dir: &key,
-        });
-        for glob in path_globs(&self.run_dir) {
-            let rule = format!("Edit({glob})");
-            if !filter.deny_rules.contains(&rule) {
-                filter.deny_rules.push(rule);
-            }
-        }
-        filter
+            run_dir: &self.run_dir,
+        })
+        .map_err(|e| Stop::unavailable(format!("cannot build the tool rules: {e}")))
     }
 
     /// Starts the engine and drives it to its end.
@@ -949,7 +941,7 @@ impl<'a, 'd> Run<'a, 'd> {
             endpoint: cand.spec.endpoint,
             model_id: id.to_string(),
             brief: text,
-            filter: self.filter(folder, wrapper),
+            filter: self.filter(folder, wrapper)?,
             mcp_config,
             key_helper: self.key_helper.clone(),
             log: self.run_dir.join("log.jsonl"),
