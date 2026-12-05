@@ -794,6 +794,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.24] - 2026-12-05
+
+- Pin the anthology binary 0.2.15.
+
 ### [0.2.23] - 2026-12-04
 
 - Fix: the guard no longer blocks four harmless shapes as too complex: `docker exec <c> psql -F ' | ' -c "..."`, `docker exec <c> grep -cE "^(ok|not ok)" f`, `time ( ... )` (a plain `time` word only; `'time' (...)`, `A=1 time (...)`, `time -p (...)`, `time () { ... } args` and a command with `disable` or an alias still block), and a single-quoted `jq` or `gh --jq` program holding a jq variable subscript (`'$m[.id]'`) beside a command substitution. `bash -n file` after writing the file in the same call stays blocked.
