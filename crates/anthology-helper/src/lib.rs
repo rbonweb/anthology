@@ -9,11 +9,18 @@
 //! - [`config`]: the roles, the connections and the private `config.json`.
 #![deny(unsafe_code)]
 
+pub mod attempt;
 pub mod config;
+pub mod engine;
+pub mod failover;
 pub mod filter;
 pub mod mcp;
 pub mod pairing;
-// SWAP(Task 14): delete `engine_standin` once `engine` and `stream` are merged.
+pub mod record;
+pub mod spend;
+pub mod status;
+pub mod store;
+pub mod stream;
+
 pub mod claude;
-pub mod engine_standin;
 pub mod settings;

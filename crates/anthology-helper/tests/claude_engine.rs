@@ -15,7 +15,7 @@ use anthology_core::Env;
 use anthology_helper::claude::{
     ClaudeCodeEngine, EXPECTED_API_KEY_SOURCE, argv, find_claude, worker_env,
 };
-use anthology_helper::engine_standin::{Engine, EngineJob, EngineRun, Event, Next};
+use anthology_helper::engine::{Engine, EngineJob, EngineRun, Event, Next};
 use anthology_helper::filter::Filter;
 use anthology_helper::pairing::{CONSOLE_URL, Endpoint, GO_URL};
 use anthology_helper::settings::{EMPTIED_VARS, run_settings, write_settings};

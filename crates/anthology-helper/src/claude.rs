@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use anthology_core::{Env, git, paths, sys};
 
 use crate::config::EngineKind;
-use crate::engine_standin::{Engine, EngineJob, EngineRun, Next, parse_line};
+use crate::engine::{Engine, EngineJob, EngineRun, Next};
+use crate::stream::parse_line;
 use crate::settings::{self, disallowed_tools};
 
 /// What the init event's `apiKeySource` shows when the key came from our `apiKeyHelper` script.
