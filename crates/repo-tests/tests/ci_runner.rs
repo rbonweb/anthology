@@ -742,15 +742,142 @@ fn the_job_hook_frees_idle_build_volumes_only_when_the_disk_is_nearly_full() {
     );
 }
 
+/// The event payloads GitHub writes to GITHUB_EVENT_PATH, cut down to what the hook reads.
+const PUSH_EVENT: &str =
+    r#"{"ref":"refs/heads/build","repository":{"full_name":"rbonweb/anthology"}}"#;
+const PR_FROM_THIS_REPOSITORY: &str = r#"{"action":"synchronize","repository":{"full_name":"rbonweb/anthology"},"pull_request":{"base":{"repo":{"full_name":"rbonweb/anthology"}},"head":{"repo":{"full_name":"rbonweb/anthology"}}}}"#;
+
+/// A hook run for a push to this repository, unless a test changes the event: the three variables
+/// the runner sets for a job (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY).
 fn hook_command(dir: &Path, work: &str) -> Command {
+    let event = dir.join("event.json");
+    fs::write(&event, PUSH_EVENT).unwrap();
     let mut cmd = Command::new("sh");
     cmd.arg(repo::path(HOOK))
         .env("PATH", hook_docker(dir))
         .env("CALLS", dir.join("calls"))
         .env("WORK", work)
         .env("ANTHOLOGY_RUNNER_WORK", work)
-        .env("ANTHOLOGY_RUNNER_IMAGE", "anthology-ci-runner");
+        .env("ANTHOLOGY_RUNNER_IMAGE", "anthology-ci-runner")
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_EVENT_PATH", &event)
+        .env("GITHUB_REPOSITORY", REPOSITORY);
     cmd
+}
+
+/// The hook for a job of this event: whether it let the job start, and whether it called docker.
+/// `payload` is the event file's text; None leaves GITHUB_EVENT_PATH pointing at no file.
+fn hook_for(event_name: &str, repository: &str, payload: Option<&str>) -> (bool, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
+    let event = dir.path().join("event.json");
+    let mut cmd = hook_command(dir.path(), work.to_str().unwrap());
+    match payload {
+        Some(text) => fs::write(&event, text).unwrap(),
+        None => fs::remove_file(&event).unwrap(),
+    }
+    cmd.env("GITHUB_EVENT_NAME", event_name)
+        .env("GITHUB_REPOSITORY", repository);
+    let out = cmd.output().unwrap();
+    (out.status.success(), dir.path().join("calls").exists())
+}
+
+#[test]
+fn the_job_hook_lets_a_push_or_a_pull_request_from_this_repository_start() {
+    for (name, payload) in [
+        ("push", PUSH_EVENT),
+        ("pull_request", PR_FROM_THIS_REPOSITORY),
+    ] {
+        let (started, docker) = hook_for(name, REPOSITORY, Some(payload));
+        assert!(started, "{name}");
+        assert!(docker, "{name}: the clean-up ran");
+    }
+}
+
+#[test]
+fn the_job_hook_refuses_a_pull_request_from_a_fork_before_it_touches_docker() {
+    let from = |head: &str| {
+        format!(
+            r#"{{"repository":{{"full_name":"rbonweb/anthology"}},"pull_request":{{"base":{{"repo":{{"full_name":"rbonweb/anthology"}}}},"head":{{"repo":{head}}}}}}}"#
+        )
+    };
+    for head in [
+        r#"{"full_name":"someone/anthology"}"#,
+        r#"{"full_name":"rbonweb/anthology-x"}"#,
+        r#"{"full_name":"rbonweb/Anthology"}"#,
+        // The fork was deleted: GitHub sends null, and unknown is not trusted.
+        "null",
+        "{}",
+    ] {
+        let (started, docker) = hook_for("pull_request", REPOSITORY, Some(&from(head)));
+        assert!(!started, "{head}");
+        assert!(!docker, "{head}: docker was called");
+    }
+    // No head at all.
+    let bare = r#"{"repository":{"full_name":"rbonweb/anthology"},"pull_request":{}}"#;
+    assert!(!hook_for("pull_request", REPOSITORY, Some(bare)).0);
+    // Text a fork author controls, such as the title, is read as text and never as a field.
+    let title = r#"{"repository":{"full_name":"rbonweb/anthology"},"pull_request":{"title":"\"head\":{\"repo\":{\"full_name\":\"rbonweb/anthology\"}}","head":{"repo":{"full_name":"someone/anthology"}}}}"#;
+    assert!(!hook_for("pull_request", REPOSITORY, Some(title)).0);
+}
+
+#[test]
+fn the_job_hook_refuses_every_other_event_even_with_a_payload_that_looks_ours() {
+    for name in [
+        "pull_request_target",
+        "workflow_dispatch",
+        "schedule",
+        "issue_comment",
+        "workflow_run",
+        "release",
+        "",
+    ] {
+        for payload in [PUSH_EVENT, PR_FROM_THIS_REPOSITORY] {
+            let (started, docker) = hook_for(name, REPOSITORY, Some(payload));
+            assert!(!started, "{name:?}");
+            assert!(!docker, "{name:?}: docker was called");
+        }
+    }
+}
+
+#[test]
+fn the_job_hook_refuses_a_run_in_another_repository() {
+    // GITHUB_REPOSITORY says so, or only the payload does.
+    assert!(!hook_for("push", "someone/anthology", Some(PUSH_EVENT)).0);
+    let other = r#"{"repository":{"full_name":"someone/anthology"}}"#;
+    assert!(!hook_for("push", REPOSITORY, Some(other)).0);
+    let pr_elsewhere = r#"{"repository":{"full_name":"someone/anthology"},"pull_request":{"head":{"repo":{"full_name":"rbonweb/anthology"}}}}"#;
+    assert!(!hook_for("pull_request", REPOSITORY, Some(pr_elsewhere)).0);
+}
+
+#[test]
+fn the_job_hook_fails_closed_when_it_cannot_read_the_event() {
+    // No file, an empty file, text that is not JSON, JSON without a repository.
+    for payload in [None, Some(""), Some("not json"), Some("{}"), Some("[]")] {
+        let (started, docker) = hook_for("push", REPOSITORY, payload);
+        assert!(!started, "{payload:?}");
+        assert!(!docker, "{payload:?}: docker was called");
+    }
+    // The variables themselves missing.
+    for var in [
+        "GITHUB_EVENT_NAME",
+        "GITHUB_EVENT_PATH",
+        "GITHUB_REPOSITORY",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let out = hook_command(dir.path(), work.to_str().unwrap())
+            .env_remove(var)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{var}");
+        assert!(
+            !dir.path().join("calls").exists(),
+            "{var}: docker was called"
+        );
+    }
 }
 
 #[test]
@@ -769,14 +896,17 @@ fn the_job_hook_removes_stray_job_containers_then_empties_the_workspace_as_root(
     let calls: Vec<&str> = recorded.lines().collect();
     // The job container goes; the runner's own container and the unrelated one stay.
     assert_eq!(calls[0], "rm -f bbb", "{calls:?}");
-    let find = calls[1];
-    assert!(
-        find.starts_with("run --rm --user 0 --entrypoint find"),
-        "{find}"
+    // The clean-up is the image's own script, given the work folder (never a path a job could have
+    // replaced with a link, which Docker would resolve on the host).
+    assert_eq!(
+        calls[1],
+        format!(
+            "run --rm --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh -v {}:/ws anthology-ci-runner /ws",
+            work.display()
+        )
     );
-    assert!(find.contains(&format!("-v {}:/ws", ws.display())), "{find}");
-    assert!(find.contains("/ws -mindepth 1 -delete"), "{find}");
     assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(ws.is_dir());
 }
 
 #[test]
@@ -800,6 +930,117 @@ fn the_job_hook_does_nothing_without_a_workspace_and_refuses_a_bad_work_folder()
     assert!(!calls.exists(), "docker was called");
 }
 
+#[test]
+fn the_job_hook_cleans_when_a_job_replaced_the_workspace_with_a_link() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(work.join("anthology")).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, work.join("anthology").join("anthology")).unwrap();
+    let out = hook_command(dir.path(), work.to_str().unwrap())
+        .env("PS_IDS", "")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let recorded = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(
+        recorded.contains("anthology-clean-workspace.sh"),
+        "the script that removes the link ran: {recorded}"
+    );
+    // The hook itself touched nothing on the host: Docker did the work, in the work folder.
+    assert!(
+        !recorded.contains(&elsewhere.display().to_string()),
+        "{recorded}"
+    );
+}
+
+// ---- ci/runner/clean-workspace.sh -----------------------------------------------------------
+
+const CLEAN: &str = "ci/runner/clean-workspace.sh";
+
+fn clean(root: &Path) -> Output {
+    Command::new("sh")
+        .arg(repo::path(CLEAN))
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_clean_up_empties_the_workspace_and_keeps_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("anthology").join("anthology");
+    fs::create_dir_all(ws.join("crates").join("x")).unwrap();
+    fs::write(ws.join("crates").join("x").join("lib.rs"), "x").unwrap();
+    fs::write(ws.join(".hidden"), "x").unwrap();
+    fs::write(ws.join("-rf"), "x").unwrap();
+    fs::write(ws.join("with space"), "x").unwrap();
+    let out = clean(dir.path());
+    assert!(out.status.success(), "{out:?}");
+    assert!(ws.is_dir());
+    assert_eq!(fs::read_dir(&ws).unwrap().count(), 0);
+}
+
+#[test]
+fn the_clean_up_succeeds_when_there_is_nothing_to_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(clean(dir.path()).status.success());
+    fs::create_dir_all(dir.path().join("anthology")).unwrap();
+    assert!(clean(dir.path()).status.success());
+}
+
+#[test]
+fn the_clean_up_removes_a_link_and_never_follows_it() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("precious"), "keep").unwrap();
+    let root = dir.path().join("work");
+    let top = root.join("anthology");
+    let ws = top.join("anthology");
+
+    // The workspace folder itself is a link to a folder outside.
+    fs::create_dir_all(&top).unwrap();
+    symlink(&outside, &ws).unwrap();
+    assert!(clean(&root).status.success());
+    assert!(outside.join("precious").is_file(), "a link was followed");
+    assert!(ws.symlink_metadata().is_err(), "the link is gone");
+
+    // The folder above it is a link.
+    fs::remove_dir_all(&top).unwrap();
+    symlink(&outside, &top).unwrap();
+    assert!(clean(&root).status.success());
+    assert!(outside.join("precious").is_file(), "a link was followed");
+    assert!(top.symlink_metadata().is_err(), "the link is gone");
+
+    // A link inside the workspace goes, and what it points at stays.
+    fs::create_dir_all(&ws).unwrap();
+    symlink(&outside, ws.join("inside")).unwrap();
+    symlink("/", ws.join("root")).unwrap();
+    assert!(clean(&root).status.success());
+    assert!(outside.join("precious").is_file(), "a link was followed");
+    assert_eq!(fs::read_dir(&ws).unwrap().count(), 0);
+}
+
+#[test]
+fn the_clean_up_replaces_a_file_where_a_folder_belongs() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("anthology");
+    fs::create_dir_all(&top).unwrap();
+    fs::write(top.join("anthology"), "a file").unwrap();
+    assert!(clean(dir.path()).status.success());
+    assert!(!top.join("anthology").exists());
+}
+
+#[test]
+fn the_clean_up_needs_its_folder_argument() {
+    let out = Command::new("sh").arg(repo::path(CLEAN)).output().unwrap();
+    assert!(!out.status.success());
+}
+
 // ---- the image and the page ----------------------------------------------------------------
 
 #[test]
@@ -821,6 +1062,12 @@ fn the_image_is_pinned_and_runs_as_the_runner_user() {
         file.contains("job-started.sh /usr/local/bin/anthology-job-started.sh"),
         "{file}"
     );
+    // The hook runs the clean-up from the image, and reads the event file with node.
+    assert!(
+        file.contains("clean-workspace.sh /usr/local/bin/anthology-clean-workspace.sh"),
+        "{file}"
+    );
+    assert!(file.contains("nodejs"), "{file}");
 }
 
 #[test]

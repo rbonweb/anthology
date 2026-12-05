@@ -41,7 +41,8 @@ set -- \
     ci/jobs/route.sh \
     ci/runner/runner.sh \
     ci/runner/entrypoint.sh \
-    ci/runner/job-started.sh
+    ci/runner/job-started.sh \
+    ci/runner/clean-workspace.sh
 
 # Scripts written for bash (not POSIX sh), checked as bash: the release script, the Rust test
 # runner (its shebang is bash and it uses ${var:0:12}) and its remote-host wrapper.
