@@ -43,6 +43,8 @@ const EV1B_NAMES: [&str; 6] = [
     "live-session-start",
     "live-guard",
 ];
+/// The smokes of the skill packs, after `live-guard`.
+const SKILL_NAMES: [&str; 1] = ["skill-packs"];
 const MODEL_SMOKES: [&str; 10] = [
     "eval-ceiling",
     "context-cap",
@@ -299,6 +301,7 @@ mod list_and_env_tests {
         let mut want: Vec<&str> = NAMES.to_vec();
         want.push("guard-timeout");
         want.extend(EV1B_NAMES);
+        want.extend(SKILL_NAMES);
         assert_eq!(out.split_whitespace().collect::<Vec<_>>(), want);
     }
 
@@ -1919,7 +1922,7 @@ mod framework_extra {
                 .join("plugins/anthology/.claude-plugin/plugin.json")
                 .is_file()
         );
-        assert_eq!(smoke::names().len(), 19);
+        assert_eq!(smoke::names().len(), 20);
     }
 }
 

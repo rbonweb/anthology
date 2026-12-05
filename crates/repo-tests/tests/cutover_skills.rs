@@ -213,8 +213,7 @@ fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
     let cmds = commands(&body);
     for sub in ["list", "find", "attach", "detach"] {
         assert!(
-            cmds.iter()
-                .any(|c| c.starts_with(&format!("{want}{sub}"))),
+            cmds.iter().any(|c| c.starts_with(&format!("{want}{sub}"))),
             "{sub}"
         );
     }
@@ -241,7 +240,10 @@ fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
 #[test]
 fn skills_skill_pre_approves_no_command() {
     let (meta, body) = skill("skills");
-    assert!(!repo_tests::yaml::has(&meta, "allowed-tools"), "allowed-tools key");
+    assert!(
+        !repo_tests::yaml::has(&meta, "allowed-tools"),
+        "allowed-tools key"
+    );
     assert!(!body.contains("allowed-tools"), "allowed-tools text");
 }
 

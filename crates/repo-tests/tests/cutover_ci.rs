@@ -184,7 +184,8 @@ fn the_startup_budget_job_runs_both_budgets_in_the_rust_image() {
 }
 
 /// test_ci `test_cli_syntax_installs_the_pinned_cli_and_runs_the_smoke`: the job runs
-/// ci/jobs/cli-syntax.sh, which runs `anthology-dev smoke cli-syntax` with the pinned CLI.
+/// ci/jobs/cli-syntax.sh, which runs `anthology-dev smoke cli-syntax skill-packs` with the pinned
+/// CLI and the built `anthology` binary (skill-packs runs `anthology skills` against it).
 #[test]
 fn the_cli_syntax_job_runs_the_rust_smoke() {
     let run = run_text(&ci_job("cli-syntax"));
@@ -193,7 +194,7 @@ fn the_cli_syntax_job_runs_the_rust_smoke() {
     let script = staged("ci/jobs/cli-syntax.sh");
     assert!(
         script.contains(
-            r#"exec "$dev" smoke --claude ci/claude-code/node_modules/.bin/claude cli-syntax"#
+            r#"exec "$dev" smoke --claude ci/claude-code/node_modules/.bin/claude --anthology-bin "$bin" cli-syntax skill-packs"#
         ),
         "ci/jobs/cli-syntax.sh"
     );
