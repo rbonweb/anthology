@@ -226,21 +226,25 @@ pub fn write_setting(repo: &Path, key: &str, value: Value) -> Result<bool, Strin
     let text = json::dumps(&Value::Object(map), &opts) + "\n";
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let temp = dir.join(format!(".anthology.json.{}.tmp", std::process::id()));
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    // The name is predictable, so a repo can have a file or a link there: when the open fails,
+    // what stands at the name is not ours and stays. Only a temp file we made is removed.
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(failed)?;
     let written = (|| {
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         out.write_all(text.as_bytes())?;
         if let Some(mode) = mode {
             out.set_permissions(mode)?;
         }
-        drop(out);
         fs::rename(&temp, &file)
     })();
+    drop(out);
     written.map_err(|e| {
         let _ = fs::remove_file(&temp);
-        format!("{}: {e}", file.display())
+        failed(e)
     })?;
     Ok(true)
 }
