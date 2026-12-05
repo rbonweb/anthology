@@ -1279,6 +1279,15 @@ mod grant_tests {
         );
     }
 
+    // The local default of the smoke ceiling is the dispatch default in evals.yml, so a local run
+    // and the weekly one spend the same.
+    #[test]
+    fn the_runner_smoke_ceiling_defaults_to_the_workflow_default() {
+        let text = repo::read("scripts/run-evals.sh");
+        assert!(Regex::new(r"(?m)^SMOKE_TOTAL=20$").unwrap().is_match(&text));
+        assert!(text.contains("(default 20)"));
+    }
+
     // A gated tool needs the case entry AND an operator grant; the grant is path-limited.
     #[test]
     fn test_plain_write_tools_have_a_narrow_operator_grant() {
