@@ -14,6 +14,10 @@ pub const PROFILE_ROOTS: [&str; 4] = [
     ".config/chromium",
 ];
 
+/// Home-relative folders that hold the helper's OpenCode key (rule G7). Matched as whole path
+/// components, with no channel suffix: `.config/anthology-helperx` is another folder.
+pub const KEY_ROOTS: [&str; 1] = [".config/anthology-helper"];
+
 /// The channel suffixes tried after a profile-root prefix (`guard_rules._PREFIX_VARIANTS`).
 pub const PREFIX_VARIANTS: [&str; 6] = ["", "-beta", "-unstable", "-dev", "-stable", "-canary"];
 
@@ -69,5 +73,12 @@ mod tests {
             assert!(!root.starts_with('/') && !root.ends_with('/'), "{root}");
         }
         assert_eq!(PREFIX_VARIANTS[0], "");
+    }
+
+    #[test]
+    fn the_key_roots_are_relative() {
+        for root in KEY_ROOTS {
+            assert!(!root.starts_with('/') && !root.ends_with('/'), "{root}");
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! The rules G1 to G6 (GD1): guard_rules.py `MESSAGES`, `_g1` .. `_g6` and their helpers.
+//! The rules G1 to G7 (GD1; G7 is Rust-only: the helper key folder): guard_rules.py `MESSAGES`, `_g1` .. `_g6` and their helpers.
 //!
 //! Each rule module holds one predicate and the tables it reads. The predicates take what
 //! `check` (GC-6 order) hands them: an [`anthology_shell::Entry`] for G1 to G4, the tool name
@@ -12,6 +12,7 @@ pub mod g3;
 pub mod g4;
 pub mod g5;
 pub mod g6;
+pub mod g7;
 
 /// A rule of the guard (GC-6).
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -22,13 +23,22 @@ pub enum Rule {
     G4,
     G5,
     G6,
+    G7,
 }
 
 impl Rule {
     /// Every rule, in id order.
-    pub const ALL: [Rule; 6] = [Rule::G1, Rule::G2, Rule::G3, Rule::G4, Rule::G5, Rule::G6];
+    pub const ALL: [Rule; 7] = [
+        Rule::G1,
+        Rule::G2,
+        Rule::G3,
+        Rule::G4,
+        Rule::G5,
+        Rule::G6,
+        Rule::G7,
+    ];
 
-    /// `"G1"` .. `"G6"`.
+    /// `"G1"` .. `"G7"`.
     pub fn id(self) -> &'static str {
         match self {
             Rule::G1 => "G1",
@@ -37,6 +47,7 @@ impl Rule {
             Rule::G4 => "G4",
             Rule::G5 => "G5",
             Rule::G6 => "G6",
+            Rule::G7 => "G7",
         }
     }
 
@@ -49,6 +60,9 @@ impl Rule {
             Rule::G4 => "agent-browser is not used here; use the BrowserOS Neo MCP tools",
             Rule::G5 => "use the BrowserOS Neo MCP tools",
             Rule::G6 => "memory is committed to the repo; never store secrets there",
+            Rule::G7 => {
+                "the helper key folder ~/.config/anthology-helper is off-limits; anthology helper reads it itself"
+            }
         }
     }
 }
