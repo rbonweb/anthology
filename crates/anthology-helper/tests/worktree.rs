@@ -144,6 +144,69 @@ fn discard_removes_a_folder_whose_git_file_the_worker_rewrote() {
     assert!(!git(dir.path(), &["worktree", "list"]).contains("helper-"));
 }
 
+fn admin_dir(repo: &Path, attempt: u32) -> std::path::PathBuf {
+    repo.join(format!(".git/worktrees/helper-{RUN}-a{attempt}"))
+}
+
+#[test]
+fn discard_drops_only_its_own_entry_when_git_refuses() {
+    let (dir, env) = repo();
+    let mine = create(&env, dir.path(), RUN, 1, "main").unwrap();
+    let other = create(&env, dir.path(), RUN, 2, "main").unwrap();
+    // Another worktree whose folder is gone: prunable, and not ours to touch.
+    std::fs::remove_dir_all(&other.path).unwrap();
+    // A rewritten `.git` file makes `git worktree remove` refuse.
+    std::fs::write(mine.path.join(".git"), "gitdir: ./evil\n").unwrap();
+
+    discard(&env, dir.path(), &mine.path, &mine.branch).unwrap();
+    assert!(!mine.path.exists());
+    assert!(!admin_dir(dir.path(), 1).exists());
+    assert!(
+        admin_dir(dir.path(), 2).is_dir(),
+        "the other entry was pruned"
+    );
+    assert!(git(dir.path(), &["worktree", "list"]).contains("helper-20261205T010203-7-abcd-a2"));
+    assert_eq!(
+        git(dir.path(), &["branch", "--list", &mine.branch]).trim(),
+        ""
+    );
+    assert!(git(dir.path(), &["branch", "--list", &other.branch]).contains(&other.branch));
+}
+
+#[test]
+fn discard_of_a_missing_folder_still_removes_its_branch_and_entry() {
+    let (dir, env) = repo();
+    let wt = create(&env, dir.path(), RUN, 1, "main").unwrap();
+    std::fs::remove_dir_all(&wt.path).unwrap();
+    discard(&env, dir.path(), &wt.path, &wt.branch).unwrap();
+    assert!(!admin_dir(dir.path(), 1).exists());
+    assert_eq!(
+        git(dir.path(), &["branch", "--list", &wt.branch]).trim(),
+        ""
+    );
+    assert!(!git(dir.path(), &["worktree", "list"]).contains("helper-"));
+}
+
+#[test]
+fn discard_works_when_the_claude_folder_is_a_link() {
+    let (dir, env) = repo();
+    std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join(".claude")).unwrap();
+    let wt = create(&env, dir.path(), RUN, 1, "main").unwrap();
+    discard(&env, dir.path(), &wt.path, &wt.branch).unwrap();
+    assert!(!wt.path.exists());
+}
+
+#[test]
+fn discard_refuses_a_link_named_like_a_helper_folder() {
+    let (dir, env) = repo();
+    let wt = create(&env, dir.path(), RUN, 1, "main").unwrap();
+    let link = dir.path().join(".claude/worktrees/helper-link");
+    std::os::unix::fs::symlink(&wt.path, &link).unwrap();
+    assert!(discard(&env, dir.path(), &link, &wt.branch).is_err());
+    assert!(wt.path.is_dir());
+}
+
 #[test]
 fn a_run_id_reads_date_time_pid_and_four_hex_digits() {
     // 2000-02-29 01:01:01 UTC, a leap day.

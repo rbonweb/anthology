@@ -114,6 +114,15 @@ pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), Stri
     Ok(())
 }
 
+/// Refuses a job folder whose group is root's: the container would run with group 0. The user
+/// check is in [`check_inputs`].
+pub fn check_gid(gid: u32) -> Result<(), String> {
+    if gid == 0 {
+        return Err("refused: the job folder belongs to the root group".to_string());
+    }
+    Ok(())
+}
+
 /// The real Docker. `env` is the whole environment `docker` gets.
 #[derive(Clone, Debug)]
 pub struct DockerTests {
@@ -158,7 +167,9 @@ impl DockerTests {
         let Ok(meta) = folder.metadata() else {
             return failed("the job folder cannot be read".to_string());
         };
-        if let Err(why) = check_inputs(&folder, spec, meta.uid()) {
+        if let Err(why) =
+            check_inputs(&folder, spec, meta.uid()).and_then(|()| check_gid(meta.gid()))
+        {
             return failed(why);
         }
         let name = container_name();

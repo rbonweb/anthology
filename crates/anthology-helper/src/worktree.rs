@@ -200,13 +200,16 @@ pub fn create(
     })
 }
 
-/// Removes the worktree folder (whatever the worker left in it) and then its branch.
+/// Removes the worktree folder (whatever the worker left in it), its entry in the repo's
+/// `.git/worktrees`, and then its branch.
 ///
 /// It refuses unless `path` is, once resolved, a folder named `helper-*` directly inside
-/// `<repo>/.claude/worktrees`, `branch` starts with `helper/`, and git lists `path` as checked out
-/// on `branch`. Git runs in `repo`, never in the folder. A worker may have rewritten the folder's
-/// `.git` file, and git then refuses to remove it even with `--force`: the folder is then deleted
-/// directly and the stale entry pruned.
+/// `<repo>/.claude/worktrees` (and not a link), `branch` starts with `helper/`, and git lists
+/// `path` as checked out on `branch`. Git runs in `repo`, never in the folder. A worker may have
+/// rewritten the folder's `.git` file, and git then refuses to remove it even with `--force`; and
+/// the folder may be gone already. In both cases the folder is deleted directly, and only the
+/// entry of this worktree (the one whose `gitdir` file names `<path>/.git`) is deleted from
+/// `.git/worktrees`: `git worktree prune` would also drop the entries of other worktrees.
 pub fn discard(env: &Env, repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
     if !branch.starts_with("helper/") {
         return Err("refused: only a helper/ branch is deleted".to_string());
@@ -214,16 +217,26 @@ pub fn discard(env: &Env, repo: &Path, path: &Path, branch: &str) -> Result<(), 
     let repo = repo
         .canonicalize()
         .map_err(|e| format!("the repo folder is missing: {e}"))?;
-    let path = path
+    let base = repo
+        .join(".claude")
+        .join("worktrees")
         .canonicalize()
-        .map_err(|e| format!("the worktree folder is missing: {e}"))?;
+        .map_err(|e| format!("the worktrees folder is missing: {e}"))?;
+    let path = resolve(path).ok_or("the worktree folder has no existing parent")?;
     let named = path
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with("helper-"));
-    if !named || path.parent() != Some(repo.join(".claude").join("worktrees").as_path()) {
+    if !named || path.parent() != Some(base.as_path()) {
         return Err("refused: not a helper worktree folder of this repo".to_string());
     }
+    let present = match path.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err("refused: the worktree folder is a link".to_string());
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
     let env = git_env(env);
     let list = git(&env, &repo, &["worktree", "list", "--porcelain"])?;
     if !lists_branch(&String::from_utf8_lossy(&list.stdout), &path, branch) {
@@ -233,12 +246,48 @@ pub fn discard(env: &Env, repo: &Path, path: &Path, branch: &str) -> Result<(), 
     let path_arg = path
         .to_str()
         .ok_or("the worktree folder is not valid UTF-8")?;
-    if git(&env, &repo, &["worktree", "remove", "--force", path_arg]).is_err() {
-        std::fs::remove_dir_all(&path)
-            .map_err(|e| format!("could not remove the worktree folder: {e}"))?;
-        git(&env, &repo, &["worktree", "prune"])?;
+    let removed = present && git(&env, &repo, &["worktree", "remove", "--force", path_arg]).is_ok();
+    if !removed {
+        if present {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| format!("could not remove the worktree folder: {e}"))?;
+        }
+        remove_entry(&env, &repo, &path)?;
     }
     git(&env, &repo, &["branch", "-D", branch])?;
+    Ok(())
+}
+
+/// `path` with its parent folder resolved (links and `..` followed) and its own name kept as it
+/// is, so a link named like a helper folder stays a link. `None` when the parent is missing.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+}
+
+/// Deletes the entry of the worktree at `path` from `<common git dir>/worktrees`: the one folder
+/// there whose `gitdir` file names `<path>/.git`. No such entry is not an error.
+fn remove_entry(env: &Env, repo: &Path, path: &Path) -> Result<(), String> {
+    let common = git(
+        env,
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = PathBuf::from(String::from_utf8_lossy(&common.stdout).trim());
+    let Ok(entries) = std::fs::read_dir(common.join("worktrees")) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path().join("gitdir")) else {
+            continue;
+        };
+        let names_path = Path::new(text.trim_end_matches('\n'))
+            .parent()
+            .is_some_and(|dir| dir == path || resolve(dir).as_deref() == Some(path));
+        if names_path {
+            return std::fs::remove_dir_all(entry.path())
+                .map_err(|e| format!("could not remove the worktree's git entry: {e}"));
+        }
+    }
     Ok(())
 }
 
@@ -250,7 +299,7 @@ fn lists_branch(porcelain: &str, path: &Path, branch: &str) -> bool {
         let mut on = None;
         for line in entry.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
-                listed = Path::new(p).canonicalize().ok();
+                listed = resolve(Path::new(p));
             } else if let Some(b) = line.strip_prefix("branch ") {
                 on = Some(b);
             }
