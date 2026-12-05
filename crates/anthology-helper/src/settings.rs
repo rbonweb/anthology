@@ -5,11 +5,10 @@
 //! carries the endpoint, the model ids, the empty overrides and the tool rules, and it is deleted
 //! when the run ends. The key is never in it: `apiKeyHelper` names a script that prints it.
 
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use anthology_core::fsx;
 use anthology_pycompat::json::{self, Map, Value};
 
 use crate::engine::EngineJob;
@@ -45,6 +44,15 @@ pub const EMPTIED_VARS: &[&str] = &[
     "ANTHROPIC_IDENTITY_TOKEN",
     "ANTHROPIC_IDENTITY_TOKEN_FILE",
     "ANTHROPIC_CUSTOM_HEADERS",
+    // Not credentials: the ways a user's own settings could route or inspect the run's traffic
+    // (a proxy, an extra certificate authority, options for the Node runtime).
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "NODE_OPTIONS",
 ];
 
 /// Tools that are always off, whatever the filter says (ruling R4): the two names under which a
@@ -69,6 +77,37 @@ pub const ALWAYS_DISALLOWED: &[&str] = &[
     "Workflow",
 ];
 
+/// The places where Claude Code keeps its own configuration, below a `.claude` folder: a worker
+/// that could change them would widen the permissions of the next run, or run code in a hook.
+/// Not the whole `.claude` folder: write jobs work in `<repo>/.claude/worktrees/helper-*`, and a
+/// rule on `**/.claude/**` would deny the job folder itself (measured).
+const CLAUDE_CONFIG_PATHS: [&str; 7] = [
+    "settings.json",
+    "settings.local.json",
+    "hooks/**",
+    "commands/**",
+    "agents/**",
+    "skills/**",
+    "plugins/**",
+];
+
+/// Deny rules that keep a worker out of Claude Code's own configuration (see
+/// `CLAUDE_CONFIG_PATHS`), as a relative and as an absolute pattern, for reading and for editing,
+/// and out of the `.claude.json` login file.
+fn claude_config_deny() -> Vec<String> {
+    let mut rules = Vec::new();
+    for tool in ["Read", "Edit"] {
+        for prefix in ["**/.claude", "//**/.claude"] {
+            for path in CLAUDE_CONFIG_PATHS {
+                rules.push(format!("{tool}({prefix}/{path})"));
+            }
+        }
+        rules.push(format!("{tool}(**/.claude.json)"));
+        rules.push(format!("{tool}(//**/.claude.json)"));
+    }
+    rules
+}
+
 /// The model variables, all set to the run's model id.
 const MODEL_VARS: [&str; 5] = [
     "ANTHROPIC_MODEL",
@@ -89,18 +128,37 @@ fn union(items: &[String], more: &[&str]) -> Vec<String> {
     out
 }
 
-/// The tools the run must not have: the filter's own list, the always-disallowed tools, and
-/// `Skill` unless the filter allows a skill by name. (`--disable-slash-commands` stops skills
-/// from loading as well; the deny rule is the second lock, as measured: a brief that starts with
-/// `/skill-name` still expands without the flag.)
-pub fn disallowed_tools(filter: &Filter) -> Vec<String> {
-    let skill_allowed = filter
+/// Whether the filter allows a skill by name (`Skill(<name>)`, or `Skill`). One answer for the two
+/// places that depend on it: the bare `Skill` deny rule and `--disable-slash-commands`.
+pub fn skills_named(filter: &Filter) -> bool {
+    filter
         .allow_rules
         .iter()
-        .any(|r| r == "Skill" || r.starts_with("Skill("));
+        .any(|r| r == "Skill" || r.starts_with("Skill("))
+}
+
+/// Whether the filter allows any shell command (the test wrapper, as `Bash(<path>)`).
+fn shell_allowed(filter: &Filter) -> bool {
+    filter
+        .allow_rules
+        .iter()
+        .any(|r| r == "Bash" || r.starts_with("Bash("))
+}
+
+/// The tools the run must not have: the filter's own list, the always-disallowed tools, `Skill`
+/// unless a skill is named, and `Bash` when the filter allows no command.
+///
+/// With no skill named, `--disable-slash-commands` is the second lock, as measured: a brief that
+/// starts with `/skill-name` expands one without the flag. The `Bash` rule matters because rules
+/// from the user's own settings merge with ours: a user who allows `Bash` there (measured) would
+/// otherwise hand a job without tests a shell. A deny rule wins over every allow rule.
+pub fn disallowed_tools(filter: &Filter) -> Vec<String> {
     let mut extra: Vec<&str> = ALWAYS_DISALLOWED.to_vec();
-    if !skill_allowed {
+    if !skills_named(filter) {
         extra.push("Skill");
+    }
+    if !shell_allowed(filter) {
+        extra.push("Bash");
     }
     union(&filter.disallowed_tools, &extra)
 }
@@ -149,16 +207,16 @@ pub fn run_settings(job: &EngineJob) -> Value {
         env.insert(var.to_string(), text(value));
     }
 
-    let deny = union(
-        &job.filter.deny_rules,
-        &disallowed_tools(&job.filter)
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-    );
+    let config_rules = claude_config_deny();
+    let mut deny_more: Vec<&str> = config_rules.iter().map(String::as_str).collect();
+    let tools = disallowed_tools(&job.filter);
+    deny_more.extend(tools.iter().map(String::as_str));
+    let deny = union(&job.filter.deny_rules, &deny_more);
     let mut permissions = Map::new();
     permissions.insert("allow".to_string(), list(&job.filter.allow_rules));
     permissions.insert("deny".to_string(), list(&deny));
+    permissions.insert("defaultMode".to_string(), text("default"));
+    permissions.insert("disableBypassPermissionsMode".to_string(), text("disable"));
 
     let mut root = Map::new();
     root.insert(
@@ -170,20 +228,19 @@ pub fn run_settings(job: &EngineJob) -> Value {
     Value::Object(root)
 }
 
-/// Writes `v` to `<run_dir>/settings.json`, mode 0600 (also over a file that was wider).
+/// Writes `v` to `<run_dir>/settings.json`, mode 0600. An old file there is removed first (a link
+/// is removed, never followed), and the new file is created exclusively and without following a
+/// link, with its mode set at creation: it never holds the text with a wider mode.
 pub fn write_settings(run_dir: &Path, v: &Value) -> io::Result<PathBuf> {
     let path = run_dir.join("settings.json");
-    // No truncation at open: the mode is narrowed first, so a wider old file never holds new text.
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.set_len(0)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     let mut body = json::dumps(v, &json::INDENT2);
     body.push('\n');
-    file.write_all(body.as_bytes())?;
+    fsx::create_excl(&path, body.as_bytes(), 0o600, true)
+        .map_err(|e| io::Error::other(e.py_str()))?;
     Ok(path)
 }
