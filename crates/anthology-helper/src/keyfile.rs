@@ -22,7 +22,8 @@ pub fn key_dir(env: &Env) -> PathBuf {
     paths::home(env).join(".config").join("anthology-helper")
 }
 
-/// What a key file check found: where it is, and whether its folder is mode 700.
+/// What a key file check found: where it is, and whether its folder is mode 700. A check that
+/// returns this has refused every other folder mode, so `dir_mode_ok` is always true here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyFileInfo {
     pub path: PathBuf,
@@ -37,6 +38,10 @@ pub enum KeyFileError {
     NotRegular,
     BadMode(u32),
     VarMissing(String),
+    /// The key folder is not mode 700; the mode found.
+    BadDirMode(u32),
+    /// The key file, the key folder, or a folder above it below the home folder is a link.
+    Link,
 }
 
 impl fmt::Display for KeyFileError {
@@ -55,6 +60,12 @@ impl fmt::Display for KeyFileError {
             KeyFileError::VarMissing(v) => {
                 write!(f, "the key file has no non-empty {v} line (or {v} is not a valid variable name)")
             }
+            KeyFileError::BadDirMode(m) => {
+                write!(f, "the key folder has mode {m:o}; it must be 700 (chmod 700 on it)")
+            }
+            KeyFileError::Link => f.write_str(
+                "the key file, the key folder or a folder above it (below your home folder) is a link; links are refused",
+            ),
         }
     }
 }
@@ -151,6 +162,42 @@ fn read_text(f: File) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// `symlink_metadata` of `p`, with a missing path as `Missing`, any other error as `NotRegular`
+/// and a link as `Link`.
+fn stat_no_follow(p: &Path) -> Result<fs::Metadata, KeyFileError> {
+    let meta = fs::symlink_metadata(p).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => KeyFileError::Missing,
+        _ => KeyFileError::NotRegular,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(KeyFileError::Link);
+    }
+    Ok(meta)
+}
+
+/// The key folder must be a real folder of mode 700, and so must each folder between the home
+/// folder and it (a link there is refused; their modes are not checked). The home folder itself
+/// may be reached through a link.
+fn check_dir(env: &Env) -> Result<PathBuf, KeyFileError> {
+    let dir = key_dir(env);
+    let mut p = paths::home(env);
+    for part in [".config", "anthology-helper"] {
+        p.push(part);
+        if !stat_no_follow(&p)?.file_type().is_dir() {
+            return Err(KeyFileError::NotRegular);
+        }
+    }
+    let mode = fs::symlink_metadata(&dir)
+        .map_err(|_| KeyFileError::NotRegular)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if mode != 0o700 {
+        return Err(KeyFileError::BadDirMode(mode));
+    }
+    Ok(dir)
+}
+
 /// Check the file and read the value. Every check of the module goes through here.
 fn load(env: &Env, file: &str, var: &str) -> Result<(KeyFileInfo, Secret), KeyFileError> {
     if !valid_file_name(file) {
@@ -159,12 +206,9 @@ fn load(env: &Env, file: &str, var: &str) -> Result<(KeyFileInfo, Secret), KeyFi
     if !valid_var(var) {
         return Err(KeyFileError::VarMissing(var.to_string()));
     }
-    let dir = key_dir(env);
+    let dir = check_dir(env)?;
     let path = dir.join(file);
-    let meta = fs::symlink_metadata(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => KeyFileError::Missing,
-        _ => KeyFileError::NotRegular,
-    })?;
+    let meta = stat_no_follow(&path)?;
     if !meta.file_type().is_file() {
         return Err(KeyFileError::NotRegular);
     }
@@ -182,14 +226,18 @@ fn load(env: &Env, file: &str, var: &str) -> Result<(KeyFileInfo, Secret), KeyFi
     let value = value_of(&text, var)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| KeyFileError::VarMissing(var.to_string()))?;
-    let dir_mode_ok = fs::symlink_metadata(&dir)
-        .map(|m| m.file_type().is_dir() && m.permissions().mode() & 0o7777 == 0o700)
-        .unwrap_or(false);
-    Ok((KeyFileInfo { path, dir_mode_ok }, Secret(value)))
+    Ok((
+        KeyFileInfo {
+            path,
+            dir_mode_ok: true,
+        },
+        Secret(value),
+    ))
 }
 
-/// Check that `<key folder>/<file>` is a regular file of mode 600 that holds a non-empty `var`
-/// line. The folder mode is reported, not enforced.
+/// Check that the key folder is a real folder of mode 700 (no link in the path below the home
+/// folder) and that `<key folder>/<file>` is a regular file of mode 600 (not a link) that holds a
+/// non-empty `var` line.
 pub fn check_key_file(env: &Env, file: &str, var: &str) -> Result<KeyFileInfo, KeyFileError> {
     load(env, file, var).map(|(info, _)| info)
 }

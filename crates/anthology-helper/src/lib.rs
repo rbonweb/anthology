@@ -7,6 +7,9 @@
 //!
 //! - [`pairing`]: the two endpoints and the pairing rule (no Claude model through Go).
 //! - [`config`]: the roles, the connections and the private `config.json`.
+//! - [`keyfile`]: the key folder `~/.config/anthology-helper/`, its mode and link checks, and the
+//!   redacted `Secret`.
+//! - [`scripts`]: the per-run `apiKeyHelper` script and the `run-tests` Docker wrapper.
 #![deny(unsafe_code)]
 
 pub mod config;

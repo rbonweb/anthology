@@ -91,6 +91,33 @@ fn the_key_helper_script_holds_no_value_and_has_private_modes() {
 }
 
 #[test]
+fn the_key_helper_exits_1_when_the_variable_is_missing_or_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let env = Env::default()
+        .with_os("HOME", home.path())
+        .with_os("CLAUDE_CONFIG_DIR", home.path().join(".claude"));
+    let key_path = home.path().join("k.env");
+    let c = canary();
+    let bodies = [
+        format!("OTHER={c}\n"),
+        format!("{VAR}=\n"),
+        format!("export {VAR}=\"\"\r\nOTHER={c}\r\n"),
+        format!("{VAR}=''\nX={c}"),
+        String::new(),
+    ];
+    for (i, body) in bodies.iter().enumerate() {
+        fs::write(&key_path, body).unwrap();
+        let script = write_key_helper(&env, &format!("miss{i}"), &key_path, VAR).unwrap();
+        let out = run(Command::new("sh").arg(&script));
+        assert_eq!(out.status.code(), Some(1), "form {i}");
+        assert!(out.stdout.is_empty(), "form {i}: stdout");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("missing or empty"), "form {i}: message");
+        assert!(!err.contains("canary"), "form {i}: value in message");
+    }
+}
+
+#[test]
 fn the_key_helper_refuses_odd_run_ids_and_variable_names() {
     let home = tempfile::tempdir().unwrap();
     let env = Env::default()
@@ -103,6 +130,8 @@ fn the_key_helper_refuses_odd_run_ids_and_variable_names() {
             "{id:?}"
         );
     }
+    assert!(write_key_helper(&env, "ok", Path::new("k.env"), VAR).is_err());
+    assert!(write_key_helper(&env, "ok", Path::new("../k.env"), VAR).is_err());
     for var in ["", "a b", "X'Y", "x"] {
         assert!(
             write_key_helper(&env, "ok", &key_path, var).is_err(),
@@ -117,6 +146,7 @@ struct Rig {
     folder: PathBuf,
     run_dir: PathBuf,
     argv: PathBuf,
+    envf: PathBuf,
     wrapper: PathBuf,
 }
 
@@ -128,11 +158,13 @@ fn rig(test_cmd: &str) -> Rig {
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir_all(&run_dir).unwrap();
     let argv = root.join("argv");
+    let envf = root.join("envout");
     let docker = root.join("docker");
     fs::write(
         &docker,
         format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {}\n",
+            "#!/bin/sh\nenv > {}\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {}\n",
+            sh_quote(&envf.to_string_lossy()),
             sh_quote(&argv.to_string_lossy())
         ),
     )
@@ -153,6 +185,7 @@ fn rig(test_cmd: &str) -> Rig {
         folder,
         run_dir,
         argv,
+        envf,
         wrapper,
     }
 }
@@ -282,6 +315,77 @@ fn the_wrapper_passes_no_socket_and_no_env() {
             "-k=name"
         ]
     );
+}
+
+#[test]
+fn the_wrapper_gives_docker_a_clean_environment() {
+    let r = rig("pytest -q");
+    let out = run(Command::new("sh")
+        .arg(&r.wrapper)
+        .current_dir(&r.folder)
+        .env("DOCKER_CONFIG", "/nowhere")
+        .env("DOCKER_HOST", "tcp://nowhere:1")
+        .env("DOCKER_CONTEXT", "x")
+        .env("ANTHROPIC_AUTH_TOKEN", "x")
+        .env("PATH", "/nowhere:/usr/bin:/bin")
+        .env("HOME", "/home/someone"));
+    assert_eq!(out.status.code(), Some(0));
+    let seen = fs::read_to_string(&r.envf).unwrap();
+    let names: Vec<&str> = seen
+        .lines()
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+        .collect();
+    for gone in [
+        "DOCKER_CONFIG",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "ANTHROPIC_AUTH_TOKEN",
+        "LC_ALL",
+    ] {
+        assert!(!names.contains(&gone), "{gone} reached docker");
+    }
+    assert!(seen.lines().any(|l| l == "PATH=/usr/bin:/bin"));
+    assert!(seen.lines().any(|l| l == "HOME=/home/someone"));
+}
+
+#[test]
+fn the_wrapper_keeps_flag_like_arguments_after_the_image() {
+    let r = rig("pytest -q");
+    let out = wrapper_in(&r, &r.folder, &["--privileged", "-v=x", "--"]);
+    assert_eq!(out.status.code(), Some(0));
+    let argv = fs::read_to_string(&r.argv).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    let image = args.iter().position(|a| *a == "rust:1.100-slim").unwrap();
+    for flag in ["--privileged", "-v=x", "--"] {
+        let at = args.iter().position(|a| *a == flag).unwrap();
+        assert!(at > image, "{flag} is before the image");
+        assert_eq!(args.iter().filter(|a| **a == flag).count(), 1, "{flag}");
+    }
+    assert_eq!(&args[image + 4..], ["sh", "--privileged", "-v=x", "--"]);
+}
+
+#[test]
+fn the_wrapper_is_refused_for_an_odd_image_folder_or_docker_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let docker = root.join("docker");
+    let good = root.join("good");
+    fs::create_dir(&good).unwrap();
+    let make = |folder: &Path, docker: &Path, image: &str| {
+        write_test_wrapper(&root, folder, docker, image, "pytest", 1, 1)
+    };
+    assert!(make(&good, &docker, "rust:1.100-slim").is_ok());
+    assert!(make(&good, &docker, "ghcr.io/a/b@sha256:ab12").is_ok());
+    for image in ["", "-v", "--privileged", "a b", "x;y", "a'b", "a\nb", "a$b"] {
+        assert!(make(&good, &docker, image).is_err(), "{image:?}");
+    }
+    assert!(make(&good, Path::new("docker"), "rust").is_err());
+    assert!(make(Path::new("/"), &docker, "rust").is_err());
+    for odd in ["a:b", "a,b"] {
+        let f = root.join(odd);
+        fs::create_dir(&f).unwrap();
+        assert!(make(&f, &docker, "rust").is_err(), "{odd}");
+    }
 }
 
 #[test]
