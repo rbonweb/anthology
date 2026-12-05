@@ -124,6 +124,7 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
      also set `attribution` (the repo's value wins in this repo; setup only reads that file); show them. Print `user_scope`
      verbatim: setup does not touch your user-wide settings for this, and you can set the same key there
      by hand.
+   - **Project rules and agent choice:** `project_rules.files` are the files every Anthology agent reads first in this repo, before any skill or Anthology knowledge (Anthology's safety rules still hold). Ask whether the project has another overrides document to add (pass each with `--rules <path>`; the default place for a new one is `project_rules.default_path`) and which agents to use: Anthology's (default), the project's own (`--agents project`), or per job (edit `agents` in `.claude/anthology.json` by hand). Say that `.claude/anthology.json` is committed and counts only in a repo approved here. `CLAUDE.md` is always read first and is not passed. `--rules` writes the whole `rules` list, which replaces the default file, so pass every file that should count, including ones `project_rules.rules` already lists (`null` there means the default is in use). Agents that work in a worktree read the rules from their own worktree, so the rules files and `.claude/anthology.json` must be committed to reach them: say so, and that a file left uncommitted reaches only agents that work in the main folder. If `project_rules` is missing (no repo), or the user skips approval, say nothing about it: rules and the agent choice count only in an approved repo.
    - **personal memory:** the folder `memory.personal_dir` is created (private to the user).
    - **old memory notes:** if `memory.legacy_notes` is not empty, these are notes Claude Code's auto memory
      saved for this folder before Anthology. With the user's yes, each note is **copied** (never moved
@@ -146,14 +147,20 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    `repos_below`. Add `--move-old-notes` if the user said yes to moving the old notes (it cannot be
    combined with `--skip-approve`); add nothing if they said no. Add `--skip-approve` if the user does not want this repo
    approved: then the repo's settings are not changed either. Add
-   `--remove-subagent-model` only if the user said yes to removing `CLAUDE_CODE_SUBAGENT_MODEL`. If it reports that
+   `--remove-subagent-model` only if the user said yes to removing `CLAUDE_CODE_SUBAGENT_MODEL`. Add
+   `--rules <path>` once per rules file and `--agents anthology|project` only for what the user chose in
+   the project rules question (neither can be combined with `--skip-approve`); add nothing if they changed
+   nothing. If it reports that
    settings.json changed since the preview, run the preview again and ask again.
 6. Report the result: what changed (`subagent_model.removed` says whether `CLAUDE_CODE_SUBAGENT_MODEL`
    was removed), any `warnings`, and `memory.approve_error` if present (the repo is
    still approved; say which file was refused). `memory.auto_memory` says whether the repo's
    `.claude/settings.json` was changed (`changed`) or why not (`skipped`); when it was, tell the user to
    commit it, and show its `notes` (attribution keys left as the user had them, and a user-wide `attribution`). `memory.migrated` lists the old notes copied into the repo (`repo`) and into personal memory
-   (`personal`), by the names they now have. If `memory.blocked` is not empty, list each `file` with its
+   (`personal`), by the names they now have. If `project_rules` is in the result, `changed` says whether
+   `.claude/anthology.json` was written and `skipped` says why not (nothing was written); when it was
+   written, tell the user to commit it together with every rules file, so worktree agents read them.
+   If `memory.blocked` is not empty, list each `file` with its
    `reason`: those notes were not moved. If `memory.originals` is set, show it: the old notes were left in
    place, never deleted, and are no longer loaded. If `CLAUDE_CODE_SUBAGENT_MODEL` was
    removed, say that if session start still warns about it after the restart, it is also set somewhere
