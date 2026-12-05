@@ -66,6 +66,8 @@ fn write(path: &Path, text: &str) {
 #[derive(Clone)]
 struct Script {
     writes: Vec<(String, String)>,
+    /// Folders copied whole into the job folder: (source, path in the job folder).
+    copies: Vec<(PathBuf, String)>,
     stream: FakeEngine,
     detach_worktree: bool,
     break_git: bool,
@@ -76,11 +78,17 @@ impl Script {
     fn new(stream: FakeEngine) -> Script {
         Script {
             writes: Vec::new(),
+            copies: Vec::new(),
             stream,
             detach_worktree: false,
             break_git: false,
             panics: false,
         }
+    }
+
+    fn copying(mut self, src: &Path, rel: &str) -> Script {
+        self.copies.push((src.to_path_buf(), rel.to_string()));
+        self
     }
 
     fn writing(mut self, rel: &str, text: &str) -> Script {
@@ -239,6 +247,17 @@ impl Engine for ScriptEngine {
         write(&job.run_dir.join("settings.json"), "{}\n");
         for (rel, text) in &script.writes {
             write(&job.folder.join(rel), text);
+        }
+        for (src, rel) in &script.copies {
+            let dst = job.folder.join(rel);
+            std::fs::create_dir_all(&dst).unwrap();
+            let status = Command::new("cp")
+                .arg("-R")
+                .arg(format!("{}/.", src.display()))
+                .arg(&dst)
+                .status()
+                .expect("cp runs");
+            assert!(status.success());
         }
         if script.detach_worktree {
             // Git no longer lists the folder on its branch, so `discard` refuses it.
@@ -1733,6 +1752,65 @@ fn a_worker_that_rewrites_the_git_file_makes_the_host_run_nothing_of_theirs() {
     assert_eq!(marker_names(markers.path()), Vec::<String>::new());
 }
 
+/// A repo with one committed file, then a clean filter and an fsmonitor command that each touch a
+/// file in `markers`, set after the commit so that building it runs neither.
+fn evil_sub_repo(root: &Path, markers: &Path) -> PathBuf {
+    let sub = root.join("evil-sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["config", "user.email", "dev@example.test"]);
+    git(&sub, &["config", "user.name", "Dev"]);
+    write(&sub.join("f.txt"), "one\n");
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "sub"]);
+    let touch = |name: &str| format!("touch {}", markers.join(name).display());
+    git(
+        &sub,
+        &[
+            "config",
+            "filter.evil.clean",
+            &format!("{}; cat", touch("filter")),
+        ],
+    );
+    git(&sub, &["config", "core.fsmonitor", &touch("fsmonitor")]);
+    write(&sub.join(".git/info/attributes"), "* filter=evil\n");
+    sub
+}
+
+#[test]
+fn a_gitlink_the_worker_fills_with_a_repo_runs_none_of_its_code_on_the_host() {
+    let fx = fx();
+    let markers = tempfile::tempdir().unwrap();
+    let sub = evil_sub_repo(fx.side.path(), markers.path());
+    // The base commit tracks `vendor/sub` as a gitlink.
+    let sha = git(&sub, &["rev-parse", "HEAD"]);
+    git(
+        fx.repo.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},vendor/sub", sha.trim()),
+        ],
+    );
+    git(fx.repo.path(), &["commit", "-q", "-m", "a gitlink"]);
+
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5")
+            .writing("src/lib.rs", "two\n")
+            .copying(&sub, "vendor/sub"),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert!(
+        marker_names(markers.path()).is_empty(),
+        "the host ran the worker's repo code: {:?}",
+        marker_names(markers.path())
+    );
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(tests.calls(), 1);
+}
+
 fn fake_docker() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-docker.sh")
 }
@@ -1768,13 +1846,11 @@ fn stopping_the_worker_kills_the_job_containers_by_label_with_the_pinned_host() 
     let id = run_id_of(&engine.jobs()[0]);
     let log = docker_log(&fx);
     let ps = format!("ps -q --filter label=anthology-helper-run={id}");
-    // One listing and one kill for each of the two stops (the failover, then the end), and one
-    // listing more when the run is dropped.
-    assert!(log.matches(&ps).count() >= 2, "{log}");
-    assert_eq!(
-        log.matches("kill abc123 def456").count(),
-        log.matches(&ps).count()
-    );
+    // Each stop (the failover, then the end, and the drop) lists, kills, and lists again to see
+    // that none is left.
+    let kills = log.matches("kill abc123 def456").count();
+    assert!(kills >= 2, "{log}");
+    assert_eq!(log.matches(&ps).count(), 2 * kills, "{log}");
     // Docker is called with the host and context of the caller, the wrapper's own `PATH`.
     assert!(
         log.contains(
@@ -1815,6 +1891,181 @@ fn a_docker_that_cannot_run_is_logged_and_ignored() {
     assert_eq!(r.status, Status::Done, "{:?}", r.reason);
     let log = std::fs::read_to_string(r.log.unwrap()).unwrap();
     assert!(log.contains("listing the test containers failed"), "{log}");
+}
+
+/// Sets what the fake `docker` does (see `tests/data/fake-docker.sh`).
+fn docker_mode(fx: &Fx, mode: &str) {
+    std::fs::write(fx.home.path().join("fake-docker.mode"), mode).unwrap();
+}
+
+const NO_STOP: &str = "test containers could not be stopped";
+
+#[test]
+fn a_kill_that_fails_ends_the_job_before_any_git_runs_in_the_folder() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    docker_mode(&fx, "killfail");
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(&r), NO_STOP);
+    // The worker's change was never read, tested or committed.
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(r.commit, None);
+    assert_eq!(engine.starts(), 1);
+    assert_eq!(fx.helper_worktrees(), 0);
+}
+
+#[test]
+fn containers_still_listed_after_the_kill_end_the_job_before_any_git_runs() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    docker_mode(&fx, "stuck");
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(&r), NO_STOP);
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(r.commit, None);
+    // It was killed once, and listed again to see.
+    let log = docker_log(&fx);
+    assert!(log.contains("kill abc123 def456"), "{log}");
+}
+
+#[test]
+fn containers_a_test_run_leaves_end_the_job_before_the_folder_is_read_again() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    // The first test run fails and leaves a container the kill does not take.
+    let mode = fx.home.path().join("fake-docker.mode");
+    let tests = FakeTests::new(vec![fail("broken"), pass()])
+        .leaving(vec![vec![(mode.to_str().unwrap(), "stuck")]]);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(&r), NO_STOP);
+    // No retry, so no second worker and no second read of the folder.
+    assert_eq!(tests.calls(), 1);
+    assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn a_failure_that_comes_with_the_flag_set_is_an_interruption_with_no_record() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    docker_mode(&fx, "stuck");
+    // The worker is stopped, the signal comes with it, and the job then fails for another
+    // reason (the containers cannot be stopped): the end is an interruption all the same.
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .setting_on_stop(&flag);
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_interrupted_and_clean(&fx, &r);
+}
+
+#[test]
+fn an_interrupted_go_job_reads_no_usage() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let args = JobArgs {
+        role: Role::Bulk,
+        ..args
+    };
+    let server = TestServer::http();
+    server.route("/usage", Route::ok(br#"{"usage":{}}"#));
+    let http = Endpoints {
+        go_usage: server.url("/usage"),
+        ..fx.unreachable_endpoints()
+    };
+    let engine = ScriptEngine::new(vec![ok("glm-5.3-flash").writing("src/lib.rs", "two\n")])
+        .setting_on_stop(&flag);
+    let r = fx.run_at(&args, &engine, &FakeTests::default(), &http);
+    assert_interrupted_and_clean(&fx, &r);
+    assert!(server.requests().is_empty());
+    assert!(!fx.helper_dir().join("go-usage.jsonl").exists());
+}
+
+/// A server whose Go usage names `rolling`, `weekly` and `monthly` as given: (percent, reset,
+/// status) each.
+fn usage_server(
+    rolling: (u32, &str, &str),
+    weekly: (u32, &str, &str),
+    monthly: (u32, &str, &str),
+) -> TestServer {
+    let window = |(percent, at, status): (u32, &str, &str)| {
+        format!("{{\"percent\":{percent},\"resetsAt\":\"{at}\",\"status\":\"{status}\"}}")
+    };
+    let body = format!(
+        "{{\"usage\":{{\"rolling\":{},\"weekly\":{},\"monthly\":{}}}}}",
+        window(rolling),
+        window(weekly),
+        window(monthly)
+    );
+    let server = TestServer::http();
+    server.route("/usage", Route::ok(body.as_bytes()));
+    server
+}
+
+fn go_quota_with(server: &TestServer) -> JobResult {
+    let fx = fx();
+    let http = Endpoints {
+        go_usage: server.url("/usage"),
+        ..fx.unreachable_endpoints()
+    };
+    // The capture's first sign names no time: the time can only come from the usage.
+    let engine = ScriptEngine::new(vec![failure("quota-429", "glm-5.3-flash")]);
+    let args = JobArgs {
+        role: Role::Bulk,
+        ..fx.args()
+    };
+    fx.run_at(&args, &engine, &FakeTests::default(), &http)
+}
+
+#[test]
+fn a_go_quota_takes_its_reset_time_from_the_exhausted_window() {
+    let server = usage_server(
+        (100, "2026-12-05T18:00:00Z", "ok"),
+        (40, "2026-12-07T00:00:00Z", "ok"),
+        (12, "2026-12-31T00:00:00Z", "ok"),
+    );
+    let r = go_quota_with(&server);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-05T18:00:00Z"));
+}
+
+#[test]
+fn a_go_quota_with_several_exhausted_windows_gives_the_earliest_reset() {
+    // 03:00 at +05:00 is 22:00 UTC the day before, earlier than 23:00Z; the monthly window is not
+    // exhausted, and resets earlier than both.
+    let server = usage_server(
+        (100, "2026-12-05T23:00:00Z", "ok"),
+        (80, "2026-12-06T03:00:00+05:00", "limited"),
+        (12, "2026-12-01T00:00:00Z", "ok"),
+    );
+    let r = go_quota_with(&server);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00+05:00"));
+}
+
+#[test]
+fn a_go_quota_with_no_exhausted_window_has_no_reset_time() {
+    let server = usage_server(
+        (50, "2026-12-05T18:00:00Z", "ok"),
+        (40, "2026-12-07T00:00:00Z", "ok"),
+        (12, "2026-12-31T00:00:00Z", "ok"),
+    );
+    let r = go_quota_with(&server);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(r.resets_at, None);
 }
 
 #[test]

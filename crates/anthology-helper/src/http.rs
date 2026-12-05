@@ -86,6 +86,29 @@ pub struct GoUsage {
     pub rolling_pct: Option<f64>,
     pub weekly_pct: Option<f64>,
     pub monthly_pct: Option<f64>,
+    /// Each window the reply names, with its reset time and status as the service wrote them.
+    pub windows: Vec<GoWindow>,
+}
+
+/// One window of the Go usage reply: `usage.<name>.{percent, resetsAt, status}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoWindow {
+    /// `rolling`, `weekly` or `monthly`.
+    pub name: &'static str,
+    pub percent: Option<f64>,
+    pub resets_at: Option<String>,
+    pub status: Option<String>,
+}
+
+impl GoWindow {
+    /// Is the window used up: at 100 percent or more, or in a status other than `ok`?
+    pub fn exhausted(&self) -> bool {
+        self.percent.is_some_and(|p| p >= 100.0)
+            || self
+                .status
+                .as_deref()
+                .is_some_and(|s| !s.eq_ignore_ascii_case("ok"))
+    }
 }
 
 /// A reply: its status, its body text (empty when it was not read) and its `retry-after` header.
@@ -332,10 +355,24 @@ pub fn go_usage(ep: &Endpoints, key: &Secret) -> Result<GoUsage, String> {
         .and_then(|o| o.get("usage"))
         .and_then(Value::as_object)
         .ok_or("Go usage reply has no usage object")?;
+    let windows = ["rolling", "weekly", "monthly"]
+        .into_iter()
+        .filter_map(|name| {
+            let window = usage.get(name)?.as_object()?;
+            let text = |key: &str| window.get(key).and_then(Value::as_str).map(str::to_string);
+            Some(GoWindow {
+                name,
+                percent: percent(usage, name),
+                resets_at: text("resetsAt"),
+                status: text("status"),
+            })
+        })
+        .collect();
     Ok(GoUsage {
         rolling_pct: percent(usage, "rolling"),
         weekly_pct: percent(usage, "weekly"),
         monthly_pct: percent(usage, "monthly"),
+        windows,
     })
 }
 

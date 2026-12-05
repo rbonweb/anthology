@@ -247,6 +247,50 @@ fn usage_reads_the_three_windows() {
 }
 
 #[test]
+fn usage_keeps_each_windows_reset_time_and_status() {
+    let server = TestServer::http();
+    server.route(
+        USAGE,
+        Route::ok(
+            br#"{"usage":{
+                "monthly":{"percent":12,"resetsAt":"2026-12-31T00:00:00Z","status":"ok"},
+                "rolling":{"percent":100,"resetsAt":"2026-12-05T18:00:00Z","status":"limited"},
+                "weekly":{"percent":33.5,"status":"ok"}}}"#,
+        ),
+    );
+    let u = go_usage(&endpoints(&server), &key(KEY)).expect("usage");
+    let by_name = |n: &str| u.windows.iter().find(|w| w.name == n).expect(n).clone();
+    let rolling = by_name("rolling");
+    assert_eq!(rolling.resets_at.as_deref(), Some("2026-12-05T18:00:00Z"));
+    assert_eq!(rolling.status.as_deref(), Some("limited"));
+    assert!(rolling.exhausted());
+    assert!(!by_name("monthly").exhausted());
+    // A window with no reset time keeps none.
+    assert_eq!(by_name("weekly").resets_at, None);
+    assert!(!by_name("weekly").exhausted());
+    // A window the reply does not name is not listed.
+    assert_eq!(u.windows.len(), 3);
+}
+
+#[test]
+fn a_window_is_exhausted_at_100_percent_or_in_a_status_that_is_not_ok() {
+    let at = |percent: Option<f64>, status: Option<&str>| {
+        anthology_helper::http::GoWindow {
+            name: "rolling",
+            percent,
+            resets_at: None,
+            status: status.map(str::to_string),
+        }
+        .exhausted()
+    };
+    assert!(at(Some(100.0), Some("ok")));
+    assert!(at(Some(120.0), None));
+    assert!(at(Some(10.0), Some("exceeded")));
+    assert!(!at(Some(99.0), Some("OK")));
+    assert!(!at(None, None));
+}
+
+#[test]
 fn a_missing_window_is_none() {
     let server = TestServer::http();
     server.route(

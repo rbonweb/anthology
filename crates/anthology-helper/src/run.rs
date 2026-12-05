@@ -51,8 +51,27 @@ const SHOWN_VIOLATIONS: usize = 5;
 const WORKER_TEXT_CHARS: usize = 200;
 /// How long one `docker ps` or `docker kill` of ours may take.
 const DOCKER_CALL: Duration = Duration::from_secs(20);
+/// How long the output of a `docker` call that has ended is waited for.
+const DOCKER_READ: Duration = Duration::from_secs(5);
 /// How often a wait for the worker looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// Why a `docker` call of ours gave no answer.
+enum DockerError {
+    /// The program could not be started: no container can have been started through it.
+    NotStarted(String),
+    /// It started and failed, ran too long, or its output did not come.
+    Failed(String),
+}
+
+impl std::fmt::Display for DockerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DockerError::NotStarted(e) => write!(f, "cannot start docker: {e}"),
+            DockerError::Failed(e) => f.write_str(e),
+        }
+    }
+}
 
 /// A running worker that is stopped as soon as the cancel flag is set: its waits are cut into
 /// short turns, and the flag is read between them. The window the caller gave still counts as a
@@ -677,9 +696,13 @@ impl<'a, 'd> Run<'a, 'd> {
         let wt = worktree::create(self.env(), self.repo, &self.run_id, number, &self.args.base)
             .map_err(|e| Stop::unavailable(format!("cannot create the worktree: {e}")))?;
         let path = wt.path.clone();
-        // The worker has not run yet: this is the file git wrote.
-        self.git_pointer = fs::read(path.join(".git")).unwrap_or_default();
+        // The worktree is the run's from here: a failure below discards it.
         self.wt = Some(wt);
+        // The worker has not run yet: this is the file git wrote. If it cannot be read, nothing
+        // later could be checked against it.
+        self.git_pointer = fs::read(path.join(".git")).map_err(|e| {
+            Stop::failed(format!("cannot read the .git file of the job folder: {e}"))
+        })?;
         Ok(path)
     }
 
@@ -687,8 +710,11 @@ impl<'a, 'd> Run<'a, 'd> {
     /// call that runs in the folder: that file is the worker's to change, and git follows it.
     fn check_git_pointer(&self, folder: &Path) -> Step<()> {
         let path = folder.join(".git");
-        let intact = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
-            && fs::read(&path).is_ok_and(|bytes| bytes == self.git_pointer);
+        // The size is compared before the file is read: a worker's file can be any size.
+        let intact = fs::symlink_metadata(&path).is_ok_and(|m| {
+            m.file_type().is_file()
+                && usize::try_from(m.len()).is_ok_and(|n| n == self.git_pointer.len())
+        }) && fs::read(&path).is_ok_and(|bytes| bytes == self.git_pointer);
         if intact {
             return Ok(());
         }
@@ -730,11 +756,12 @@ impl<'a, 'd> Run<'a, 'd> {
     }
 
     /// Runs `docker <args>` with the job's pinned environment and returns its output. It ends the
-    /// call after [`DOCKER_CALL`].
-    fn docker(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    /// call after [`DOCKER_CALL`], and waits at most [`DOCKER_READ`] more for its output.
+    fn docker(&self, args: &[&str]) -> Result<Vec<u8>, DockerError> {
         use std::io::Read;
         use std::process::{Command, Stdio};
-        let (mut reader, writer) = std::io::pipe().map_err(|e| format!("no pipe: {e}"))?;
+        let (mut reader, writer) =
+            std::io::pipe().map_err(|e| DockerError::Failed(format!("no pipe: {e}")))?;
         let mut cmd = Command::new(self.deps.docker);
         cmd.args(args)
             .env_clear()
@@ -746,12 +773,22 @@ impl<'a, 'd> Run<'a, 'd> {
         let spawned = cmd.spawn();
         // The pipe ends when the child's copy closes: ours must go first.
         drop(cmd);
-        let mut child = spawned.map_err(|e| format!("cannot start docker: {e}"))?;
-        let read = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = reader.read_to_end(&mut out);
-            out
-        });
+        let mut child = spawned.map_err(|e| DockerError::NotStarted(e.to_string()))?;
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let reading = std::thread::Builder::new()
+            .name("helper-docker-read".to_string())
+            .spawn(move || {
+                let mut out = Vec::new();
+                let _ = reader.read_to_end(&mut out);
+                let _ = tx.send(out);
+            });
+        if let Err(e) = reading {
+            anthology_core::sys::kill_group(child.id());
+            let _ = child.wait();
+            return Err(DockerError::Failed(format!(
+                "cannot read docker's output: {e}"
+            )));
+        }
         let deadline = std::time::Instant::now() + DOCKER_CALL;
         let status = loop {
             match child.try_wait() {
@@ -766,44 +803,73 @@ impl<'a, 'd> Run<'a, 'd> {
                 }
             }
         };
-        let out = read.join().unwrap_or_default();
+        let name = args.first().unwrap_or(&"");
         match status {
-            Some(s) if s.success() => Ok(out),
-            Some(s) => Err(format!(
-                "docker {} ended with {s}",
-                args.first().unwrap_or(&"")
-            )),
-            None => Err(format!(
-                "docker {} did not finish",
-                args.first().unwrap_or(&"")
-            )),
+            None => Err(DockerError::Failed(format!("docker {name} did not finish"))),
+            Some(s) if !s.success() => {
+                Err(DockerError::Failed(format!("docker {name} ended with {s}")))
+            }
+            // A process docker left may hold the pipe open: the output is waited for a little, and
+            // an output that did not come is no answer (an empty one would read as "none left").
+            Some(_) => rx.recv_timeout(DOCKER_READ).map_err(|_| {
+                DockerError::Failed(format!("docker {name}: its output was not read"))
+            }),
         }
     }
 
-    /// Kills the test containers this job's `run-tests` wrapper started (they carry the label
-    /// `anthology-helper-run=<run_id>`): a worker that is stopped can leave one running. An error
-    /// is noted in the run's log and nothing more.
-    fn kill_test_containers(&self) {
-        if !self.wrapper_written {
-            return;
-        }
+    /// The ids of the containers that carry this job's label.
+    fn listed_test_containers(&self) -> Result<Vec<String>, DockerError> {
         let label = format!("label=anthology-helper-run={}", self.run_id);
-        let listed = match self.docker(&["ps", "-q", "--filter", &label]) {
-            Ok(out) => out,
-            Err(e) => return self.note(&format!("listing the test containers failed: {e}")),
-        };
-        let text = String::from_utf8_lossy(&listed);
-        let ids: Vec<&str> = text
+        let listed = self.docker(&["ps", "-q", "--filter", &label])?;
+        Ok(String::from_utf8_lossy(&listed)
             .split_whitespace()
             .filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect();
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Kills the test containers this job started (they carry the label
+    /// `anthology-helper-run=<run_id>`, the worker's `run-tests` wrapper and the job's own test
+    /// run alike), then lists them again: a worker that is stopped can leave one running, and it
+    /// mounts the job folder. It fails closed. A container that cannot be listed or killed, or one
+    /// that is still listed afterwards, ends the job: no git runs in the folder while one may be
+    /// running. Each error is noted in the run's log. A `docker` that cannot start at all started
+    /// no container, so it is no failure: the worker's wrapper runs the same program.
+    fn kill_test_containers(&self) -> Step<()> {
+        if !self.wrapper_written {
+            return Ok(());
+        }
+        let left = Stop::failed("test containers could not be stopped");
+        let ids = match self.listed_test_containers() {
+            Ok(ids) => ids,
+            Err(DockerError::NotStarted(e)) => {
+                self.note(&format!("listing the test containers failed: {e}"));
+                return Ok(());
+            }
+            Err(DockerError::Failed(e)) => {
+                self.note(&format!("listing the test containers failed: {e}"));
+                return Err(left);
+            }
+        };
         if ids.is_empty() {
-            return;
+            return Ok(());
         }
         let mut args = vec!["kill"];
-        args.extend(ids);
+        args.extend(ids.iter().map(String::as_str));
         if let Err(e) = self.docker(&args) {
             self.note(&format!("killing the test containers failed: {e}"));
+            return Err(left);
+        }
+        match self.listed_test_containers() {
+            Ok(rest) if rest.is_empty() => Ok(()),
+            Ok(_) => {
+                self.note("test containers are still listed after the kill");
+                Err(left)
+            }
+            Err(e) => {
+                self.note(&format!("listing the test containers again failed: {e}"));
+                Err(left)
+            }
         }
     }
 
@@ -915,14 +981,15 @@ impl<'a, 'd> Run<'a, 'd> {
         } else {
             end
         };
-        // A test container the worker started through `run-tests` outlives the worker.
-        self.kill_test_containers();
         if let AttemptEnd::Completed {
             tokens, cost_usd, ..
         } = &end
         {
             self.count(cand, *tokens, *cost_usd);
         }
+        // A test container the worker started through `run-tests` outlives the worker. If one
+        // cannot be stopped, the job ends here, before git reads the folder.
+        self.kill_test_containers()?;
         // A stop signal during the run ends the job, whatever the worker last said.
         self.check_cancel()?;
         Ok(end)
@@ -962,6 +1029,27 @@ impl<'a, 'd> Run<'a, 'd> {
         }
     }
 
+    /// When the Go usage frees up: the reset time of the window that is used up, or the earliest
+    /// of them when several are. `None` when the meter cannot be read or no window is used up (or
+    /// names a time that does not read as one).
+    fn go_quota_reset(&self) -> Option<String> {
+        let usage = go_usage(self.deps.http, self.deps.key).ok()?;
+        let mut earliest: Option<&str> = None;
+        for window in usage.windows.iter().filter(|w| w.exhausted()) {
+            let Some(at) = window
+                .resets_at
+                .as_deref()
+                .filter(|t| iso_epoch(t).is_some())
+            else {
+                continue;
+            };
+            if earliest.is_none_or(|old| is_earlier(at, old)) {
+                earliest = Some(at);
+            }
+        }
+        earliest.map(str::to_string)
+    }
+
     fn on_failure(
         &mut self,
         failure: Failure,
@@ -980,7 +1068,8 @@ impl<'a, 'd> Run<'a, 'd> {
             Failure::Quota { resets_at } => {
                 if cand.spec.endpoint == Endpoint::Go {
                     let mut stop = Stop::new(Status::Quota, "the Go usage limit is reached");
-                    stop.resets_at = resets_at;
+                    // The worker's first sign names no time: the usage meter does.
+                    stop.resets_at = self.go_quota_reset().or(resets_at);
                     return Err(stop);
                 }
                 self.mark(cand, "quota");
@@ -1048,7 +1137,7 @@ impl<'a, 'd> Run<'a, 'd> {
         };
         let changes = loop {
             self.check_git_pointer(folder)?;
-            let changes: Vec<_> = scope::changes(env, folder)
+            let changes: Vec<_> = scope::changes(env, folder, &wt.git_dir)
                 .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?
                 .into_iter()
                 .filter(|c| !artifacts.contains(&c.path))
@@ -1065,10 +1154,16 @@ impl<'a, 'd> Run<'a, 'd> {
             };
             // Before the test run: nothing new starts once the flag is set.
             self.check_cancel()?;
-            let outcome = match self.deps.cancel.as_deref() {
-                Some(cancel) => self.deps.tests.run_cancellable(folder, test, stall, cancel),
-                None => self.deps.tests.run(folder, test, stall),
-            };
+            let outcome = self.deps.tests.run_for_job(
+                folder,
+                test,
+                stall,
+                self.deps.cancel.as_deref(),
+                &self.run_id,
+            );
+            // The run's container carries the job's label: one that is still there ends the job
+            // before git reads the folder again.
+            self.kill_test_containers()?;
             // A run that was stopped by the flag says nothing about the tests.
             self.check_cancel()?;
             if outcome.stalled {
@@ -1088,7 +1183,7 @@ impl<'a, 'd> Run<'a, 'd> {
             // file) is not the worker's change: the retry is judged without it, and it is never
             // committed.
             self.check_git_pointer(folder)?;
-            let after = scope::changes(env, folder)
+            let after = scope::changes(env, folder, &wt.git_dir)
                 .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
             artifacts.extend(
                 after
@@ -1163,6 +1258,16 @@ impl<'a, 'd> Run<'a, 'd> {
 
     /// Step 7: the always-steps, then the result.
     fn finish(mut self, ended: Step<()>) -> JobResult {
+        // A stop signal can kill a git call that is running (the commit, the status): the job
+        // then ends with that call's error. A signal that came before the end is an interruption,
+        // whatever else went wrong; only a job that is done stays done.
+        let ended = match ended {
+            Err(_) if self.cancel_set() => {
+                self.interrupted = true;
+                Err(Stop::failed("interrupted"))
+            }
+            other => other,
+        };
         match ended {
             Ok(()) => {
                 self.res.status = Status::Done;
@@ -1201,7 +1306,7 @@ impl<'a, 'd> Run<'a, 'd> {
         for (conn, usd) in &self.spend {
             let _ = spend::add(self.env(), conn, &month, *usd);
         }
-        if self.went_to_go {
+        if self.went_to_go && !self.interrupted {
             self.snapshot_go_usage(now);
         }
         // A job that was interrupted says nothing about its model: no entry, so a Ctrl-C never
@@ -1279,7 +1384,8 @@ impl<'a, 'd> Run<'a, 'd> {
 impl Drop for Run<'_, '_> {
     fn drop(&mut self) {
         // A worker that panicked the run may have left a test container that mounts the folder.
-        self.kill_test_containers();
+        // The run is over: a failure is in the log already, and there is no job left to end.
+        let _ = self.kill_test_containers();
         self.discard_current();
     }
 }
