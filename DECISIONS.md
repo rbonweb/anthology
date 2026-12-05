@@ -1105,7 +1105,7 @@ Programs other than a person at a terminal drive Claude Code through its SDK. Su
 
 - A session is an embedded host when `ANTHOLOGY_HOST_MODE` is not `full` and either `CLAUDE_CODE_SESSION_ATTENDED` is `0` or `CLAUDE_CODE_ENTRYPOINT` starts with `sdk-`. With no such variable set, there is no host mode.
 - In a host, Anthology adds no lead context: no guide, no memory, no superpowers bootstrap and no coordinator section, and the delegation mod refuses nothing. Guard verdicts do not change, and the G0 message drops its `/plugin disable` line.
-- `ANTHOLOGY_HOST_MODE=full` opts back in to everything. The evals set it.
+- `ANTHOLOGY_HOST_MODE=full` opts back in to everything. The evals set it: the smokes in their own environment, and the eval cases through the `eval-seed.sh` wrapper that runs each SessionStart hook (`plugin eval` passes its children only `EVAL_*` variables).
 - One predicate, three readers: the delegation mod (`isEmbeddedHost` in `hooks/mods/delegation.ts`), the `anthology-superpowers` session-start hook (a patch in `vendor/patches/superpowers.patch`) and the Rust side (session start and the G0 message).
 - Why these signals: Claude Code recomputes the attended flag for each session, and an interactive `cli` or IDE session reads attended as `1`, so a person at a terminal is never taken for a host.
 - Ruling: the check changes what Anthology says, never what it blocks. Guard verdicts are the same in a host. Cost if wrong: a session that Claude Code reports as unattended or as an `sdk-*` entrypoint, though a person uses it, gets no guide, memory or coordinator section until `ANTHOLOGY_HOST_MODE=full` is set. Its safety checks are unchanged.
@@ -1161,3 +1161,26 @@ Adding the marketing, blog and UX-copy knowledge meant new reads for `marketer`,
 **Consequences**
 
 A typical startup gets smaller: the marketer reads the always files and one deliverable's files, not all of them. `reviewer` takes `brand-review` and `copy-editing` as one conditional line instead of a new `copy-reviewer` agent, which would have needed a roster entry, a guide row and a binary roster change. `blog-writer` is a Sonnet agent that edits Markdown docs only, like `marketer`; a site repo with a build needs `ui-designer` or `implementer` to wire a post in. `ui-designer` reads `ux-microcopy` for product screens, and its worst-case startup grows by the size of that file. `conversion-tracking` is left out of the marketing set: it ships scripts the docs-only marketer cannot produce, and `analytics` covers tracking plans. Adding `blog-writer` changes `anthology-core`'s roster, so it ships in a new binary release, then the plugin release.
+
+## ADR-040: setup offers cross-session messaging and a Sonnet lead with an Opus advisor
+
+- **Date:** 2026-12-05
+- **Task:** PR 437 (messaging default)
+- **Status:** Accepted
+
+**Context**
+
+Claude Code sessions on one machine can message each other, and a session can have a lead model and a separate advisor model that it consults at decision points. Both are user settings that default to off or to the user's own pick. The owner decided that Anthology setup sets defaults for both: Sonnet runs the session and Opus is the advisor.
+
+**Decision**
+
+- `/anthology:setup` offers `crossSessionInbound: "accept"`, `model: "sonnet"` and `advisorModel: "opus"` in the user's `~/.claude/settings.json`, shown in the settings diff the user confirms once.
+- Each key is added only while it has no value. A value the user set, whatever it is, is never overwritten.
+- `remove` takes a key out only while it still reads the value setup wrote.
+- The three ops (`cross_session_op`, `model_op` and `advisor_model_op` in `anthology-settings`) stay out of `setup_ops`, so the ops version and the session-start "settings changed" line do not move for a key the user may set to anything.
+- The keys are on `SHOWN_PATHS`, so the diff shows their values. `model` on a shown path means the settings surface no longer redacts a top-level `model`.
+- Other options: one question per key (more prompts for a default the diff already shows), or setting the keys without a diff (the user would not see the change). Ruling: one confirm over the shown diff, matching the other setup settings. Cost if wrong: a user who confirms without reading gets a lead on Sonnet and sessions that accept messages; both are one key to change, and `remove` reverts them while they are unchanged.
+
+**Consequences**
+
+`crossSessionInbound: "accept"` means other local sessions can send this session messages, and the dispatch guard does not block `SendMessage`. The Opus advisor was measured once behind one LLM gateway with `advisorModel` set and the advisor not attached; the cause is not confirmed (the binary gates on provider, a flag and the model), so the docs tell users to check with `/advisor` and to use `/model opus` for planning-heavy sessions. The change reaches users with the next `anthology` binary release and lock.

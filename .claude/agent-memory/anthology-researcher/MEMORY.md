@@ -10,6 +10,7 @@
 - [Owner session audit findings (2026-11-22)](project-owner-session-audit-2026-11-22.md) — Kinds of Anthology gaps seen in a 2-day multi-agent build session in another project, with counts
 ## reference
 - [How to audit a Claude Code session transcript](reference-session-transcript-audit-recipe.md) — Where the useful signals live in a session JSONL and its subagents folder
+- [addyosmani/agent-skills evaluation (2026-12-04)](reference-agent-skills-addyosmani-eval.md) — What the agent-skills pack holds, how it fits Anthology, and which skills to vendor
 - [Anti-slop design and writing gates (survey 2026-11-28)](reference-anti-slop-prior-art.md) — Which anti-slop skills, linters and hook gates exist, their stars, evidence and offline fitness
 - [Copywriting skills prior art (survey 2026-11-28)](reference-copywriting-skills-prior-art.md) — Open-source copy skills per content type: landing, UI microcopy, blog/SEO, email/social/PR, with star…
 - [Malicious-repo scan prior art (survey 2026-11-28)](reference-check-repo-malicious-scan-prior-art.md) — Which local tools detect malicious code in a cloned repo, their network and repo-config traps…

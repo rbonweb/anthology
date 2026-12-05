@@ -75,8 +75,10 @@ pub struct SmokeDef {
 }
 
 /// Every smoke in `--list` order: the twelve of smoke.py, then `guard-timeout` (EV1a), then the
-/// EV1b smokes: `binary-missing` (F-13) and the live smokes of the seeded `anthology` binary.
-pub const SMOKES: [SmokeDef; 19] = [
+/// EV1b smokes: `binary-missing` (F-13) and the live smokes of the seeded `anthology` binary,
+/// then `skill-packs`, which runs `anthology skills` against the real plugin CLI, and
+/// `skill-discovery`, which has the specialist agent use an attached skill (model).
+pub const SMOKES: [SmokeDef; 21] = [
     SmokeDef {
         name: "cli-syntax",
         run: cases::cli_syntax::run,
@@ -206,6 +208,20 @@ pub const SMOKES: [SmokeDef; 19] = [
     SmokeDef {
         name: "live-guard",
         run: cases::live_guard::run,
+        needs_model: true,
+        needs_claude: true,
+        needs_anthology: true,
+    },
+    SmokeDef {
+        name: "skill-packs",
+        run: cases::skill_packs::run,
+        needs_model: false,
+        needs_claude: true,
+        needs_anthology: true,
+    },
+    SmokeDef {
+        name: "skill-discovery",
+        run: cases::skill_discovery::run,
         needs_model: true,
         needs_claude: true,
         needs_anthology: true,
@@ -621,9 +637,9 @@ mod tests {
     }
 
     #[test]
-    fn the_names_are_the_twelve_then_guard_timeout_then_ev1b() {
+    fn the_names_are_the_twelve_then_guard_timeout_then_ev1b_then_the_skill_smokes() {
         let n = names();
-        assert_eq!(n.len(), 19);
+        assert_eq!(n.len(), 21);
         assert_eq!(n[0], "cli-syntax");
         assert_eq!(n[11], "agent-memory-path");
         assert_eq!(n[12], "guard-timeout");
@@ -635,7 +651,9 @@ mod tests {
                 "live-setup",
                 "live-mem",
                 "live-session-start",
-                "live-guard"
+                "live-guard",
+                "skill-packs",
+                "skill-discovery"
             ]
         );
     }

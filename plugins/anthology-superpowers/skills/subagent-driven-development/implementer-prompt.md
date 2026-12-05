@@ -5,8 +5,9 @@ Use this template when dispatching an implementer subagent.
 ```
 Subagent (general-purpose):
   description: "Implement Task N: [task name]"
-  model: [MODEL — REQUIRED: choose per SKILL.md Model Selection; an omitted
-         model silently inherits the session's most expensive one]
+  model: [MODEL — REQUIRED: the task's `Model:` line from the plan, subject to
+         escalation per SKILL.md Model Selection; an omitted model silently
+         inherits the session's most expensive one]
   prompt: |
     You are implementing Task N: [task name]
 
@@ -44,22 +45,27 @@ Subagent (general-purpose):
     **While you work:** If you encounter something unexpected or unclear, **ask questions**.
     It's always OK to pause and clarify. Don't guess or make assumptions.
 
-    While iterating, run only the tests (and linter) for what you're changing,
-    never the full suite repeatedly; the full suite runs once at the final go
-    (usually CI on the PR).
+    While iterating, run only the tests (and linter) for what you're changing.
+    If the project has CI, never run the full suite: CI runs it. With no CI,
+    run the full suite once, at the end, before your report.
 
     If you slow down or skip a machine or service because it is busy, re-check
     after 5-10 minutes and go back to full speed; a momentary limit is never a
-    standing rule. After using containers, remove your own containers,
-    per-run volumes and images built only for this worktree; keep pulled base
+    standing rule. Keep one named container and one dependency volume per
+    worktree for the whole task and run commands with `docker exec`. When the
+    task ends, before your report, remove your own container, volume and
+    images built only for this worktree; keep pulled base
     images and shared caches, because they are reused; never touch other
     projects' or stop Docker.
 
-    ## You Do Not Dispatch Subagents
+    ## Helpers, Never Reviewers or Implementers
 
-    Do all of this task's work yourself. Never spawn a subagent to
-    implement part of the task, and above all never spawn a reviewer to
-    check your work. Self-review (below) means reading your own diff.
+    Do all of this task's work yourself. Never dispatch an implementer to
+    build part of the task, and above all never dispatch a reviewer to
+    check your work. A Haiku lookup or test-run helper is allowed when a
+    spawn pays (a search across many files, or a test command run and
+    summarized); do one- or two-call jobs yourself. Self-review (below)
+    means reading your own diff.
     Review is the controller's job: after you report, it dispatches a
     fresh reviewer against your diff. A reviewer you spawn duplicates
     that review at full cost, and its approval counts for nothing in

@@ -5,9 +5,11 @@ use crate::smoke::compat::{split_ws, splitlines};
 use crate::smoke::runner::*;
 
 pub fn run(ctx: &Ctx) -> Res<Outcome> {
+    // No `model` parameter: the routing guide has the lead hand a small, exact-spec task such as
+    // this one to haiku, and the smoke checks the implementer's own (sonnet) memory-commit rule.
     let prompt = "Use the Agent tool to run the anthology:implementer agent with the prompt 'Save a project memory note named \
 project-smoke-probe.md saying the smoke probe is teal because this smoke checks writer memory commits; follow \
-your Memory rules, then finish.' Then report its reply.";
+your Memory rules, then finish.' Do not pass a model parameter: the agent runs on its own model. Then report its reply.";
     let want = ".claude/agent-memory/anthology-implementer/project-smoke-probe.md";
     // bypassPermissions: cwd/HOME/config in this temp dir (not a sandbox), guardrails loaded.
     let tmp = scratch()?;

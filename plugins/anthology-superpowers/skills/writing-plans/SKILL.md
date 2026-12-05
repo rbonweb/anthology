@@ -94,6 +94,8 @@ owns the code, in that task's own step style.]
 ````markdown
 ### Task N: [Component Name]
 
+**Model:** haiku | sonnet | opus (one value, chosen by the table under "Task Model")
+
 **Files:**
 - Create: `exact/path/to/file.py`
 - Modify: `exact/path/to/existing.py:123-145`
@@ -136,6 +138,20 @@ git add tests/path/test.py src/path/file.py
 git commit -m "feat: add specific feature"
 ```
 ````
+
+## Task Model
+
+Every task carries a `Model:` line. Choose it by this table:
+
+| Work | Model |
+|---|---|
+| Implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review | sonnet |
+| A small schema or proto task with an exact spec and a runnable test | sonnet; haiku only as a measured pilot for small schema or proto tasks, one dispatch; record each result in the plan's ledger; escalation triggers below |
+| A fix round | resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings |
+| Lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files | haiku |
+| Research, architecture, planning | sonnet; opus only when the problem is large or open |
+
+A Haiku task is self-contained and ends with a real check the agent must run before it reports done. Keep Haiku prompts under 100K tokens. The lead passes the task's `Model:` line as the dispatch model, for one dispatch. Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.
 
 ## What a Step Contains
 
@@ -189,7 +205,7 @@ them to review the plan and choose an execution method before implementation.
 **"Plan complete and saved to `docs/superpowers/plans/<filename>.md`. Please review the plan. Which execution approach would you prefer?**
 
 - **Subagent-driven** - A fresh subagent implements each task and a fresh reviewer checks it before the next one starts, then a whole-branch review at the end. Most thorough; costs a fresh context per task and per review.
-- **Native** - I implement every task myself in this session, the way this harness runs work, then one fresh reviewer on the most capable model checks the whole branch. Cheapest and fastest; no independent review until the end. Runs well with a mid-tier session model, since the plan carries the design.
+- **Native** - I implement every task myself in this session, the way this harness runs work, then one fresh reviewer on Sonnet (Opus only for a large or security-critical branch) checks the whole branch. Cheapest and fastest; no independent review until the end. Runs well with a mid-tier session model, since the plan carries the design.
 
 **For this plan I recommend <one of the two>, because <one sentence from the plan: how much the tasks depend on each other's interfaces, how many there are, what a shipped mistake would cost>. Does the plan capture what you want, and which approach should we use?"**
 

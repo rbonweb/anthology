@@ -375,18 +375,19 @@ mod lead_extras {
             BUDGET,
             [
                 ("researcher", 59014),
-                ("architect", 24789), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M)
-                ("implementer", 27601), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
-                ("debugger", 23774), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
+                ("architect", 27539), // raised to the measured 27539 (workflow v2 round 1, 2026-12-05); +303 Helpers delegation line (nested Haiku helpers, 2026-12-05); +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M); +345 skill discovery sentence (attachable skills, 2026-12-04); +1295 writing-plans skill preloaded by the architect (10385 to 11680 bytes: Task Model table, escalation and final-review text), -5 "Opus " dropped from the architect role line (net +1290 from 25134; Haiku share, 2026-12-05)
+                ("implementer", 29272), // raised to the measured 29272 (workflow v2 round 1, 2026-12-05); +303 Helpers delegation line (nested Haiku helpers, 2026-12-05); +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
+                ("debugger", 25241), // raised to the measured 25241 (workflow v2 round 1, 2026-12-05); +303 Helpers delegation line (nested Haiku helpers, 2026-12-05); +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("reviewer", 37538), // measured 32641, copy plan 2026-11-28
-                ("scout", 8442), // GC-13 5944, plus the Shell section; +393 credential path rule, +86 US English line (owner, 2026-11-28); +551 audit B; +128 still-running wait line (audit 2 M)
+                ("scout", 9169), // raised to the measured 9169 (workflow v2 round 1, 2026-12-05); GC-13 5944, plus the Shell section; +393 credential path rule, +86 US English line (owner, 2026-11-28); +551 audit B; +128 still-running wait line (audit 2 M)
                 ("docs-writer", 56465),
                 ("ui-designer", 72886),
-                ("ui-reviewer", 66537), // +551 audit B
+                ("ui-reviewer", 67810), // raised to the measured 67810 (workflow v2 round 1, 2026-12-05); +303 Helpers delegation line (nested Haiku helpers, 2026-12-05); +551 audit B; +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("product-planner", 63990),
                 ("marketer", 72817),
                 ("blog-writer", 73948),
-                ("ops", 10708), // measured 9311, new agent, audit 2 task N
+                ("ops", 10708),        // measured 9311, new agent, audit 2 task N
+                ("specialist", 32619), // measured 28364: the implementer's Startup and preloads plus the specialist rules (attachable skills, 2026-12-04)
             ]
         );
     }

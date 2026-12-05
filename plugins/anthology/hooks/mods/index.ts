@@ -24,9 +24,9 @@
 // is shared (quiet check and the parallel work reminder), registered below.
 import type { Register } from 'claude-code'
 import { afterworkReport } from './afterwork.ts'
-import { alertsReport, registerAlerts } from './alerts.tsx'
+import { alertsReport, alertsSpawn, registerAlerts } from './alerts.tsx'
 import { registerDelegation } from './delegation.ts'
-import { registerDispatchCheck } from './dispatchcheck.ts'
+import { GUARD_FAILED, registerDispatchCheck, spawnGuard } from './dispatchcheck.ts'
 import { registerMasking } from './masking.ts'
 import { nudgePrompt, nudgeReport } from './nudge.ts'
 import { registerPermissions } from './permissions.ts'
@@ -39,6 +39,24 @@ export const register: Register = on => {
   registerDelegation(on)
   registerDispatchCheck(on)
   registerMasking(on)
+
+  // Shared: the subagent guard (refuses or rewrites a start under a subagent) and the status pane
+  // (adds the started agent). The guard fails closed: a start it cannot judge is refused, and the
+  // hook's `.catch` refuses a subagent's start the same way; the lead's start goes on as it was.
+  on('agent.spawn', async ($, e, next) => {
+    const guarded = await spawnGuard($, e)
+    if ('deny' in guarded) return { deny: guarded.deny }
+    let started: Awaited<ReturnType<typeof next>>
+    try {
+      started = await next(guarded.input)
+    } catch (error) {
+      // Never replay a subagent's start as it was written: the guarded input is what failed.
+      if (e.parentAgentId !== undefined) return { deny: GUARD_FAILED }
+      throw error
+    }
+    await isolated(() => alertsSpawn($, guarded.input, started), undefined)
+    return started
+  }).catch(($, e, next) => (next.called || e.parentAgentId === undefined ? next(e) : { deny: GUARD_FAILED }))
 
   // Shared: the after-work check and the parallel work reminder (each changes the text, in that
   // order) and the status pane (tracks the run).

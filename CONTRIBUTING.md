@@ -37,7 +37,7 @@ For what the product is and why it is built this way, read the [README](README.m
 | `ci/` | Pinned Docker images, the pinned Claude Code, and one script per CI job in `ci/jobs/` |
 | `.github/workflows/` | `ci.yml`, `evals.yml`, `upstream-watch.yml`, `fuzz.yml`, `atl-release.yml`, `anthology-release.yml` |
 
-`skills/` holds only the four user commands. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
+`skills/` holds the user commands, such as `setup` and `skills`, and `large-builds`, the rulebook for long builds. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
 
 ## Development setup
 
@@ -87,6 +87,8 @@ The remote folder is a copy without git history, so checks that read it (for exa
 
 ### What CI runs
 
+CI runs on GitHub-hosted runners by default. A dedicated machine with warm caches is registered for this repository but off by default: only when the repository variable `ANTHOLOGY_CI_RUNNER` is `dedicated` do some of the Rust jobs of a push, or of a pull request from a branch of this repository, run on it. A fork pull request, a Dependabot pull request and everything else always runs on GitHub-hosted runners. [docs/ci-runners.md](docs/ci-runners.md) has the rule, how to add or remove a runner, and the variable.
+
 | Check | What it proves |
 |---|---|
 | `rust-lint` | `cargo fmt --check` and `clippy -D warnings` |
@@ -104,7 +106,7 @@ The remote folder is a copy without git history, so checks that read it (for exa
 | gitleaks | No secrets in the history, using `.gitleaks.toml` |
 | `memory-diff` (`scripts/dev.sh memory-diff`, pull requests) | Lists changed files under `.claude/memory/` and `.claude/agent-memory/` in the job summary, so a memory note is reviewed like code |
 | `startup-budget` (`scripts/dev.sh startup-budget`, then the budget tests) | The per-agent startup budgets and the session-start output budget (9,000 characters) hold |
-| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code. No model is called |
+| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code, and the `skill-packs` smoke attaches, lists, confirms and detaches the fixture packs with the built `anthology skills`. No model is called |
 
 ### What a pull request runs
 
@@ -253,7 +255,7 @@ claude plugin eval . --trust-plugin --ablation none --no-publish --threshold 0 -
 
 A tool that is not granted is withheld from the model. The grants are the few harmless commands the guard and atl cases need (listed in the script), so a broken guard still cannot download anything; the guard and atl cases only work through the script, so don't run the bare command and read its failures as regressions. `--case GLOB` and `--tag TAG` run part of the suite (the comparison then tolerates missing cases, the smokes are skipped and `--record` is refused); `--no-smoke` skips the smokes. Results go to `evals/results/<UTC timestamp>/`.
 
-The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $10 for all smokes together (`--smoke-total-budget-usd`). When the evals hit their ceiling the run is partial, and the comparison fails it with exit code 2, so raise the ceiling deliberately. The exit codes are the comparison's when it is not 0 (1 regression, 2 invalid or partial result, 3 no baseline), else 4 when a smoke failed, else 0. A smoke that skips because there are no credentials is not a failure.
+The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $20 for all smokes together (`--smoke-total-budget-usd`). When the evals hit their ceiling the run is partial, and the comparison fails it with exit code 2, so raise the ceiling deliberately. The exit codes are the comparison's when it is not 0 (1 regression, 2 invalid or partial result, 3 no baseline), else 4 when a smoke failed, else 0. A smoke that skips because there are no credentials is not a failure.
 
 **The baseline** is `evals/baseline.json`, the per-case scores of a full, non-partial run. The committed one is recorded from the CI run, so that the baseline and every later comparison come from the same environment: dispatch `evals.yml` once with no baseline committed, download its `evals-results` artifact and commit `candidate-baseline.json` as `evals/baseline.json` with the `candidate` key removed. `scripts/run-evals.sh --record` writes a baseline from a local full run, for experiments.
 

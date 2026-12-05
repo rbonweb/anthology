@@ -47,7 +47,8 @@ pub(crate) const PY_JSON_DEPTH: usize = 9_997;
 /// Python does, and the stack stays bounded.
 pub(crate) const REALPATH_MAX_DEPTH: usize = 40;
 
-/// `O_NONBLOCK` (a FIFO must not block the open; runtime has no libc dependency).
+/// `O_NONBLOCK` (a FIFO must not block the open). Its value is fixed per OS, so it is written out
+/// here rather than taken from libc.
 #[cfg(target_os = "linux")]
 const O_NONBLOCK: i32 = 0o4000;
 #[cfg(target_os = "macos")]

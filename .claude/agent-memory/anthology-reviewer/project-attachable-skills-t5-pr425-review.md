@@ -1,0 +1,10 @@
+---
+name: 'Attachable skills task 5 (PR 425) review findings'
+description: 'Rounds 1-4 (last 74e6fb77): I1, M1-M4, M6 closed; verify_install selects by id plus scope plus repo; open: filter untested, remote sources unverified, stale no-libc comments'
+metadata:
+  type: project
+  modified: 2026-12-05
+---
+
+Rounds 1-3 (last e4b5d616): attach gate, digest over facts plus entry JSON plus walk_pack fingerprint, setsid plus kill_group held. Round 4 (74e6fb77, pack changes only): U+FEFF opener closed (loose trim and closer accept U+FEFF; loader KL closes at first --- so Rust closes the same or later, safe over-scan). truncated flag added to Contents, inspect, attach output and the digest facts; tail still unbound and read_dir order still picks the kept 5000 before sort (documented in walk_pack). run_claude kills the group only when exited returned Ok. hash_file opens O_NOFOLLOW|O_NONBLOCK via libc constants, packs.rs still forbid(unsafe_code); libc was already a workspace pin and in Cargo.lock (core uses it), deny job passed. verify_install: after claude plugin install, lists, finds entry with id name@marketplace equal, scope equal, attached_to(top), walks its installPath, compares fingerprint; mismatch or not found runs plugin uninstall with same scope in top, exit 3 body = pack.pairs plus error plus CONFIRM. Returns verified false without a check for uninspectable (remote source), duplicate, truncated; all three already need confirmation. Open minors: no test proves the id/scope/project filter (tests list one entry, or two entries with the same folder), find takes first match not unique, exit 3 on mismatch tells the agent to confirm again but a stable mismatch (stale cache for same version, a copy that claude changes) can never pass and uninstalls a prior attach, list failure after install reads as not found and uninstalls, remote sources never checked and CI has no real-claude smoke to back the byte-for-byte claim, stale comments in compat.rs and doctor.rs saying runtime has no libc.
+Method: git show of head, ToolSearch not needed. grep -a on the claude binary with long .{N} context times out or exceeds complexity; keep it under 60.

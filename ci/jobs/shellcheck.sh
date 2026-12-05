@@ -19,6 +19,7 @@ set -- \
     "$staging/anthology/hooks/lib.sh" \
     "$staging/anthology/hooks/bootstrap.sh" \
     "$staging/anthology/hooks/session-start.sh" \
+    "$staging/anthology/hooks/subagent-start.sh" \
     "$staging/anthology/hooks/no-attribution.sh" \
     "$staging/anthology/hooks/slop-gate.sh" \
     "$staging/anthology/hooks/commit-privacy.sh" \
@@ -37,7 +38,12 @@ set -- \
     ci/jobs/rust-cache.sh \
     ci/jobs/rust-test-linux.sh \
     ci/jobs/rust-test-macos.sh \
-    ci/jobs/atl-test-macos.sh
+    ci/jobs/atl-test-macos.sh \
+    ci/jobs/route.sh \
+    ci/runner/runner.sh \
+    ci/runner/entrypoint.sh \
+    ci/runner/job-started.sh \
+    ci/runner/clean-workspace.sh
 
 # Scripts written for bash (not POSIX sh), checked as bash: the release script, the Rust test
 # runner (its shebang is bash and it uses ${var:0:12}) and its remote-host wrapper.

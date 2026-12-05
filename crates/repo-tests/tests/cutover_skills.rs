@@ -195,6 +195,81 @@ fn check_repo_skill_runs_the_wrapper_and_never_lowers_high() {
     assert!(!body.to_lowercase().contains("python"), "python");
 }
 
+/// The skills skill is model-invocable, runs only the plugin's wrapper for `skills`, and keeps
+/// attach and detach behind an explicit user request.
+#[test]
+fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
+    let (meta, body) = skill("skills");
+    assert_eq!(meta["name"].as_str(), Some("skills"));
+    assert_eq!(
+        meta["description"].as_str(),
+        Some(
+            "List, find, attach or detach skill packs (Claude Code plugins) for this project. \
+             Attach and detach run only when the user explicitly asks."
+        )
+    );
+    assert_ne!(meta["disable-model-invocation"].as_bool(), Some(true));
+    let want = format!("{ANTHOLOGY} skills ");
+    let cmds = commands(&body);
+    for sub in ["list", "find", "inspect", "attach", "detach"] {
+        assert!(
+            cmds.iter().any(|c| c.starts_with(&format!("{want}{sub}"))),
+            "{sub}"
+        );
+    }
+    assert!(cmds.iter().all(|c| c.starts_with(&want)), "{cmds:?}");
+    // A pack name can come from a dependency list in the pack's own files: always quoted.
+    for c in cmds.iter().filter(|c| c.contains("<pack>")) {
+        assert!(c.contains("'<pack>'"), "unquoted pack name: {c}");
+    }
+    // Wording is pinned on the text with its line breaks folded.
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    for needle in [
+        "explicitly asked",
+        "--confirm",
+        "digest",
+        "runs_code",
+        "dependencies",
+        "inspect each dependency",
+        "attach only checks the named pack",
+        "which dependencies were not read",
+        "covers them unread",
+        "duplicate_entries",
+        "`verified` is false",
+        "the installed copy was not compared",
+        "too large to read in full",
+        "Exit 3 with `error` comes after the install",
+        "the pack was removed",
+        "remove it by hand",
+        "only on a new request from the user",
+        "is not the yes",
+        "ask again",
+        "reuse an earlier digest",
+        "third-party data",
+        "output of any command below",
+        "at most one `@`",
+        "marketplace updates",
+        "--just-me",
+        "marketplace add",
+    ] {
+        assert!(flat.contains(needle), "{needle}");
+    }
+    assert!(!body.contains("--yes"), "--yes was replaced by --confirm");
+    assert!(!body.to_lowercase().contains("python"), "python");
+}
+
+/// No allowlist: attach and detach change what the project installs, so the skill never
+/// pre-approves a command, in the frontmatter or in its text.
+#[test]
+fn skills_skill_pre_approves_no_command() {
+    let (meta, body) = skill("skills");
+    assert!(
+        !repo_tests::yaml::has(&meta, "allowed-tools"),
+        "allowed-tools key"
+    );
+    assert!(!body.contains("allowed-tools"), "allowed-tools text");
+}
+
 /// Setup step 7 comes after the result report (step 6), carries the warning text, and hands
 /// the check to the skill with `--opened`. It has no fenced command of its own.
 #[test]

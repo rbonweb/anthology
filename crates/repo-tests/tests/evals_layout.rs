@@ -718,7 +718,7 @@ mod roster_case_tests {
                 assert!(has_case(&cases, &format!("knowledge-{agent}")), "{agent}");
             }
         }
-        assert_eq!(startup.len(), 13);
+        assert_eq!(startup.len(), 14);
         let mut found: Vec<&str> = cases
             .iter()
             .filter_map(|(n, _)| n.strip_prefix("knowledge-"))
@@ -1268,7 +1268,9 @@ mod grant_tests {
     }
 
     // The evals run `claude -p`, an SDK-style session: without host mode "full" the session
-    // start would send no guide, and the cases that read it would test nothing.
+    // start would send no guide, and the cases that read it would test nothing. The smokes get
+    // ANTHOLOGY_HOST_MODE from their own environment, and the eval cases from the eval-seed.sh
+    // wrapper (`plugin eval` passes its children only EVAL_* variables); this pins the export.
     #[test]
     fn evals_run_in_full_host_mode() {
         let text = repo::read("scripts/run-evals.sh");
@@ -1277,6 +1279,26 @@ mod grant_tests {
                 .unwrap()
                 .is_match(&text)
         );
+    }
+
+    // The local default of the smoke ceiling is the dispatch default in evals.yml, so a local run
+    // and the weekly one spend the same.
+    #[test]
+    fn the_runner_smoke_ceiling_defaults_to_the_workflow_default() {
+        let text = repo::read("scripts/run-evals.sh");
+        assert!(Regex::new(r"(?m)^SMOKE_TOTAL=20$").unwrap().is_match(&text));
+        // the help line of --smoke-total-budget-usd itself (the --max-cost-usd line also says 20)
+        assert!(
+            Regex::new(r"(?m)^\s+ceiling for all smokes together \(default 20\):")
+                .unwrap()
+                .is_match(&text)
+        );
+        // the usage text's own total, and the CONTRIBUTING sentence that repeats both defaults
+        assert!(text.contains("with the defaults that is $20 + $20."));
+        let doc = repo::read("CONTRIBUTING.md");
+        assert!(doc.contains(
+            "The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $20 for all smokes together (`--smoke-total-budget-usd`)."
+        ));
     }
 
     // A gated tool needs the case entry AND an operator grant; the grant is path-limited.
@@ -1348,8 +1370,12 @@ mod workflow_tests {
         );
         assert_eq!(yaml::items(&triggers["schedule"]).len(), 1);
         let inputs = &triggers["workflow_dispatch"]["inputs"];
-        assert_eq!(key_set(inputs), set_of(&["max_cost_usd"]));
+        assert_eq!(
+            key_set(inputs),
+            set_of(&["max_cost_usd", "smoke_budget_usd"])
+        );
         assert_eq!(inputs["max_cost_usd"]["default"].as_str(), Some("20"));
+        assert_eq!(inputs["smoke_budget_usd"]["default"].as_str(), Some("20"));
     }
 
     #[test]
@@ -1444,6 +1470,15 @@ mod workflow_tests {
         assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"].as_str(), Some("0"));
         assert!(text_of(&env["MAX_COST_USD"]).contains("inputs.max_cost_usd"));
         assert!(text_of(&run_step["run"]).contains(r#"--max-cost-usd "$MAX_COST_USD""#));
+        // the smokes' own ceiling is a dispatch input too: the model smokes outgrew 10, so 20 is the default
+        // an empty dispatch input falls back to the same 20, which the runner and CONTRIBUTING repeat
+        assert_eq!(
+            text_of(&env["SMOKE_BUDGET_USD"]),
+            "${{ inputs.smoke_budget_usd || '20' }}"
+        );
+        assert!(
+            text_of(&run_step["run"]).contains(r#"--smoke-total-budget-usd "$SMOKE_BUDGET_USD""#)
+        );
     }
 
     #[test]
