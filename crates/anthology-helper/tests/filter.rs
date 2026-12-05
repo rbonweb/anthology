@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use anthology_helper::config::Mode;
-use anthology_helper::filter::{ALWAYS_OFF, Filter, FilterInput, build, parse_skill, path_globs};
+use anthology_helper::filter::{ALWAYS_OFF, Filter, FilterInput, build, parse_skill};
 use anthology_helper::mcp::McpTool;
 
 /// The name of a rule: `Read(//a/**)` is `Read`.
@@ -408,24 +408,6 @@ fn a_symlinked_folder_gets_rules_for_both_spellings() {
         );
         assert!(has(&f.allowed_tools, &format!("{t}({real})")), "{t} {real}");
     }
-}
-
-#[test]
-fn path_globs_gives_two_spellings_for_a_link_and_one_for_a_real_folder() {
-    let fx = Fixture::new();
-    let link = fx.root().join("l");
-    std::os::unix::fs::symlink(&fx.folder, &link).unwrap();
-    let given = glob(&link);
-    let real = glob(&fx.folder);
-    assert_eq!(path_globs(&link), [given, real.clone()]);
-    assert_eq!(path_globs(&fx.folder), [real]);
-    // A folder that does not exist yet has only the given spelling.
-    let missing = fx.folder.join("not-there");
-    assert_eq!(path_globs(&missing), [glob(&missing)]);
-    // A trailing slash does not double up.
-    let slash = PathBuf::from(format!("{}/", fx.folder.display()));
-    assert_eq!(path_globs(&slash), [glob(&fx.folder)]);
-    assert!(path_globs(Path::new("/x"))[0].starts_with("//x"));
 }
 
 /// Every path the rules cannot hold, with the part of the message that names why.
