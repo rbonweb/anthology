@@ -73,6 +73,15 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
     f.set_permissions(fs::Permissions::from_mode(0o700))
 }
 
+/// `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`: a run id as a Docker label value. It holds every run id
+/// `worktree::new_run_id` makes.
+fn valid_label_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id.len() <= 64
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// `^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`: an image reference. A leading `-` would be read as a Docker
 /// flag.
 fn valid_image(image: &str) -> bool {
@@ -141,6 +150,13 @@ pub fn write_key_helper(
 /// canonical form, so a job folder reached through a link works. A relative or odd image name, a
 /// folder named `/` or holding `:` or `,` (they would change the mount), or a Docker path that is
 /// not absolute is refused.
+///
+/// The wrapper owns the Docker variables. `docker_host` and `docker_context` are the values the
+/// caller read from its own environment; each one that is given and not empty is written into the
+/// `env -i` line as `DOCKER_HOST=` or `DOCKER_CONTEXT=`, shell-quoted. A value with a newline or
+/// a NUL is refused. `docker run` gets `--label anthology-helper-run=<run_id>`, so the runner
+/// can find the job's containers by label.
+#[allow(clippy::too_many_arguments)] // one value per line of the script; a struct adds nothing
 pub fn write_test_wrapper(
     run_dir: &Path,
     folder: &Path,
@@ -149,9 +165,30 @@ pub fn write_test_wrapper(
     test_cmd: &str,
     uid: u32,
     gid: u32,
+    run_id: &str,
+    docker_host: Option<&str>,
+    docker_context: Option<&str>,
 ) -> io::Result<PathBuf> {
     if !valid_image(image) {
         return Err(invalid("the image name is not valid"));
+    }
+    if !valid_label_id(run_id) {
+        return Err(invalid("the run id may hold only letters, digits, _ and -"));
+    }
+    let mut docker_env = String::new();
+    for (name, value) in [
+        ("DOCKER_HOST", docker_host),
+        ("DOCKER_CONTEXT", docker_context),
+    ] {
+        let Some(v) = value.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if v.contains(['\n', '\0']) {
+            return Err(invalid(
+                "a Docker host or context may not hold a newline or NUL",
+            ));
+        }
+        docker_env.push_str(&format!("{name}={} ", sh_quote(v)));
     }
     if !docker.is_absolute() {
         return Err(invalid("the docker path must be absolute"));
@@ -174,7 +211,7 @@ pub fn write_test_wrapper(
          here=$(pwd -P)\n\
          case \"$here\" in \"$folder\"|\"$folder\"/*) ;; *) echo \"refused: run this only from the job folder (current folder: $here)\" >&2; exit 2 ;; esac\n\
          for a in \"$@\"; do case \"$a\" in *[!A-Za-z0-9_./:=,-]*) echo \"refused argument: only letters, digits and _ . / : = , - are allowed\" >&2; exit 2 ;; esac; done\n\
-         exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=\"${{HOME:-/}}\" {docker} run --rm --network none --user {uid}:{gid} --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g -v \"$folder\":/w -w /w {image} sh -c {cmd} sh \"$@\"\n"
+         exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=\"${{HOME:-/}}\" {docker_env}{docker} run --rm --network none --user {uid}:{gid} --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g --label anthology-helper-run={run_id} -v \"$folder\":/w -w /w {image} sh -c {cmd} sh \"$@\"\n"
     );
     let path = run_dir.join("run-tests");
     write_script(&path, &body)?;

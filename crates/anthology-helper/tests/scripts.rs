@@ -150,7 +150,13 @@ struct Rig {
     wrapper: PathBuf,
 }
 
+const RUN_ID: &str = "20261205T120000-4321-ab12";
+
 fn rig(test_cmd: &str) -> Rig {
+    rig_with(test_cmd, None, None)
+}
+
+fn rig_with(test_cmd: &str, host: Option<&str>, context: Option<&str>) -> Rig {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
     let folder = root.join("job folder");
@@ -178,6 +184,9 @@ fn rig(test_cmd: &str) -> Rig {
         test_cmd,
         1234,
         5678,
+        RUN_ID,
+        host,
+        context,
     )
     .unwrap();
     Rig {
@@ -372,8 +381,15 @@ fn the_wrapper_is_refused_for_an_odd_image_folder_or_docker_path() {
     let good = root.join("good");
     fs::create_dir(&good).unwrap();
     let make = |folder: &Path, docker: &Path, image: &str| {
-        write_test_wrapper(&root, folder, docker, image, "pytest", 1, 1)
+        write(&root, folder, docker, image, RUN_ID, None, None)
     };
+    // The run id becomes a Docker label value.
+    let with_id = |id: &str| write(&root, &good, &docker, "rust", id, None, None);
+    assert!(with_id("20261205T120000-4321-ab12").is_ok());
+    for id in ["", "-a", "a b", "a/b", "a;b", "a=b", &"x".repeat(65)] {
+        assert!(with_id(id).is_err(), "{id:?}");
+    }
+    assert!(with_id(&"x".repeat(64)).is_ok());
     assert!(make(&good, &docker, "rust:1.100-slim").is_ok());
     assert!(make(&good, &docker, "ghcr.io/a/b@sha256:ab12").is_ok());
     for image in ["", "-v", "--privileged", "a b", "x;y", "a'b", "a\nb", "a$b"] {
@@ -386,6 +402,100 @@ fn the_wrapper_is_refused_for_an_odd_image_folder_or_docker_path() {
         fs::create_dir(&f).unwrap();
         assert!(make(&f, &docker, "rust").is_err(), "{odd}");
     }
+}
+
+/// `write_test_wrapper` with the fixed values these tests do not vary.
+fn write(
+    run_dir: &Path,
+    folder: &Path,
+    docker: &Path,
+    image: &str,
+    run_id: &str,
+    host: Option<&str>,
+    context: Option<&str>,
+) -> std::io::Result<PathBuf> {
+    write_test_wrapper(
+        run_dir,
+        folder,
+        docker,
+        image,
+        "pytest -q",
+        1234,
+        5678,
+        run_id,
+        host,
+        context,
+    )
+}
+
+#[test]
+fn the_wrapper_pins_the_docker_host_and_context_the_caller_gave() {
+    let host = "tcp://build-host:2376";
+    let context = "it's a context";
+    let r = rig_with("pytest -q", Some(host), Some(context));
+    // The caller's own environment has neither, and one wrong value of each kind.
+    let out = run(Command::new("sh")
+        .arg(&r.wrapper)
+        .current_dir(&r.folder)
+        .env_remove("DOCKER_HOST")
+        .env_remove("DOCKER_CONTEXT")
+        .env("DOCKER_CONFIG", "/nowhere"));
+    assert_eq!(out.status.code(), Some(0));
+    let seen = fs::read_to_string(&r.envf).unwrap();
+    assert!(seen.lines().any(|l| l == format!("DOCKER_HOST={host}")));
+    assert!(
+        seen.lines()
+            .any(|l| l == format!("DOCKER_CONTEXT={context}"))
+    );
+    assert!(!seen.contains("DOCKER_CONFIG"));
+    // A caller's value cannot replace the pinned one.
+    let out = run(Command::new("sh")
+        .arg(&r.wrapper)
+        .current_dir(&r.folder)
+        .env("DOCKER_HOST", "tcp://elsewhere:1"));
+    assert_eq!(out.status.code(), Some(0));
+    let seen = fs::read_to_string(&r.envf).unwrap();
+    assert!(seen.lines().any(|l| l == format!("DOCKER_HOST={host}")));
+    assert!(!seen.contains("elsewhere"));
+}
+
+#[test]
+fn only_the_values_given_are_pinned() {
+    let r = rig_with("pytest -q", Some("unix:///run/x.sock"), Some(""));
+    let out = wrapper_in(&r, &r.folder, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let seen = fs::read_to_string(&r.envf).unwrap();
+    assert!(seen.lines().any(|l| l == "DOCKER_HOST=unix:///run/x.sock"));
+    assert!(!seen.contains("DOCKER_CONTEXT"));
+}
+
+#[test]
+fn a_newline_or_nul_in_a_docker_value_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let docker = root.join("docker");
+    for bad in ["tcp://a\nb", "a\0b", "\n"] {
+        let h = write(&root, &root, &docker, "rust", RUN_ID, Some(bad), None);
+        assert!(h.is_err(), "host {bad:?}");
+        let c = write(&root, &root, &docker, "rust", RUN_ID, None, Some(bad));
+        assert!(c.is_err(), "context {bad:?}");
+    }
+    assert!(!root.join("run-tests").exists());
+}
+
+#[test]
+fn the_run_label_is_present_once_and_before_the_image() {
+    let r = rig("pytest -q");
+    let out = wrapper_in(&r, &r.folder, &["--label=x"]);
+    assert_eq!(out.status.code(), Some(0));
+    let argv = fs::read_to_string(&r.argv).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    let image = args.iter().position(|a| *a == "rust:1.100-slim").unwrap();
+    let label = format!("anthology-helper-run={RUN_ID}");
+    let at: Vec<usize> = (0..args.len()).filter(|&i| args[i] == label).collect();
+    assert_eq!(at.len(), 1, "{args:?}");
+    assert!(at[0] < image);
+    assert_eq!(args[at[0] - 1], "--label");
 }
 
 #[test]
