@@ -610,9 +610,7 @@ fn untrusted_is_unavailable_for_now() {
     assert!(!rig.claude_started());
 }
 
-// Needs Task 10's key folder check (`BadDirMode`), which Task 20's branch has not merged yet.
 #[test]
-#[ignore = "needs Task 10's key folder check merged into Task 20"]
 fn a_key_folder_that_is_not_700_is_unavailable() {
     let rig = Rig::new();
     rig.save_config();
@@ -861,4 +859,116 @@ fn a_termination_signal_stops_the_worker_before_the_helper_exits() {
         })
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// The files a run makes for itself and must not leave: the key helper, settings, MCP subset and
+/// test wrapper of the run, the worker record, and the input copies.
+fn run_leftovers(rig: &Rig) -> Vec<PathBuf> {
+    let mut left: Vec<PathBuf> = files(&rig.helper_dir())
+        .into_keys()
+        .filter(|p| {
+            p.file_name().is_some_and(|n| {
+                ["settings.json", "mcp.json", "run-tests", "worker.pgid"]
+                    .iter()
+                    .any(|f| n == *f)
+            }) || p.parent().is_some_and(|d| d.ends_with("keyhelpers"))
+        })
+        .collect();
+    left.extend(
+        entries(&rig.helper_dir().join("inputs"))
+            .into_iter()
+            .map(|p| PathBuf::from("inputs").join(p)),
+    );
+    left
+}
+
+#[test]
+fn a_termination_signal_during_the_tests_ends_the_job_clean() {
+    let rig = Rig::new();
+    rig.save_config();
+    // The fake Docker holds the test run until it is killed.
+    fs::write(rig.p("bin/docker-block"), "").unwrap();
+    write(&rig.p("side/note.txt"), "an input file\n");
+    let note = rig.p("side/note.txt");
+    let mut args = rig.job();
+    args.extend(["--input".to_string(), note.to_str().unwrap().to_string()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut child = rig
+        .command(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start anthology");
+    wait_for("the test run to start", || {
+        rig.p("bin/run-started").exists()
+    });
+    // The job is in its test phase: it has a worktree and an input copy.
+    assert!(
+        entries(&rig.helper_dir().join("inputs")).len() == 2,
+        "the input copy is made (its folder and the file)"
+    );
+    assert!(
+        fs::read_dir(rig.p("repo/.claude/worktrees"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("helper-")),
+        "a worktree exists"
+    );
+
+    let signaled = Command::new("sh")
+        .args(["-c", "kill -TERM \"$1\"", "sh", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(signaled.success());
+    let mut status = None;
+    wait_for("the helper to exit", || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().code(), Some(143));
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+    let ran = Ran {
+        code: 143,
+        stdout,
+        stderr: String::new(),
+    };
+    assert_eq!(ran.field("status"), "failed", "{}", ran.stdout);
+    assert_eq!(ran.field("reason"), "interrupted");
+    assert!(matches!(ran.result().get("worktree"), Some(Value::Null)));
+
+    assert_eq!(run_leftovers(&rig), Vec::<PathBuf>::new());
+    assert!(
+        !rig.helper_dir().join("record.json").exists(),
+        "an interrupted job leaves no record entry"
+    );
+    // No worktree, no branch.
+    let listed = Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(rig.p("repo"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count(),
+        1,
+        "only the main worktree is left"
+    );
+    let branches = Command::new("git")
+        .args(["branch", "--list", "helper/*"])
+        .current_dir(rig.p("repo"))
+        .output()
+        .unwrap();
+    assert!(branches.stdout.is_empty(), "a helper branch is left");
+    // The test containers were found by their label and killed.
+    let calls = fs::read_to_string(rig.p("bin/calls")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("ps -q --filter label=anthology-helper-run=")),
+        "{calls}"
+    );
+    assert!(calls.lines().any(|l| l == "kill abc123"), "{calls}");
 }

@@ -15,10 +15,11 @@
 //! and hands it to `anthology_helper::gate`; the job itself is `anthology_helper::run::run_job`.
 //!
 //! `SIGTERM`, `SIGINT` and `SIGHUP` set a cancel flag (`Arc<AtomicBool>`, [`Interrupt::cancel`]).
-//! The engine's run is wrapped so that it stops the worker, and everything it started, when the
-//! flag is set; the job then unwinds as for any failed worker, so its files, worktree and test
-//! container are cleaned up by their owners. The process never exits from the signal thread
-//! while the job runs, except on a second signal, the last resort of a user who will not wait.
+//! It goes to `run_job` through `Deps::cancel`: the runner stops the worker and the test run,
+//! cleans up its files, worktree and test containers, and ends `failed` with the reason
+//! `interrupted` (one stop path; this file wraps nothing). The process never exits from the
+//! signal thread while the job runs, except on a second signal, the last resort of a user who
+//! will not wait.
 //! After the job the exit code is the result's; a result that is not `done` after a signal exits
 //! 128 plus the signal, as a shell reports a death by it.
 
@@ -33,9 +34,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anthology_core::git::find_on_absolute_path;
 use anthology_core::{Env, sys};
 use anthology_helper::claude::{self, ClaudeCodeEngine};
-use anthology_helper::config::{self, EngineKind, Mode, Role};
+use anthology_helper::config::{self, Mode, Role};
 use anthology_helper::container::{DockerTests, TestSpec};
-use anthology_helper::engine::{Engine, EngineJob, EngineRun, Next};
 use anthology_helper::gate::{LazyInputs, gate_lazy};
 use anthology_helper::http::Endpoints;
 use anthology_helper::keyfile;
@@ -50,8 +50,6 @@ use crate::cmd::Output;
 
 /// How long `docker info` may take before Docker counts as not running.
 const DOCKER_INFO_TIME: Duration = Duration::from_secs(10);
-/// How often a waiting worker run looks whether a signal came.
-const SLICE: Duration = Duration::from_millis(100);
 /// The reason for a job that asks for a folder this version cannot trust (Task 25).
 const UNTRUSTED: &str = "untrusted folders are not supported yet";
 /// The variables `docker` gets: where the daemon is and where its config is, nothing else.
@@ -299,10 +297,6 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         claude,
         parent: env.clone(),
     };
-    let engine = Interruptible {
-        inner: &engine,
-        stop: Arc::clone(stop),
-    };
     let tests = DockerTests {
         docker: docker.clone(),
         env: docker_env(env),
@@ -321,6 +315,7 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         now: &now,
         key: &key,
         docker: &docker,
+        cancel: Some(Arc::clone(&stop.cancel)),
     };
     report(&run_job(&cfg, &args, &repo, &deps))
 }
@@ -410,8 +405,8 @@ fn docker_running(docker: &Path, env: &Env) -> bool {
 struct Interrupt {
     /// The first signal caught, as its number; 0 while none came.
     signal: AtomicI32,
-    /// Set by the first signal. The job stops its work when it sees this: the worker through
-    /// [`Interruptible`], and (Task 20's cancellation) `run_job` through `Deps`.
+    /// Set by the first signal. `run_job` gets it through `Deps::cancel` and stops the worker and
+    /// the test run, cleans up and ends `failed` with the reason `interrupted`.
     cancel: Arc<AtomicBool>,
 }
 
@@ -446,58 +441,4 @@ fn watch_signals(stop: &Arc<Interrupt>) -> std::io::Result<()> {
         }
     });
     Ok(())
-}
-
-/// An engine whose runs end as soon as a signal has been caught, and which starts none after.
-struct Interruptible<'a> {
-    inner: &'a dyn Engine,
-    stop: Arc<Interrupt>,
-}
-
-impl Engine for Interruptible<'_> {
-    fn kind(&self) -> EngineKind {
-        self.inner.kind()
-    }
-
-    fn start(&self, job: &EngineJob) -> Result<Box<dyn EngineRun>, String> {
-        if self.stop.cancelled() {
-            return Err("the helper was interrupted".to_string());
-        }
-        let run = self.inner.start(job)?;
-        Ok(Box::new(InterruptibleRun {
-            inner: run,
-            stop: Arc::clone(&self.stop),
-        }))
-    }
-}
-
-struct InterruptibleRun {
-    inner: Box<dyn EngineRun>,
-    stop: Arc<Interrupt>,
-}
-
-impl EngineRun for InterruptibleRun {
-    /// Waits in short slices, so that a signal ends the wait within [`SLICE`].
-    fn next(&mut self, window: Duration) -> Next {
-        let deadline = Instant::now().checked_add(window);
-        loop {
-            if self.stop.cancelled() {
-                // The worker's group ends here; what the run then reports is its exit.
-                self.inner.stop();
-                return self.inner.next(Duration::ZERO);
-            }
-            // A window too long to add to the clock never runs out.
-            let left = deadline.map_or(Duration::MAX, |d| {
-                d.saturating_duration_since(Instant::now())
-            });
-            match self.inner.next(left.min(SLICE)) {
-                Next::Silent if left > SLICE => {}
-                other => return other,
-            }
-        }
-    }
-
-    fn stop(&mut self) {
-        self.inner.stop();
-    }
 }
