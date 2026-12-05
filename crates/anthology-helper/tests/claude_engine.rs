@@ -15,7 +15,8 @@ use anthology_core::Env;
 use anthology_helper::claude::{
     ClaudeCodeEngine, EXPECTED_API_KEY_SOURCE, argv, find_claude, worker_env,
 };
-use anthology_helper::engine_standin::{Engine, EngineJob, EngineRun, Event, Filter, Next};
+use anthology_helper::engine_standin::{Engine, EngineJob, EngineRun, Event, Next};
+use anthology_helper::filter::Filter;
 use anthology_helper::pairing::{CONSOLE_URL, Endpoint, GO_URL};
 use anthology_helper::settings::{EMPTIED_VARS, run_settings, write_settings};
 use anthology_pycompat::json::{self, Map, Value};
@@ -55,7 +56,14 @@ impl Rig {
         let rig = Rig {
             t: tempfile::tempdir().unwrap(),
         };
-        for d in ["cap", "run", "job", "cfg", "keyhelpers", "home/.config/anthology-helper"] {
+        for d in [
+            "cap",
+            "run",
+            "job",
+            "cfg",
+            "keyhelpers",
+            "home/.config/anthology-helper",
+        ] {
             fs::create_dir_all(rig.p(d)).unwrap();
         }
         let key_dir = rig.p("home/.config/anthology-helper");
@@ -142,10 +150,10 @@ impl Rig {
     fn captured_pid(&self, name: &str) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Ok(s) = fs::read_to_string(self.p("cap").join(name)) {
-                if let Ok(n) = s.trim().parse() {
-                    return n;
-                }
+            if let Ok(s) = fs::read_to_string(self.p("cap").join(name))
+                && let Ok(n) = s.trim().parse()
+            {
+                return n;
             }
             assert!(Instant::now() < deadline, "the fake never wrote {name}");
             std::thread::sleep(Duration::from_millis(20));
@@ -199,7 +207,7 @@ fn strings(v: &Value) -> Vec<String> {
 fn alive(pid: u32) -> bool {
     if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
         let after = stat.rsplit(')').next().unwrap_or("");
-        return after.trim_start().chars().next() != Some('Z');
+        return !after.trim_start().starts_with('Z');
     }
     let out = Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -460,6 +468,52 @@ fn a_parent_secret_never_reaches_the_worker() {
     }
     assert!(env.lines().any(|l| l.starts_with("HOME=")));
     assert!(env.lines().any(|l| l.starts_with("PATH=")));
+
+    // The test process has its own environment (cargo sets a dozen variables at least): none of
+    // it may reach the worker. Only the listed names, the three the engine adds, and what the
+    // fake's own shell makes up.
+    let allowed = [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "CLAUDE_CONFIG_DIR",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "ENABLE_TOOL_SEARCH",
+        "CLAUDE_CODE_SKIP_PROMPT_HISTORY",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    ];
+    let names: Vec<&str> = env
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .collect();
+    let process_names: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| !allowed.contains(&k.as_str()))
+        .collect();
+    assert!(
+        !process_names.is_empty(),
+        "the test process has no variable of its own to leak"
+    );
+    for name in &names {
+        assert!(
+            allowed.contains(name),
+            "{name} reached the worker from the test process"
+        );
+    }
 }
 
 #[test]
@@ -517,7 +571,11 @@ fn the_canary_key_is_in_no_arg_env_file_or_log() {
     for dir in ["cap", "run", "keyhelpers"] {
         for (path, bytes) in files_below(&rig.p(dir)) {
             scanned += 1;
-            assert!(!contains(&bytes, CANARY), "the key is in {}", path.display());
+            assert!(
+                !contains(&bytes, CANARY),
+                "the key is in {}",
+                path.display()
+            );
         }
     }
     assert!(scanned >= 8, "the scan saw only {scanned} files");
@@ -560,7 +618,10 @@ fn write_settings_makes_a_private_file_even_over_a_wider_one() {
     let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
     let written = write_settings(&rig.p("run"), &run_settings(&job)).unwrap();
     assert_eq!(written, at);
-    assert_eq!(fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let text = fs::read_to_string(&at).unwrap();
     assert!(json::loads(&text).is_ok());
     assert!(!text.contains("old"));
@@ -626,7 +687,10 @@ fn stop_kills_the_whole_group() {
     assert!(gone_within(claude, 5), "the worker is still alive");
     assert!(gone_within(child, 5), "the worker's child is still alive");
     assert!(!rig.p("run/settings.json").exists());
-    assert!(matches!(run.next(Duration::from_millis(50)), Next::Ended(_)));
+    assert!(matches!(
+        run.next(Duration::from_millis(50)),
+        Next::Ended(_)
+    ));
 }
 
 #[test]
@@ -769,7 +833,10 @@ fn claude_is_found_by_claude_bin_then_by_the_absolute_path() {
     assert_eq!(find_claude(&env), Some(exe_b));
 
     // Nothing found: None.
-    assert_eq!(find_claude(&Env::default().with("PATH", "relative/dir")), None);
+    assert_eq!(
+        find_claude(&Env::default().with("PATH", "relative/dir")),
+        None
+    );
 }
 
 #[test]

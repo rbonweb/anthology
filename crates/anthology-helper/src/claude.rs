@@ -182,11 +182,7 @@ pub struct ClaudeCodeEngine {
 }
 
 /// Reads `source` line by line to its end: each non-empty line goes to the log, then to `tx`.
-fn pump<R: Read + Send + 'static>(
-    source: R,
-    log: Arc<Mutex<File>>,
-    tx: mpsc::Sender<String>,
-) {
+fn pump<R: Read + Send + 'static>(source: R, log: Arc<Mutex<File>>, tx: mpsc::Sender<String>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(source);
         let mut buf = Vec::new();

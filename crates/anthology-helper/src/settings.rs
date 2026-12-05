@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anthology_pycompat::json::{self, Map, Value};
 
-use crate::engine_standin::{EngineJob, Filter};
+use crate::engine_standin::EngineJob;
+use crate::filter::Filter;
 
 /// Variables the run settings set to `""`, so that nothing from the user's own settings or login
 /// (a gateway token, a cloud provider switch, a saved OAuth token) decides which service the run
@@ -109,8 +110,7 @@ pub fn disallowed_tools(filter: &Filter) -> Vec<String> {
 fn shell_word(path: &Path) -> String {
     let s = path.to_string_lossy();
     let plain = !s.is_empty()
-        && s
-            .chars()
+        && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%,".contains(c));
     if plain {
         s.into_owned()

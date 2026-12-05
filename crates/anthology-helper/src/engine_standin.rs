@@ -2,13 +2,14 @@
 //!
 //! Every item below is marked `// SWAP(Task <M>)`: once that task's branch is merged, delete this
 //! file, point the `use` lines in `settings.rs`, `claude.rs` and `tests/claude_engine.rs` at the
-//! real modules (`engine`, `filter`, `stream`) and drop the `pub mod engine_standin;` line.
-//! The shapes follow the plan's published signatures.
+//! real modules (`engine`, `stream`) and drop the `pub mod engine_standin;` line. The shapes
+//! follow the plan's published signatures. Task 13's `filter::Filter` is already merged here.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config::EngineKind;
+use crate::filter::Filter;
 use crate::pairing::Endpoint;
 
 // SWAP(Task 12): `Tokens` lives with the local stores.
@@ -17,16 +18,6 @@ use crate::pairing::Endpoint;
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
-}
-
-// SWAP(Task 13): `filter::Filter`.
-/// The per-job tool filter: tool rules for the command line and for the settings file.
-#[derive(Clone, Debug, Default)]
-pub struct Filter {
-    pub allowed_tools: Vec<String>,
-    pub disallowed_tools: Vec<String>,
-    pub allow_rules: Vec<String>,
-    pub deny_rules: Vec<String>,
 }
 
 // SWAP(Task 14): `engine::{Event, Next, EngineRun, EngineJob, Engine}`.
