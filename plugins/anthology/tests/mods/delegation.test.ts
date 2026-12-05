@@ -859,26 +859,29 @@ test('compose does not add the section twice', async ($, on) => {
   expect(r.sections.filter(s => s.id === 'anthology:coordinator')).toHaveLength(1)
 })
 
-// --- the project's own agents come first ----------------------------------------------------------
+// --- the session's agent choice names the agent ---------------------------------------------------
 
-test('the coordinator section sends the change to the project own agent when one fits', async ($, on) => {
+test('the coordinator section sends the change to the agent the session agent choice names', async ($, on) => {
   engine(on)
   const s = (await compose($)).sections.find(x => x.id === 'anthology:coordinator')
   if (!s) throw new Error('no coordinator section')
-  expect(s.text).toContain("the project's own when one fits, else anthology:implementer")
+  expect(s.text).toContain("the agent the session's agent choice names, else anthology:implementer")
+  expect(s.text).not.toContain("the project's own")
+  expect(s.text).toContain('(5 lines, 3 edits a turn)')
   expect(s.text.length).toBeLessThanOrEqual(400)
 })
 
-test('the refusal names the project own agent first and the anthology one as the fallback', async ($, on) => {
+test('the refusal names the agent the agent choice names first and the anthology one as the fallback', async ($, on) => {
   engine(on)
   const code = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
   expect(code.deny).toContain(
-    "Dispatch the project's own matching agent when one fits, else anthology:implementer (anthology:debugger for a bug fix), with this change.",
+    "Dispatch the agent the session's agent choice names for this job, else anthology:implementer (anthology:debugger for a bug fix), with this change.",
   )
+  expect(code.deny).not.toContain("project's own matching agent")
   const md = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/docs/a.md`, content: 'x' })
-  expect(md.deny).toContain("Dispatch the project's own matching agent when one fits, else anthology:docs-writer, with this change.")
+  expect(md.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:docs-writer, with this change.")
   const ui = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/web/a.css`, content: 'x' })
-  expect(ui.deny).toContain("Dispatch the project's own matching agent when one fits, else anthology:ui-designer, with this change.")
+  expect(ui.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:ui-designer, with this change.")
 })
 
 test('a dispatch to any agent is never refused or redirected', async ($, on) => {
