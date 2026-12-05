@@ -122,14 +122,16 @@ fn spellings(p: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(test)]
 fn glob_of(p: &Path) -> String {
     format!("/{}/**", p.to_string_lossy().trim_end_matches('/'))
 }
 
 /// The path rules for `p`: `//<given>/**`, and `//<canonical>/**` when the folder is reached
 /// through a link and the two differ. The double slash makes the rule absolute. This does not
-/// check the path; `build` does.
-pub fn path_globs(p: &Path) -> Vec<String> {
+/// check the path; `build` does. Only the unit tests call it.
+#[cfg(test)]
+pub(crate) fn path_globs(p: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for s in spellings(p) {
         let g = glob_of(&s);
@@ -355,4 +357,33 @@ pub fn build(input: &FilterInput) -> Result<Filter, String> {
         disallowed_tools: disallowed,
         deny_rules: deny,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glob(p: &Path) -> String {
+        format!("/{}/**", p.display())
+    }
+
+    #[test]
+    fn path_globs_gives_two_spellings_for_a_link_and_one_for_a_real_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let folder = root.join("job");
+        std::fs::create_dir_all(&folder).unwrap();
+        let link = root.join("l");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let real = glob(&folder);
+        assert_eq!(path_globs(&link), [glob(&link), real.clone()]);
+        assert_eq!(path_globs(&folder), [real]);
+        // A folder that does not exist yet has only the given spelling.
+        let missing = folder.join("not-there");
+        assert_eq!(path_globs(&missing), [glob(&missing)]);
+        // A trailing slash does not double up.
+        let slash = PathBuf::from(format!("{}/", folder.display()));
+        assert_eq!(path_globs(&slash), [glob(&folder)]);
+        assert!(path_globs(Path::new("/x"))[0].starts_with("//x"));
+    }
 }

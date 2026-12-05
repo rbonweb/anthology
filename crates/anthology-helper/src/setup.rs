@@ -1,4 +1,4 @@
-//! `anthology helper setup preview|apply` (Task 24): what the setup step shows the user, and the
+//! `anthology helper setup preview|apply`: what the setup step shows the user, and the
 //! one write it makes after they agree.
 //!
 //! [`preview`] writes nothing. It reports what it found (key files by name, never by value), the
@@ -73,7 +73,7 @@ pub struct SetupArgs {
     /// Roles typed by the user, which replace the saved or default role.
     pub roles: Vec<(Role, Endpoint, String)>,
     pub quota: Option<QuotaBehavior>,
-    /// Ask the Console once per enabled connection (preview only).
+    /// Ask the Console once per enabled connection (`apply` asks after it has written).
     pub check: bool,
     /// Turn the helper on for the repo (apply only, and only when the repo is approved).
     pub repo_on: bool,
@@ -186,9 +186,16 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
         }
     };
     let (file, var) = key.clone().unwrap_or_default();
+    // Go and no connection on a first setup: the shipped defaults are console roles, which need a
+    // connection, so they are left out and the user's own `--role` values define the roles.
+    let go_only = old.is_none() && a.go && a.connections.is_empty();
     let mut cfg = old
         .clone()
         .unwrap_or_else(|| config::defaults(&file, &var, Vec::new(), false));
+    if go_only {
+        cfg.roles
+            .retain(|_, spec| spec.endpoint != Endpoint::Console);
+    }
     cfg.key_file = file.clone();
     cfg.key_var = var.clone();
     for (id, label) in &a.connections {
@@ -219,6 +226,12 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
     }
     if let Some(quota) = a.quota {
         cfg.quota = quota;
+    }
+    if go_only && !cfg.roles.contains_key(&Role::Default) {
+        errors.push(
+            "a Go-only setup (--go and no --connection) needs a default role: pass --role default=go:<model>"
+                .to_string(),
+        );
     }
     // A key that could not be settled already has its error; its placeholder names would add
     // false ones.
@@ -381,6 +394,24 @@ fn run_checks(env: &Env, plan: &Plan) -> Vec<Value> {
             })
             .collect()
     })
+}
+
+/// The connections in config order, each with its `check` row (`null` when it has none).
+fn connection_rows(cfg: &HelperConfig, checks: &[Value]) -> Value {
+    Value::Array(
+        cfg.connections
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                object(vec![
+                    ("id", text(&c.id)),
+                    ("label", text(&c.label)),
+                    ("enabled", Value::Bool(c.enabled)),
+                    ("check", checks.get(i).cloned().unwrap_or(Value::Null)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn role_rows(roles: &BTreeMap<Role, RoleSpec>) -> Value {
@@ -546,20 +577,7 @@ pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool)
     } else {
         Vec::new()
     };
-    let connections = plan
-        .cfg
-        .connections
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            object(vec![
-                ("id", text(&c.id)),
-                ("label", text(&c.label)),
-                ("enabled", Value::Bool(c.enabled)),
-                ("check", checks.get(i).cloned().unwrap_or(Value::Null)),
-            ])
-        })
-        .collect();
+    let connections = connection_rows(&plan.cfg, &checks);
     let config_diff = if plan.key.is_some() {
         let new = config::to_json(&plan.cfg);
         Value::Str(unified("config.json", plan.old_text.as_deref(), &new))
@@ -588,7 +606,7 @@ pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool)
         ("key_files", key_file_rows(env, &found)),
         ("stray_key_files", strings(&stray)),
         ("go_seen", Value::Bool(go_seen)),
-        ("connections", Value::Array(connections)),
+        ("connections", connections),
         ("roles", role_rows(&plan.cfg.roles)),
         ("errors", strings(&plan.errors)),
         (
@@ -641,12 +659,18 @@ pub fn apply(
             }
         }
     };
-    object(vec![
+    let mut out = vec![
         ("ok", Value::Bool(true)),
         (
             "config",
             Value::Str(config::config_path(env).to_string_lossy().into_owned()),
         ),
         ("repo_switch", text(switch)),
-    ])
+    ];
+    // Everything is written: a check that fails changes nothing that was saved.
+    if a.check {
+        let checks = run_checks(env, &plan);
+        out.push(("connections", connection_rows(&plan.cfg, &checks)));
+    }
+    object(out)
 }

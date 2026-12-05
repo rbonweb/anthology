@@ -1,4 +1,4 @@
-//! `helper setup preview|apply` (Task 24). No call leaves the machine: `detect` is a closure, and
+//! `helper setup preview|apply`. No call leaves the machine: `detect` is a closure, and
 //! `--check` talks to the testkit's local server. The key value in every test is a canary built at
 //! run time; no assertion prints it.
 
@@ -266,6 +266,111 @@ fn a_go_claude_role_typed_by_the_user_is_an_error() {
     );
 }
 
+/// Go and no connection: the arguments of a user who has only OpenCode Go.
+fn go_only(f: &Fixture) -> SetupArgs {
+    SetupArgs {
+        connections: Vec::new(),
+        go: true,
+        roles: vec![(Role::Default, Endpoint::Go, "glm-5.3-flash".to_string())],
+        ..args(f)
+    }
+}
+
+#[test]
+fn a_go_only_setup_with_a_go_default_role_previews_and_applies_with_no_console_role() {
+    let f = with_key_file();
+    let a = go_only(&f);
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    assert!(strings(&out, "errors").is_empty(), "{}", text(&out));
+    let roles = list(&out, "roles");
+    assert!(!roles.is_empty());
+    assert!(
+        roles
+            .iter()
+            .all(|r| get(r, "endpoint").as_str() == Some("go")),
+        "{}",
+        text(&out)
+    );
+    let applied = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(
+        get(&applied, "ok").as_bool(),
+        Some(true),
+        "{}",
+        text(&applied)
+    );
+    let saved = config::load(&f.env).unwrap().expect("config saved");
+    assert!(saved.connections.is_empty());
+    assert!(
+        saved.roles.values().all(|r| r.endpoint == Endpoint::Go),
+        "{:?}",
+        saved.roles
+    );
+    assert_eq!(saved.roles[&Role::Default].model, "glm-5.3-flash");
+    assert_eq!(saved.roles[&Role::Bulk].model, "glm-5.3-flash");
+    assert!(!saved.roles.contains_key(&Role::Fallback));
+}
+
+#[test]
+fn a_go_only_setup_without_a_default_role_says_to_pass_one() {
+    let f = with_key_file();
+    let mut a = go_only(&f);
+    a.roles = Vec::new();
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    let errors = strings(&out, "errors");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("--role default=go:<model>")),
+        "{errors:?}"
+    );
+    let refused = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&refused, "ok").as_bool(), Some(false));
+    assert!(
+        strings(&refused, "errors")
+            .iter()
+            .any(|e| e.contains("--role default=go:<model>"))
+    );
+    assert!(
+        !config::config_path(&f.env).exists(),
+        "a refused apply wrote"
+    );
+}
+
+#[test]
+fn a_go_only_setup_still_refuses_a_claude_model_on_go() {
+    let f = with_key_file();
+    let mut a = go_only(&f);
+    a.roles = vec![(Role::Default, Endpoint::Go, "claude-haiku-5-5".to_string())];
+    let refused = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&refused, "ok").as_bool(), Some(false));
+    assert!(
+        strings(&refused, "errors")
+            .iter()
+            .any(|e| e.contains("never runs a Claude model")),
+        "{}",
+        text(&refused)
+    );
+    assert!(!config::config_path(&f.env).exists());
+}
+
+#[test]
+fn go_with_a_connection_keeps_the_console_roles() {
+    let f = with_key_file();
+    let mut a = args(&f);
+    a.go = true;
+    let applied = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(
+        get(&applied, "ok").as_bool(),
+        Some(true),
+        "{}",
+        text(&applied)
+    );
+    let saved = config::load(&f.env).unwrap().unwrap();
+    assert_eq!(saved.roles[&Role::Default].endpoint, Endpoint::Console);
+    assert_eq!(saved.roles[&Role::Fallback].endpoint, Endpoint::Console);
+    assert_eq!(saved.roles[&Role::Bulk].endpoint, Endpoint::Go);
+}
+
 #[test]
 fn apply_writes_only_the_config_and_the_repo_switch() {
     let f = with_key_file();
@@ -429,6 +534,67 @@ fn check_reports_each_connection_and_never_the_key() {
     );
     assert_eq!(server.requests().len(), 1);
     assert!(!text(&out).contains(&f.key));
+}
+
+/// `apply --check` saves first, then asks the same question as `preview --check`.
+#[test]
+fn apply_check_saves_the_config_then_reports_each_connection_and_never_the_key() {
+    let f = with_key_file();
+    let server = TestServer::http();
+    server.route(
+        "/inference/anthropic/v1/messages",
+        Route::ok(br#"{"id":"m","type":"message","role":"assistant","content":[]}"#),
+    );
+    let env = f.env.clone().with(
+        "ANTHOLOGY_HELPER_TEST_CONSOLE",
+        &server.url("/inference/anthropic"),
+    );
+    let mut a = args(&f);
+    a.check = true;
+    let out = apply(&env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    let conns = list(&out, "connections");
+    assert_eq!(conns.len(), 1);
+    assert_eq!(get(&conns[0], "id").as_str(), Some("acct-1"));
+    assert_eq!(
+        get(get(&conns[0], "check"), "ok").as_bool(),
+        Some(true),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(!text(&out).contains(&f.key));
+    assert!(config::config_path(&f.env).exists());
+}
+
+#[test]
+fn apply_without_check_makes_no_call_and_reports_no_checks() {
+    let f = with_key_file();
+    let server = TestServer::http();
+    let env = f.env.clone().with(
+        "ANTHOLOGY_HELPER_TEST_CONSOLE",
+        &server.url("/inference/anthropic"),
+    );
+    let out = apply(&env, &args(&f), &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    assert!(server.requests().is_empty());
+    assert!(!out.as_object().unwrap().contains_key("connections"));
+}
+
+#[test]
+fn a_refused_apply_makes_no_check_call() {
+    let f = with_key_file();
+    put_key(&f, 0o644);
+    let server = TestServer::http();
+    let env = f.env.clone().with(
+        "ANTHOLOGY_HELPER_TEST_CONSOLE",
+        &server.url("/inference/anthropic"),
+    );
+    let mut a = args(&f);
+    a.check = true;
+    let out = apply(&env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(false));
+    assert!(server.requests().is_empty());
 }
 
 #[test]
