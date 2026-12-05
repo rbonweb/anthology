@@ -11,9 +11,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anthology_core::Env;
 use anthology_helper::brief::brief;
@@ -128,6 +128,8 @@ struct ScriptEngine {
     jobs: Mutex<Vec<EngineJob>>,
     /// Like the real engine: `settings.json` and the MCP subset go when a worker is stopped.
     deletes_on_stop: bool,
+    /// Set when a worker is stopped.
+    flag_on_stop: Option<Arc<AtomicBool>>,
     /// For each start: did the MCP subset the job names exist?
     mcp_present: Mutex<Vec<Option<bool>>>,
     /// The `run-tests` wrapper as it was at each start.
@@ -138,6 +140,8 @@ struct ScriptEngine {
 struct DeletingRun {
     inner: Box<dyn EngineRun>,
     files: Vec<PathBuf>,
+    /// Set when the worker is stopped (a stop signal that comes between two phases).
+    flag_on_stop: Option<Arc<AtomicBool>>,
 }
 
 impl EngineRun for DeletingRun {
@@ -149,6 +153,9 @@ impl EngineRun for DeletingRun {
         self.inner.stop();
         for f in &self.files {
             let _ = std::fs::remove_file(f);
+        }
+        if let Some(flag) = &self.flag_on_stop {
+            flag.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -163,6 +170,11 @@ impl ScriptEngine {
 
     fn deleting(mut self) -> ScriptEngine {
         self.deletes_on_stop = true;
+        self
+    }
+
+    fn setting_on_stop(mut self, flag: &Arc<AtomicBool>) -> ScriptEngine {
+        self.flag_on_stop = Some(Arc::clone(flag));
         self
     }
 
@@ -220,12 +232,19 @@ impl Engine for ScriptEngine {
             panic!("the engine died");
         }
         let run: Box<dyn EngineRun> = Box::new(script.stream.run());
-        if !self.deletes_on_stop {
+        if !self.deletes_on_stop && self.flag_on_stop.is_none() {
             return Ok(run);
         }
-        let mut files = vec![job.run_dir.join("settings.json")];
-        files.extend(job.mcp_config.clone());
-        Ok(Box::new(DeletingRun { inner: run, files }))
+        let mut files = Vec::new();
+        if self.deletes_on_stop {
+            files.push(job.run_dir.join("settings.json"));
+            files.extend(job.mcp_config.clone());
+        }
+        Ok(Box::new(DeletingRun {
+            inner: run,
+            files,
+            flag_on_stop: self.flag_on_stop.clone(),
+        }))
     }
 }
 
@@ -237,9 +256,25 @@ struct FakeTests {
     calls: AtomicUsize,
     /// Per call: the files that run writes into the folder.
     leaves: Mutex<VecDeque<Vec<(String, String)>>>,
+    /// A run that blocks until the cancel flag is set (a test that never ends).
+    blocks: bool,
+    /// Set when a run ends (a stop signal that comes between two phases).
+    flag_after: Option<Arc<AtomicBool>>,
+    /// How many runs were stopped by the flag.
+    stopped: AtomicUsize,
 }
 
 impl FakeTests {
+    fn blocking(mut self) -> FakeTests {
+        self.blocks = true;
+        self
+    }
+
+    fn setting_after(mut self, flag: &Arc<AtomicBool>) -> FakeTests {
+        self.flag_after = Some(Arc::clone(flag));
+        self
+    }
+
     fn new(answers: Vec<TestOutcome>) -> FakeTests {
         FakeTests {
             answers: Mutex::new(answers.into()),
@@ -297,11 +332,34 @@ impl TestRunner for FakeTests {
         for (rel, text) in left {
             write(&folder.join(rel), &text);
         }
-        self.answers
+        let outcome = self
+            .answers
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(pass)
+            .unwrap_or_else(pass);
+        if let Some(flag) = &self.flag_after {
+            flag.store(true, Ordering::SeqCst);
+        }
+        outcome
+    }
+
+    fn run_cancellable(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: &AtomicBool,
+    ) -> TestOutcome {
+        if !self.blocks {
+            return self.run(folder, spec, stall);
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        while !cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        fail("stopped")
     }
 }
 
@@ -315,6 +373,8 @@ struct Fx {
     spec: PathBuf,
     /// The `docker` the run is given: one that does not exist, unless a test swaps it.
     docker: PathBuf,
+    /// The cancel flag the run is given: none, unless a test sets one.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 fn connection(id: &str) -> Connection {
@@ -381,6 +441,7 @@ fn fx() -> Fx {
         cfg,
         spec,
         docker: PathBuf::from("/nonexistent/bin/docker"),
+        cancel: None,
     }
 }
 
@@ -438,6 +499,7 @@ impl Fx {
             now: &now,
             key: &self.key,
             docker: &self.docker,
+            cancel: self.cancel.clone(),
         };
         run_job(&self.cfg, args, self.repo.path(), &deps)
     }
@@ -1695,4 +1757,207 @@ fn a_spec_with_no_text_cannot_be_committed_so_no_worker_starts() {
     assert_eq!(r.status, Status::Failed);
     assert!(reason(&r).contains("commit title"), "{}", reason(&r));
     assert_eq!(engine.starts(), 0);
+}
+
+/// The ends of a job that was stopped by the cancel flag are all the same: `failed`, with the
+/// reason `interrupted`, no record entry, no secret or input copy left, no worktree.
+fn assert_interrupted_and_clean(fx: &Fx, r: &JobResult) {
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(r), "interrupted");
+    assert_eq!(r.commit, None);
+    assert_eq!(r.worktree, None);
+    assert!(record::load(&fx.env).is_empty());
+    assert!(fx.files_in("keyhelpers").is_empty());
+    assert!(fx.files_in("inputs").is_empty());
+    assert!(fx.helper_branches().is_empty());
+    assert_eq!(fx.helper_worktrees(), 0);
+    assert_eq!(
+        git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+        "1"
+    );
+    let runs = fx.helper_dir().join("runs");
+    for run in std::fs::read_dir(&runs).into_iter().flatten() {
+        for file in std::fs::read_dir(run.unwrap().path()).unwrap() {
+            let name = file.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !["settings.json", "mcp.json", "run-tests"].contains(&name.as_str()),
+                "{name} was left behind"
+            );
+        }
+    }
+}
+
+/// A job with an input file and a fake `docker`, and a cancel flag.
+fn cancellable(fx: &mut Fx) -> (Arc<AtomicBool>, JobArgs) {
+    let flag = Arc::new(AtomicBool::new(false));
+    fx.cancel = Some(Arc::clone(&flag));
+    fx.docker = fake_docker();
+    let input = fx.side.path().join("build.log");
+    std::fs::write(&input, "log line\n").unwrap();
+    let args = JobArgs {
+        inputs: vec![input],
+        ..fx.args()
+    };
+    (flag, args)
+}
+
+fn killed_by_label(fx: &Fx) -> bool {
+    docker_log(fx).contains("kill abc123 def456")
+}
+
+#[test]
+fn a_flag_set_while_the_worker_runs_stops_it_and_cleans_up() {
+    let mut fx = fx();
+    fx.cfg.start_secs = 60;
+    fx.cfg.stall_secs = 60;
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![hangs_before_working("conn-a/claude-haiku-5-5")]);
+    let tests = FakeTests::default();
+    let started = Instant::now();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while engine.starts() == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        fx.run(&args, &engine, &tests)
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the 60 s window ran out"
+    );
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+    assert_eq!(tests.calls(), 0);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_while_the_tests_run_stops_them_and_cleans_up() {
+    let mut fx = fx();
+    fx.cfg.stall_secs = 60;
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().blocking();
+    let started = Instant::now();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while tests.calls() == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            flag.store(true, Ordering::SeqCst);
+        });
+        fx.run(&args, &engine, &tests)
+    });
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.starts(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_between_the_worker_and_the_tests_starts_no_test_run() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .setting_on_stop(&flag);
+    let tests = FakeTests::default();
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.calls(), 0);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_between_the_tests_and_the_commit_makes_no_commit() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    // The tests pass, and the signal comes as they end.
+    let tests = FakeTests::default().setting_after(&flag);
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.calls(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_as_the_tests_fail_starts_no_retry() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::new(vec![fail("boom")]).setting_after(&flag);
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_before_the_start_starts_nothing() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    flag.store(true, Ordering::SeqCst);
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 0);
+}
+
+#[test]
+fn a_flag_set_as_a_worker_is_refused_starts_no_failover() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    // The first worker is refused and stopped, and the signal comes as it stops: the next
+    // connection is not tried.
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .setting_on_stop(&flag);
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn a_docker_test_run_is_stopped_by_the_flag_and_its_container_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let job = tempfile::tempdir().unwrap();
+    let docker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-docker-hang.sh");
+    let tests = anthology_helper::container::DockerTests {
+        docker,
+        env: Env::default()
+            .with_os("PATH", std::env::var_os("PATH").expect("PATH is set"))
+            .with_os("HOME", home.path()),
+    };
+    let spec = TestSpec {
+        command: "cargo test".to_string(),
+        image: "rust:1".to_string(),
+    };
+    let flag = AtomicBool::new(false);
+    let started = Instant::now();
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        tests.run_cancellable(job.path(), &spec, Duration::from_secs(120), &flag)
+    });
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(!out.passed);
+    assert!(!out.stalled);
+    let log = std::fs::read_to_string(home.path().join("fake-docker.log")).unwrap();
+    assert!(log.contains("rm -f anthology-helper-test-"), "{log}");
 }

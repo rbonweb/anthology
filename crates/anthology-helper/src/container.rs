@@ -8,7 +8,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,9 @@ const KEEP_BYTES: usize = 4 * TAIL_CHARS;
 
 /// How long `docker rm -f` of a stalled container may take.
 const REMOVE_TIME: Duration = Duration::from_secs(30);
+
+/// How often a run that can be cancelled looks at its flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What to run: a shell command, in this image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +45,20 @@ pub struct TestOutcome {
 /// Runs a job's tests in `folder`. A run that prints nothing for `stall` is stopped.
 pub trait TestRunner {
     fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome;
+
+    /// [`run`](TestRunner::run), and a run is stopped (its container removed) soon after `cancel`
+    /// is set. It then comes back as not passed and not stalled. The stall timer is unchanged and
+    /// no other time limit is added. A runner that cannot be stopped keeps this default, which
+    /// waits for the run to end.
+    fn run_cancellable(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        _cancel: &AtomicBool,
+    ) -> TestOutcome {
+        self.run(folder, spec, stall)
+    }
 }
 
 /// The arguments of `docker` for one test run, from `run` on: the options of the `run-tests`
@@ -106,6 +123,29 @@ pub struct DockerTests {
 
 impl TestRunner for DockerTests {
     fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome {
+        self.run_for(folder, spec, stall, None)
+    }
+
+    fn run_cancellable(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: &AtomicBool,
+    ) -> TestOutcome {
+        self.run_for(folder, spec, stall, Some(cancel))
+    }
+}
+
+impl DockerTests {
+    /// One run: stopped after `stall` of silence and, when `cancel` is given, soon after it is set.
+    fn run_for(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: Option<&AtomicBool>,
+    ) -> TestOutcome {
         let failed = |why: String| TestOutcome {
             passed: false,
             stalled: false,
@@ -159,15 +199,33 @@ impl TestRunner for DockerTests {
 
         let mut kept: Vec<u8> = Vec::new();
         let mut stalled = false;
+        let mut cancelled = false;
+        let mut last_output = Instant::now();
         loop {
-            match rx.recv_timeout(stall) {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                cancelled = true;
+                // The child is not reaped yet, so its group id is still its own.
+                sys::kill_group(child.id());
+                break;
+            }
+            // With a cancel flag the wait is cut into short turns, so the flag is seen; the stall
+            // time is still counted from the last output.
+            let left = stall.saturating_sub(last_output.elapsed());
+            let wait = if cancel.is_some() {
+                left.min(CANCEL_POLL)
+            } else {
+                left
+            };
+            match rx.recv_timeout(wait) {
                 Ok(chunk) => {
+                    last_output = Instant::now();
                     kept.extend_from_slice(&chunk);
                     if kept.len() > 2 * KEEP_BYTES {
                         kept.drain(..kept.len() - KEEP_BYTES);
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if last_output.elapsed() < stall => {}
                 Err(RecvTimeoutError::Timeout) => {
                     // Silent for the stall time. A child that already ended only left a process
                     // behind that holds the pipe: that is no stall.
@@ -179,11 +237,11 @@ impl TestRunner for DockerTests {
             }
         }
         let status = child.wait();
-        if stalled {
+        if stalled || cancelled {
             self.remove(&name);
         }
         TestOutcome {
-            passed: !stalled && status.is_ok_and(|s| s.success()),
+            passed: !stalled && !cancelled && status.is_ok_and(|s| s.success()),
             stalled,
             tail: last_chars(&kept),
         }

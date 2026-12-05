@@ -13,7 +13,9 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anthology_core::git::{Git, TimedGit};
 use anthology_core::{Env, fsx};
@@ -25,7 +27,7 @@ use crate::claude::EXPECTED_API_KEY_SOURCE;
 use crate::commit::{commit, commit_title};
 use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, model_id};
 use crate::container::{TestRunner, TestSpec};
-use crate::engine::{Engine, EngineJob, Filter};
+use crate::engine::{Engine, EngineJob, EngineRun, Filter, Next};
 use crate::failover::Failure;
 use crate::filter::{self, FilterInput, path_globs};
 use crate::http::{Endpoints, go_usage};
@@ -49,6 +51,38 @@ const SHOWN_VIOLATIONS: usize = 5;
 const WORKER_TEXT_CHARS: usize = 200;
 /// How long one `docker ps` or `docker kill` of ours may take.
 const DOCKER_CALL: Duration = Duration::from_secs(20);
+/// How often a wait for the worker looks at the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// A running worker that is stopped as soon as the cancel flag is set: its waits are cut into
+/// short turns, and the flag is read between them. The window the caller gave still counts as a
+/// whole, so the start and stall times mean what they did.
+struct Watched<'r> {
+    inner: &'r mut dyn EngineRun,
+    cancel: &'r AtomicBool,
+}
+
+impl EngineRun for Watched<'_> {
+    fn next(&mut self, window: Duration) -> Next {
+        let end = Instant::now().checked_add(window);
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                self.inner.stop();
+                // The worker was stopped from outside: the run ends with no result, as a kill does.
+                return Next::Ended(-15);
+            }
+            let left = end.map_or(CANCEL_POLL, |e| e.saturating_duration_since(Instant::now()));
+            match self.inner.next(left.min(CANCEL_POLL)) {
+                Next::Silent if end.is_none_or(|e| Instant::now() < e) => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+}
 
 /// What a job is asked to do.
 #[derive(Clone, Debug)]
@@ -89,6 +123,10 @@ pub struct Deps<'a> {
     pub now: &'a dyn Fn() -> i64,
     pub key: &'a Secret,
     pub docker: &'a Path,
+    /// Set by the command on a stop signal. The runner starts nothing new once it is set, stops
+    /// the worker and the test run, cleans up as on any other end, and ends `failed` with the
+    /// reason `interrupted` and no record entry.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Why a job ended before it was done.
@@ -199,6 +237,8 @@ struct Run<'a, 'd> {
     leftovers: Vec<PathBuf>,
     /// Facts the result's reason carries on a done job.
     notes: Vec<String>,
+    /// The job ended because the cancel flag was set.
+    interrupted: bool,
     res: JobResult,
     /// Cost of each console run, by connection, for the spend store.
     spend: Vec<(String, f64)>,
@@ -260,6 +300,7 @@ impl<'a, 'd> Run<'a, 'd> {
             wrapper_written: false,
             leftovers: Vec::new(),
             notes: Vec::new(),
+            interrupted: false,
             res,
             spend: Vec::new(),
             went_to_go: false,
@@ -274,8 +315,26 @@ impl<'a, 'd> Run<'a, 'd> {
         self.deps.env
     }
 
+    fn cancel_set(&self) -> bool {
+        self.deps
+            .cancel
+            .as_deref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
+    }
+
+    /// Ends the job when the cancel flag is set. Called before each phase: nothing new starts
+    /// once the flag is set.
+    fn check_cancel(&mut self) -> Step<()> {
+        if self.cancel_set() {
+            self.interrupted = true;
+            return Err(Stop::failed("interrupted"));
+        }
+        Ok(())
+    }
+
     /// Every step of the job. `Ok` means it is done.
     fn go(&mut self) -> Step<()> {
+        self.check_cancel()?;
         let spec = self.check_role()?;
         self.spec_text = self.read_spec()?;
         // The commit title comes from the spec: no worker runs for a job that cannot be committed.
@@ -291,6 +350,8 @@ impl<'a, 'd> Run<'a, 'd> {
         self.prepare()?;
         let mut number = 0;
         for cand in self.candidates(&spec) {
+            // Before each candidate: nothing new starts once the flag is set.
+            self.check_cancel()?;
             number += 1;
             if let Flow::Done = self.attempt(&cand, number)? {
                 return Ok(());
@@ -797,6 +858,8 @@ impl<'a, 'd> Run<'a, 'd> {
         wrapper: Option<&Path>,
         text: String,
     ) -> Step<AttemptEnd> {
+        // Before each start: the first, a retry, the next candidate.
+        self.check_cancel()?;
         let _ = write_private(&self.run_dir.join("brief.md"), text.as_bytes());
         let mcp_config = match &self.mcp_subset {
             Some(subset) => Some(
@@ -832,7 +895,17 @@ impl<'a, 'd> Run<'a, 'd> {
             start: Duration::from_secs(self.cfg.start_secs),
             stall: Duration::from_secs(self.cfg.stall_secs),
         };
-        let end = drive(run.as_mut(), &expect, &windows);
+        let end = match self.deps.cancel.as_deref() {
+            Some(cancel) => drive(
+                &mut Watched {
+                    inner: run.as_mut(),
+                    cancel,
+                },
+                &expect,
+                &windows,
+            ),
+            None => drive(run.as_mut(), &expect, &windows),
+        };
         // The worker and everything it started end before the folder is read.
         run.stop();
         drop(run);
@@ -844,6 +917,8 @@ impl<'a, 'd> Run<'a, 'd> {
         {
             self.count(cand, *tokens, *cost_usd);
         }
+        // A stop signal during the run ends the job, whatever the worker last said.
+        self.check_cancel()?;
         Ok(end)
     }
 
@@ -984,7 +1059,14 @@ impl<'a, 'd> Run<'a, 'd> {
             let Some(test) = &self.args.test else {
                 break changes;
             };
-            let outcome = self.deps.tests.run(folder, test, stall);
+            // Before the test run: nothing new starts once the flag is set.
+            self.check_cancel()?;
+            let outcome = match self.deps.cancel.as_deref() {
+                Some(cancel) => self.deps.tests.run_cancellable(folder, test, stall, cancel),
+                None => self.deps.tests.run(folder, test, stall),
+            };
+            // A run that was stopped by the flag says nothing about the tests.
+            self.check_cancel()?;
             if outcome.stalled {
                 self.res.tests = "stalled";
                 return Err(Stop::failed("test stalled"));
@@ -1031,6 +1113,7 @@ impl<'a, 'd> Run<'a, 'd> {
         let paths: Vec<String> = changes.into_iter().map(|c| c.path).collect();
         // The commit names the worktree's own git directory and the sha the branch was cut from;
         // the folder's `.git` file is not read. It is checked all the same.
+        self.check_cancel()?;
         self.check_git_pointer(folder)?;
         let made = commit(env, folder, &wt.git_dir, &wt.base_sha, &paths, &title)
             .map_err(|e| Stop::failed(format!("the commit was refused: {e}")))?;
@@ -1117,7 +1200,9 @@ impl<'a, 'd> Run<'a, 'd> {
         if self.went_to_go {
             self.snapshot_go_usage(now);
         }
-        if self.res.attempts > 0 {
+        // A job that was interrupted says nothing about its model: no entry, so a Ctrl-C never
+        // lowers a pass rate.
+        if self.res.attempts > 0 && !self.interrupted {
             let outcome = match (self.res.status, self.retried) {
                 (Status::Done, false) => Outcome::FirstRun,
                 (Status::Done, true) => Outcome::AfterRetry,
