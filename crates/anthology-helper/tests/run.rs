@@ -1453,7 +1453,7 @@ fn a_read_job_writes_the_answer_to_out() {
     assert_eq!(fx.helper_worktrees(), 0);
     // The worker works in the folder it was given, with read tools only.
     let job = &engine.jobs()[0];
-    assert_eq!(job.folder, fx.repo.path());
+    assert_eq!(job.folder, std::fs::canonicalize(fx.repo.path()).unwrap());
     assert!(
         job.brief
             .contains("You have read and search tools only. Cite every claim as path:line.")
