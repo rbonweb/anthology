@@ -582,7 +582,7 @@ impl<'a> Paths<'a> {
             if !self.strict && pystr::char_len(word) > MAX_PATH_STRING {
                 return Ok(false);
             }
-            any_of(path_candidates(word), |piece| {
+            any_of(path_candidates(word, self.strict), |piece| {
                 let candidates = if !piece.contains('{') {
                     vec![piece]
                 } else if self.strict {
@@ -782,13 +782,92 @@ fn is_home_dir(comps: &[&str], home_comps: &[String]) -> bool {
         || comps == ["root"]
 }
 
+/// How many times [`hidden_paths`] reads what the last round found: `-d@X`, `type=bind,source=@X`
+/// and `--mount=type=bind,source=@X` each need up to three.
+const HIDDEN_ROUNDS: usize = 3;
+
+/// What a word part can hide a path behind, each a piece of `part` ([`hidden_paths`]): the text
+/// after a leading `@` (`curl -d @FILE`), after a glued short option (`grep -fFILE`), and each
+/// comma-separated piece with the value of its own `key=value` (`--mount type=bind,source=DIR`).
+fn peel(part: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    if let Some(rest) = part.strip_prefix('@') {
+        found.push(rest);
+    }
+    let mut chars = part.chars();
+    if chars.next() == Some('-') && chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        found.push(chars.as_str());
+    }
+    if part.contains(',') {
+        for piece in commas_outside_braces(part) {
+            found.push(piece);
+            if let Some((_, value)) = piece.split_once('=') {
+                found.push(value);
+            }
+        }
+    }
+    found
+}
+
+/// `part` cut at the commas that are not inside a `{...}` group: the shell expands a group
+/// first (`a/{b,.config/chromium}/c` is two paths, not a comma list). A brace left open is not
+/// a group, so every comma of such a part cuts it.
+fn commas_outside_braces(part: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, c) in part.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                pieces.push(&part[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return part.split(',').collect();
+    }
+    pieces.push(&part[start..]);
+    pieces
+}
+
+/// Adds to `parts` what [`peel`] finds in them, and in what it found, for [`HIDDEN_ROUNDS`]
+/// rounds. Every find is a piece of a part, so a word with no `/` and no name of a protected
+/// folder has none ([`may_name_key`] and [`text_may_name_key`] can still skip it).
+fn hidden_paths(parts: &mut Vec<&str>) {
+    let mut seen: HashSet<&str> = parts.iter().copied().collect();
+    let mut round: Vec<&str> = parts.clone();
+    for _ in 0..HIDDEN_ROUNDS {
+        let mut found = Vec::new();
+        for part in round {
+            for piece in peel(part) {
+                if seen.insert(piece) {
+                    found.push(piece);
+                }
+            }
+        }
+        parts.extend(&found);
+        round = found;
+    }
+}
+
 /// `_path_candidates(token)`: the token, the part after its first `=`, the decoded form of a
 /// percent-encoded `file:` URL among those, and each `:`-separated piece; empty ones dropped.
-pub(crate) fn path_candidates(token: &str) -> Vec<String> {
-    let mut parts = vec![token.to_string()];
+/// `strict` (production, D-8 "Rust stricter") also reads what [`hidden_paths`] finds in the
+/// token and its part after `=` (after a leading `@`, a glued short option, a comma) as
+/// parts of their own, so they are decoded and split on `:` too. Python reads none of those.
+pub(crate) fn path_candidates(token: &str, strict: bool) -> Vec<String> {
+    let mut parts = vec![token];
     if let Some((_, after)) = token.split_once('=') {
-        parts.push(after.to_string());
+        parts.push(after);
     }
+    if strict {
+        hidden_paths(&mut parts);
+    }
+    let mut parts: Vec<String> = parts.into_iter().map(str::to_string).collect();
     let decoded: Vec<String> = parts
         .iter()
         .filter(|p| search(&ENCODED_FILE_URL, p))
@@ -1071,17 +1150,55 @@ mod tests {
 
     #[test]
     fn path_candidates_split_on_equals_and_colons_and_decode_file_urls() {
+        for strict in [false, true] {
+            assert_eq!(
+                path_candidates("a=b:c", strict),
+                ["a=b:c", "b:c", "a=b", "c", "b", "c"]
+            );
+            assert_eq!(
+                path_candidates("file:%2Fx", strict),
+                ["file:%2Fx", "file:/x", "file", "%2Fx", "file", "/x"]
+            );
+            // other URLs are not decoded
+            assert_eq!(path_candidates("q%2Fx", strict), ["q%2Fx"]);
+            assert!(path_candidates("", strict).is_empty());
+        }
+    }
+
+    #[test]
+    fn path_candidates_read_past_an_at_a_glued_short_option_and_commas() {
+        let has = |token: &str, path: &str| {
+            path_candidates(token, true).iter().any(|c| c == path)
+                && !path_candidates(token, false).iter().any(|c| c == path)
+        };
+        assert!(has("@/x/y", "/x/y"));
+        assert!(has("f=@/x/y", "/x/y"));
+        assert!(has("--data-binary=@/x/y", "/x/y"));
+        assert!(has("-f/x/y", "/x/y"));
+        assert!(has("-d@/x/y", "/x/y"));
+        assert!(has("-v/x/y:/k", "/x/y"));
+        assert!(has("type=bind,source=/x/y,target=/k", "/x/y"));
+        assert!(has("--mount=type=bind,source=/x/y", "/x/y"));
+        assert!(has("--mount=type=bind,source=@/x/y", "/x/y"));
+        assert!(has("a,/x/y", "/x/y"));
+        // a comma inside a brace group does not split it: the shell expands the group first
+        assert!(has("source=/x/{y,z},target=/k", "/x/{y,z}"));
         assert_eq!(
-            path_candidates("a=b:c"),
-            ["a=b:c", "b:c", "a=b", "c", "b", "c"]
+            path_candidates("a/{b,.config/chromium}/c", true),
+            ["a/{b,.config/chromium}/c"]
         );
-        assert_eq!(
-            path_candidates("file:%2Fx"),
-            ["file:%2Fx", "file:/x", "file", "%2Fx", "file", "/x"]
-        );
-        // other URLs are not decoded
-        assert_eq!(path_candidates("q%2Fx"), ["q%2Fx"]);
-        assert!(path_candidates("").is_empty());
+        // a brace left open is not a group
+        assert!(has("{x,/x/y", "/x/y"));
+        // Python's reading (not strict) finds none of them; a plain word gains nothing
+        assert_eq!(path_candidates("a,b", false), ["a,b"]);
+        assert_eq!(path_candidates("-la", false), ["-la"]);
+        assert_eq!(path_candidates("@/x/y", false), ["@/x/y"]);
+        assert_eq!(path_candidates("a,b", true), ["a,b", "a", "b"]);
+        assert_eq!(path_candidates("-la", true), ["-la", "a"]);
+        assert_eq!(path_candidates("--long", true), ["--long"]);
+        assert_eq!(path_candidates("-", true), ["-"]);
+        assert_eq!(path_candidates("a@b.com", true), ["a@b.com"]);
+        assert_eq!(path_candidates("@", true), ["@"]);
     }
 
     #[test]
@@ -1182,6 +1299,33 @@ mod tests {
             assert!(text_may_name_key(&format!("open('a/{c}b')")), "{c}");
         }
         assert!(!text_may_name_key("open('a/anthology-helpe/b')"));
+    }
+
+    #[test]
+    fn the_early_skip_cannot_hide_a_key_path_behind_an_at_a_glued_option_or_commas() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let hit = |code: &str| paths.code_hits_key(&[code.to_string()], None, true);
+        // every piece of a word is a part of it, so the word and its text still pass the skip
+        for code in [
+            "run('@/home/tester/.config/anthology-helper/k')",
+            "run('f=@~/.config/anthology-helper/k')",
+            "run('-f$HOME/.config/anthology-helper/k')",
+            "run('-f~/.config/anthology-helper/k')",
+            "run('-d@/home/tester/.config/anthology-helper/k')",
+            "run('type=bind,source=/home/tester/.config/anthology-helper,target=/k')",
+            "run('type=bind,source=~/.config/{anthology-,x}helper,target=/k')",
+            "run('a,/home/tester/.config/ANTHOLOGY-HELPER/k')",
+        ] {
+            assert!(text_may_name_key(code), "{code}");
+            assert_eq!(hit(code), Ok(true), "{code}");
+        }
+        for code in [
+            "run('@a/b', 'f=@c/d', '-fe/g', 'type=bind,source=/x,target=/k')",
+            "run('@/home/tester/.config/anthology/k')",
+        ] {
+            assert_eq!(hit(code), Ok(false), "{code}");
+        }
     }
 
     #[test]
