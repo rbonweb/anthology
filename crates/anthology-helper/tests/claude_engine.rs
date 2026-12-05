@@ -690,7 +690,9 @@ fn the_settings_file_is_private_and_gone_after_the_run() {
 fn write_settings_makes_a_private_file_even_over_a_wider_one() {
     let rig = Rig::new();
     let at = rig.p("run/settings.json");
-    fs::write(&at, "old").unwrap();
+    // A word the new text cannot hold by chance: on macOS the test folder is under
+    // `/var/folders`, and the settings name paths from it.
+    fs::write(&at, "STALE-BYTES-OF-THE-OLD-FILE").unwrap();
     fs::set_permissions(&at, fs::Permissions::from_mode(0o644)).unwrap();
     let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
     let written = write_settings(&rig.p("run"), &run_settings(&job)).unwrap();
@@ -701,7 +703,7 @@ fn write_settings_makes_a_private_file_even_over_a_wider_one() {
     );
     let text = fs::read_to_string(&at).unwrap();
     assert!(json::loads(&text).is_ok());
-    assert!(!text.contains("old"));
+    assert!(!text.contains("STALE-BYTES"));
 }
 
 #[test]
