@@ -4,7 +4,7 @@
 //! and the variable in it, never the value. Provider ids are data: they live in the connections
 //! the user adds, never in this source.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -252,6 +252,7 @@ pub fn validate(cfg: &HelperConfig) -> Vec<String> {
             cfg.key_var
         ));
     }
+    let mut seen = BTreeSet::new();
     for c in &cfg.connections {
         if !valid_provider_id(&c.id) {
             problems.push(format!(
@@ -259,10 +260,23 @@ pub fn validate(cfg: &HelperConfig) -> Vec<String> {
                 c.id
             ));
         }
+        if !seen.insert(c.id.as_str()) {
+            problems.push(format!("connection id {:?} is listed twice", c.id));
+        }
+        if c.label.chars().any(char::is_control) {
+            problems.push(format!(
+                "connection {:?}: the label has a control character",
+                c.id
+            ));
+        }
     }
     for (role, spec) in &cfg.roles {
-        if pairing::model_name(&spec.model).is_empty() {
-            problems.push(format!("role {}: the model name is empty", role.name()));
+        if spec.model.contains('/') {
+            problems.push(format!(
+                "role {}: the model is a bare name without '/' ({:?}); the provider id comes from a connection",
+                role.name(),
+                spec.model
+            ));
         }
         if let Err(e) = pairing::check_pair(spec.endpoint, &spec.model) {
             problems.push(format!("role {}: {e}", role.name()));
@@ -270,10 +284,24 @@ pub fn validate(cfg: &HelperConfig) -> Vec<String> {
     }
     let has_connection = cfg.connections.iter().any(|c| c.enabled);
     let has_go_role = cfg.roles.values().any(|r| r.endpoint == Endpoint::Go);
-    if !has_connection && !has_go_role {
-        problems.push(
-            "no enabled connection and no go role: the helper has nothing to run on".to_string(),
-        );
+    if !has_connection {
+        let console: Vec<&str> = cfg
+            .roles
+            .iter()
+            .filter(|(_, r)| r.endpoint == Endpoint::Console)
+            .map(|(role, _)| role.name())
+            .collect();
+        if !console.is_empty() {
+            problems.push(format!(
+                "console roles ({}) need an enabled connection",
+                console.join(", ")
+            ));
+        } else if !has_go_role {
+            problems.push(
+                "no enabled connection and no go role: the helper has nothing to run on"
+                    .to_string(),
+            );
+        }
     }
     problems
 }
@@ -386,9 +414,9 @@ fn parse(doc: &str) -> Result<HelperConfig, String> {
         .and_then(Value::as_object)
         .ok_or("\"roles\" must be an object")?;
     for (name, spec) in table.iter() {
-        // A role this version does not know is left alone, as an unknown key is.
+        // An unknown role is refused, not dropped: the user's intent for it would go unseen.
         let Some(role) = Role::parse(name) else {
-            continue;
+            return Err(format!("unknown role {name:?}"));
         };
         let ctx = format!("role {name}");
         let m = spec
@@ -437,8 +465,15 @@ pub fn load(env: &Env) -> Result<Option<HelperConfig>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }
-    let bytes = fsx::read_regular(&path, Some(MAX_CONFIG_BYTES))
+    // One byte past the bound, so an oversized file is told from one that is exactly the bound.
+    let bytes = fsx::read_regular(&path, Some(MAX_CONFIG_BYTES + 1))
         .map_err(|e| format!("cannot read {}: {}", path.display(), e.py_str()))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "{} is larger than the {MAX_CONFIG_BYTES}-byte limit for the config file",
+            path.display()
+        ));
+    }
     let doc =
         String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8", path.display()))?;
     parse(&doc)
