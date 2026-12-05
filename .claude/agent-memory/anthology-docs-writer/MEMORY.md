@@ -2,8 +2,9 @@
 ## feedback
 - [Fetch origin build first](feedback-worktree-base-can-be-stale.md) — The agent worktree can branch from an old build commit; fetch and fast-forward before editing
 ## project
+- [Skill packs page mirrors packs.rs](project-skill-packs-docs-mirror.md) — docs/skill-packs.md repeats the packs.rs exit codes, limits, runs_code keys and attach checks, so both change together
+- [Writing docs that pass the slop corpus](project-slop-gate-docs-page-gotchas.md) — How to show specimens and waiver syntax in docs/slop-gate.md, and how the density rules count lists of three in wh…
 - [Routing guide lines pinned by tests](project-routing-guide-pinned-needles.md) — Which guide and large-builds phrases tests pin, the 4100 cap, and which guide lines are spare
-- [Writing docs that pass the slop corpus](project-slop-gate-docs-page-gotchas.md) — How to show specimens and waiver syntax in docs/slop-gate.md without tripping the slop rules
 - [dashboard-copy is hand-written knowledge](project-dashboard-copy-first-party.md) — plugins/anthology/knowledge/dashboard-copy is first-party: edit by hand, keep under 12000 bytes, own wording, kee…
 - [Release prep: lock commands and the map budget](project-release-prep-lock-and-map-budget.md) — How to bump the workspace locks with only our crates changing, and that the project map budget is not…
 - [Agent prompt and guide edit gotchas](project-agent-prompt-edit-gotchas.md) — Roster bans the word credit; body cap 60 lines; the CHANGELOG is the root file; guide sat at exactly 3800 characters
