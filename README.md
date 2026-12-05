@@ -79,6 +79,7 @@ See [Removing](docs/setup.md#removing) for what it keeps and what to delete by h
 - [Setup, updating and removing](docs/setup.md): what `/anthology:setup` changes, what happens at session start, project rules and the agent choice, replacing the official superpowers and design-skills.
 - [Agents, commands and working rules](docs/agents.md): model roles, the roster, the commands and host mode.
 - [Skill packs](docs/skill-packs.md): attaching and detaching skill plugins, what `attach` asks first, and how project rules rank against skill text.
+- [The board skill](docs/board.md): the rules agents follow for cards on your task board, the nine statuses and the file fallback.
 - [Claude Code mods](docs/mods.md): strict delegation, the after-work check, the status pane, and the switches that turn them off.
 - [The slop gate](docs/slop-gate.md): the rules, what counts as new text, waivers and the switch.
 - [Check a repo before you open it](docs/check-repo.md): `anthology check-repo` and `/anthology:check-repo` read a clone or a git URL for malicious code, from outside the repo, before any hook, install or build can run.

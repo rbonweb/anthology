@@ -2196,6 +2196,8 @@ mod skills_folder_test {
     use super::*;
 
     #[test]
+    // The name is the Python method name the ledger requires (port/ledger/test_session_start.tsv);
+    // the list also holds `board` now.
     fn test_skills_folder_is_the_three_commands_and_large_builds() {
         let mut names: Vec<String> = fs::read_dir(real_plugin().join("skills"))
             .unwrap()
@@ -2203,10 +2205,12 @@ mod skills_folder_test {
             .collect();
         names.sort();
         // `check-repo` is the model-invoked check that setup offers; `skills` is the model-invoked
-        // command that lists, finds, attaches and detaches skill packs.
+        // command that lists, finds, attaches and detaches skill packs; `board` is the model-invoked
+        // rulebook for cards on the owner's task board.
         assert_eq!(
             names,
             vec![
+                "board",
                 "check-repo",
                 "export",
                 "import",
