@@ -9,13 +9,18 @@
 //! - [`config`]: the roles, the connections and the private `config.json`.
 //! - [`filter`]: the deny-first tool rules for one job, built from checked paths.
 //! - [`mcp`]: the MCP servers a job may see, copied from the user's own Claude Code config.
+//! - [`keyfile`]: the key folder `~/.config/anthology-helper/`, its mode and link checks, and the
+//!   redacted `Secret`.
+//! - [`scripts`]: the per-run `apiKeyHelper` script and the `run-tests` Docker wrapper.
 #![deny(unsafe_code)]
 
 pub mod config;
 pub mod filter;
+pub mod keyfile;
 pub mod mcp;
 pub mod pairing;
 pub mod record;
+pub mod scripts;
 pub mod spend;
 pub mod status;
 pub mod store;
