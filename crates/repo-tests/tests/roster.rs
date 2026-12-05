@@ -408,6 +408,9 @@ mod roster_test {
             "merge only a pr the lead names",
             "version and lock-file bumps",
             "run a named test command",
+            // The lead hands pushes and probes to ops (workflow v2, 2026-12-05).
+            "git sync, pushes,",
+            "run a probe the lead names",
         ] {
             assert!(do_section.contains(needle), "Do lacks {needle:?}");
         }
@@ -1325,13 +1328,14 @@ mod roster_test {
             "{PLUGIN}/skills/large-builds/SKILL.md"
         )))
         .expect("the large-builds skill");
+        // The skill wraps its lines, so compare with single spaces.
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let skill = flat(&skill);
         for needle in [
             "## Models and cost",
-            "Haiku-first, one dispatch, for:",
+            "Sonnet does implementation (plan tasks and prose)",
             "Escalate to Sonnet when: a check fails twice,",
-            "Opus\n  only when the problem is large or open",
-            "A fix round touching 1-2 files is a fresh Haiku dispatch given the review",
-            "The final whole-branch review runs\n  on Sonnet; Opus only when the branch is large or open.",
+            "Opus only when the problem is large or open",
             "run a real check before reporting done",
             "never polls CI in its own turns",
             "anthology:ops",
@@ -1341,104 +1345,215 @@ mod roster_test {
         }
     }
 
-    // Haiku-first tiers (owner, 2026-12-05): the plan-writing skill labels each task's Model, the
-    // subagent-driven-development skill picks models by the same rule, and docs/agents.md says it.
+    // Model tiers by evidence (lead decision, 2026-12-05, from the model-fit audit): Sonnet
+    // implements, Haiku only pilots small schema or proto tasks, a fix round keeps the agent's own
+    // model unless it is small, and Haiku takes lookups, docs, ops and scoped re-reviews. The
+    // plan-writing skill labels each task's Model, the subagent-driven-development skill picks
+    // models by the same rule, and docs/agents.md says it.
     #[test]
-    fn test_haiku_first_tiers_reach_the_skills_and_docs() {
+    fn test_model_tiers_by_evidence_reach_the_skills_and_docs() {
         let read = |path: &str| std::fs::read_to_string(repo::path(path)).expect(path);
-        let plans = read("plugins/anthology-superpowers/skills/writing-plans/SKILL.md");
-        for needle in [
-            "**Model:** haiku | sonnet | opus",
-            "sonnet; opus only when the problem is large or open",
-            "ends with a real check the agent must run before it reports done",
-            "then one fresh reviewer on Sonnet (Opus only when the branch is large or open)",
-        ] {
-            assert!(plans.contains(needle), "writing-plans: {needle}");
-        }
-        let sdd_dir = "plugins/anthology-superpowers/skills/subagent-driven-development";
-        let sdd = read(&format!("{sdd_dir}/SKILL.md"));
-        for needle in [
-            "**Haiku-first, one dispatch, for:**",
-            "**Escalate to Sonnet when:** a check fails twice,",
-            "a 1-2 file round is a fresh Haiku\n  dispatch (references/fix-loop.md)",
-            "never run a Haiku agent at low effort",
-            "run a real check before reporting",
-            "pass the task's `Model:` line from the plan as the\ndispatch model, subject to escalation",
-            "dispatch with the task's `Model:` line from the plan, subject to\n  escalation",
-            "The final whole-branch review runs on Sonnet; Opus only when the branch is\nlarge or open.",
-            "a fix round touching 1-2 files is a fresh Haiku dispatch given\nthe review findings as a file path; a bigger fix round resumes the original\nagent and keeps its model",
-        ] {
-            assert!(
-                sdd.contains(needle),
-                "subagent-driven-development: {needle}"
-            );
-        }
-        let fix_loop = read(&format!("{sdd_dir}/references/fix-loop.md"));
-        assert!(fix_loop.contains("A fix round touching 1-2 files — a fresh Haiku dispatch."));
-        assert!(fix_loop.contains("agent that did the task) and keep its model"));
-        assert!(fix_loop.contains("if it fails twice, the next round goes to Sonnet"));
-        assert!(fix_loop.contains("Rounds 4-5 always escalate (below), even for 1-2 files."));
-        let codex = read(
-            "plugins/anthology-superpowers/skills/using-superpowers/references/codex-tools.md",
-        );
-        assert!(codex.contains("The one exception is a fix round touching 1-2 files"));
-        let executing = read("plugins/anthology-superpowers/skills/executing-plans/SKILL.md");
-        assert!(executing.contains("on Sonnet, or on Opus\nonly when the branch is large or open"));
-        assert!(executing.contains("which may not be\nSonnet."));
-        let final_review = read(&format!("{sdd_dir}/references/final-review.md"));
-        assert!(final_review.contains("on Sonnet, or Opus only when the branch is large or open"));
-        let implementer = read(&format!("{sdd_dir}/implementer-prompt.md"));
-        assert!(implementer.contains("the task's `Model:` line from the plan, subject to"));
-        let docs = read("docs/agents.md");
-        for needle in [
-            "Haiku, one dispatch; escalation triggers below",
-            "A Haiku task gets one dispatch. Escalate to Sonnet when:",
-            "run a real check before reporting done",
-            "a bigger fix round resumes the original agent and keeps its model",
-            "The researcher, architect and product-planner default to Sonnet",
-        ] {
-            assert!(docs.contains(needle), "docs/agents.md: {needle}");
-        }
-        // One escalation wording in every copy of the rule, so it cannot drift: the trigger
-        // list is the same words (line breaks and bold marks aside), and each copy keeps its own
-        // exact phrase for the one-dispatch job list.
-        let guide = read("plugins/anthology/templates/routing-guide.md");
-        let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
         let flat = |text: &str| {
             let text = text.replace('*', "");
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         };
-        for (name, text, jobs) in [
-            ("routing guide", &guide, "Haiku-first, one dispatch, for:"),
-            (
-                "large-builds",
-                &large_builds,
-                "Haiku-first, one dispatch, for:",
-            ),
-            (
-                "subagent-driven-development",
-                &sdd,
-                "Haiku-first, one dispatch, for:",
-            ),
-            (
-                "docs/agents.md",
-                &docs,
-                "Haiku, one dispatch; escalation triggers below",
-            ),
-            (
-                "writing-plans",
-                &plans,
-                "haiku, one dispatch; escalation triggers below",
-            ),
+        let plans = read("plugins/anthology-superpowers/skills/writing-plans/SKILL.md");
+        for needle in [
+            "Model: haiku | sonnet | opus",
+            "sonnet; opus only when the problem is large or open",
+            "ends with a real check the agent must run before it reports done",
+            "then one fresh reviewer on Sonnet (Opus only for a large or security-critical branch)",
         ] {
-            let text = flat(text);
+            assert!(flat(&plans).contains(needle), "writing-plans: {needle}");
+        }
+        let sdd_dir = "plugins/anthology-superpowers/skills/subagent-driven-development";
+        let sdd = read(&format!("{sdd_dir}/SKILL.md"));
+        let sdd_flat = flat(&sdd);
+        for needle in [
+            "Escalate to Sonnet when: a check fails twice,",
+            "never run a Haiku agent at low effort",
+            "run a real check before reporting",
+            "pass the task's `Model:` line from the plan as the dispatch model, subject to escalation",
+            "dispatch with the task's `Model:` line from the plan, subject to escalation",
+            "Fix rounds: resume the original agent on its model;",
+            "except a rounds 1-3 fix of 1-2 files and at most 2 findings, which is a fresh Haiku dispatch (references/fix-loop.md)",
+        ] {
+            assert!(
+                sdd_flat.contains(needle),
+                "subagent-driven-development: {needle}"
+            );
+        }
+        let fix_loop = flat(&read(&format!("{sdd_dir}/references/fix-loop.md")));
+        for needle in [
+            "Rounds 1-3, a fix touching 1-2 files with at most 2 findings — a fresh Haiku dispatch.",
+            "agent that did the task) and keep its model",
+            "if it fails twice, the next round goes to Sonnet",
+            "Rounds 4-5 always escalate (below), even for 1-2 files.",
+        ] {
+            assert!(fix_loop.contains(needle), "fix-loop: {needle}");
+        }
+        let codex = read(
+            "plugins/anthology-superpowers/skills/using-superpowers/references/codex-tools.md",
+        );
+        assert!(flat(&codex).contains(
+            "The one exception is a rounds 1-3 fix touching 1-2 files with at most 2 findings"
+        ));
+        let executing = flat(&read(
+            "plugins/anthology-superpowers/skills/executing-plans/SKILL.md",
+        ));
+        for needle in [
+            "on Sonnet, or on Opus only for a large or security-critical branch",
+            "(Sonnet, or Opus only for a large or security-critical branch)",
+            "which may not be Sonnet.",
+        ] {
+            assert!(executing.contains(needle), "executing-plans: {needle}");
+        }
+        let final_review = flat(&read(&format!("{sdd_dir}/references/final-review.md")));
+        assert!(
+            final_review
+                .contains("on Sonnet, or Opus only for a large or security-critical branch")
+        );
+        let implementer = read(&format!("{sdd_dir}/implementer-prompt.md"));
+        assert!(implementer.contains("the task's `Model:` line from the plan, subject to"));
+        let docs = read("docs/agents.md");
+        for needle in [
+            "A Haiku pilot gets one dispatch. Escalate to Sonnet when:",
+            "run a real check before reporting done",
+            "every other fix round resumes the original agent on its model",
+            "The researcher, architect and product-planner default to Sonnet",
+        ] {
+            assert!(flat(&docs).contains(needle), "docs/agents.md: {needle}");
+        }
+        // One wording in every copy of the tier rules, so it cannot drift: the same words (line
+        // breaks, bold marks and table bars aside) for the pilot, the fix rounds, the Haiku jobs,
+        // the prompt size, the escalation triggers and the Opus review.
+        let guide = read("plugins/anthology/templates/routing-guide.md");
+        let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
+        for (name, text) in [
+            ("routing guide", &guide),
+            ("large-builds", &large_builds),
+            ("subagent-driven-development", &sdd),
+            ("docs/agents.md", &docs),
+            ("writing-plans", &plans),
+        ] {
+            let text = flat(text).to_lowercase();
             for needle in [
-                jobs,
-                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K,",
+                "only as a measured pilot for small schema or proto tasks",
+                "record each result in the plan's ledger",
+                "resume the original agent on its model",
+                "a fresh haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings",
+                "fetching a known page, docs without design judgment, ops (merge, ci watch, bump), scoped re-reviews of non-security diffs under 4 files",
+                "keep haiku prompts under 100k tokens",
+                "escalate to sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100k,",
                 "could not verify",
                 "or the task needs a design decision",
+                "large or security-critical branch",
             ] {
                 assert!(text.contains(needle), "{name}: {needle}");
+            }
+            assert!(!text.contains("haiku-first"), "{name}: Haiku-first");
+            assert!(!text.contains("when the branch is large or open"), "{name}");
+        }
+        // First reviews on Sonnet, no second review of a task without a fix, parallel dispatch of
+        // disjoint work, the split of a task over 15 files and the hand-off of mechanical lead
+        // work: the copies the lead and agents read.
+        for (name, text) in [
+            ("routing guide", &guide),
+            ("large-builds", &large_builds),
+            ("subagent-driven-development", &sdd),
+            ("docs/agents.md", &docs),
+        ] {
+            let text = flat(text).to_lowercase();
+            for needle in [
+                "no second review of a task without a fix in between",
+                "opus only for the final review of a large or security-critical branch",
+                "dispatched together",
+                "a task touching more than about 15 files is split across 2-4 agents by disjoint file slices",
+            ] {
+                assert!(text.contains(needle), "{name}: {needle}");
+            }
+            assert!(!text.contains("15 edits"), "{name}: edits");
+        }
+        // The slice rules and the published-interface exception live where the lead dispatches.
+        for (name, text) in [
+            ("large-builds", &large_builds),
+            ("subagent-driven-development", &sdd),
+            ("docs/agents.md", &docs),
+        ] {
+            let text = flat(text).to_lowercase();
+            for needle in [
+                "unless that output is a published interface (start early)",
+                "one sub-brief per slice",
+                "one line per slice and then the task line",
+                "the final whole-branch review is not a second review of a task",
+            ] {
+                if name == "subagent-driven-development" && needle.starts_with("unless") {
+                    continue;
+                }
+                assert!(text.contains(needle), "{name}: {needle}");
+            }
+        }
+        // The final Opus review needs `[keep model]` or the dispatch check rewrites it.
+        for (name, text) in [
+            ("large-builds", flat(&large_builds)),
+            ("docs/agents.md", flat(&docs)),
+            (
+                "final-review",
+                flat(&read(&format!("{sdd_dir}/references/final-review.md"))),
+            ),
+        ] {
+            assert!(text.contains("[keep model]"), "{name}");
+        }
+        for (name, text) in [
+            ("routing guide", &guide),
+            ("large-builds", &large_builds),
+            ("docs/agents.md", &docs),
+        ] {
+            let text = flat(text);
+            assert!(
+                text.contains("CI watching, merge pre-checks, merges, pushes and probes"),
+                "{name}"
+            );
+            assert!(
+                text.contains("pass an agent its frontmatter default"),
+                "{name}"
+            );
+        }
+        assert!(!sdd_flat.contains("Never dispatch multiple implementation subagents in parallel"));
+        assert!(!flat(&large_builds).contains("the exception to"));
+        // A fresh Haiku fix round is a rounds 1-3 exception and never unqualified: the phrase for a
+        // small fix round may not appear in any copy without "rounds 1-3" next to it.
+        let copies = [
+            ("routing guide", flat(&guide)),
+            ("large-builds", flat(&large_builds)),
+            ("subagent-driven-development", sdd_flat),
+            ("fix-loop", fix_loop),
+            ("codex-tools", flat(&codex)),
+            ("docs/agents.md", flat(&docs)),
+            ("writing-plans", flat(&plans)),
+        ];
+        for (name, text) in copies {
+            for phrase in [
+                "fix round touching 1-2 files",
+                "1-2 file fix round",
+                "1-2 file round",
+                "fix touching 1-2 files",
+            ] {
+                for (at, _) in text.match_indices(phrase) {
+                    let from = text[..at]
+                        .char_indices()
+                        .rev()
+                        .nth(80)
+                        .map_or(0, |(i, _)| i);
+                    let to = (at + phrase.len() + 80).min(text.len());
+                    let to = (to..=text.len())
+                        .find(|i| text.is_char_boundary(*i))
+                        .unwrap();
+                    assert!(
+                        text[from..to].to_lowercase().contains("rounds 1-3"),
+                        "{name}: {phrase:?} without rounds 1-3 nearby"
+                    );
+                }
             }
         }
     }
@@ -1454,10 +1569,18 @@ mod roster_test {
         }
     }
 
-    // Writers report at push and leave CI to the lead's watcher (owner, 2026-12-04).
+    // Writers report at push and leave CI to the lead's watcher (owner, 2026-12-04). The
+    // docs-writer and ui-designer carry it too (session-time audit, 2026-12-05: the docs-writer
+    // polled CI for 0.7 h; the writers that had the line broke it 1 time in 96).
     #[test]
     fn test_builders_report_at_push_and_never_poll_ci() {
-        for name in ["implementer", "debugger"] {
+        for name in [
+            "implementer",
+            "debugger",
+            "specialist",
+            "docs-writer",
+            "ui-designer",
+        ] {
             let (_, body) = agent(name).unwrap();
             let rules = section(&body, "Do").unwrap();
             assert!(
@@ -1465,6 +1588,99 @@ mod roster_test {
                 "{name}"
             );
         }
+    }
+
+    /// The test scope rule, one wording in the test line of every writer that preloads or may
+    /// load the test-driven-development and verification skills (session-time audit, 2026-12-05:
+    /// 29% of implementers ran the whole suite because those skills ask for it). It sits in `Do`,
+    /// which the agent reads after the skills, and it names the two skills it beats.
+    const TEST_SCOPE_RULE: &str = "While developing, run only the tests (and linter) for what you changed. This rule overrides the test-driven-development and verification skills: run the test file or package you touched. With CI, never run the whole suite: CI runs it. With no CI, run the whole suite once, at the end, before the final report.";
+
+    #[test]
+    fn test_writers_scope_tests_over_the_skills() {
+        for name in [
+            "implementer",
+            "debugger",
+            "specialist",
+            "ui-designer",
+            "docs-writer",
+        ] {
+            let (_, body) = agent(name).unwrap();
+            let rules = section(&body, "Do").unwrap();
+            assert!(rules.contains(TEST_SCOPE_RULE), "{name}");
+            assert_eq!(
+                rules.matches("never run the whole suite").count(),
+                1,
+                "{name}"
+            );
+            // The old wording ("at the final go, usually CI") contradicts the rule.
+            assert!(!rules.contains("Run it once at the final go"), "{name}");
+        }
+        // The vendored skills and the prompts that quote the rule say the same: with CI the writer
+        // never runs the whole suite, and with no CI it runs it once, at the end.
+        let read = |path: &str| std::fs::read_to_string(repo::path(path)).expect(path);
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let skills = "plugins/anthology-superpowers/skills";
+        let tdd = flat(&read(&format!("{skills}/test-driven-development/SKILL.md")));
+        assert!(tdd.contains("The full suite is CI's job when the project has CI"));
+        let verify = read(&format!("{skills}/verification-before-completion/SKILL.md"));
+        assert!(verify.contains("the full suite is CI's job when the project has CI"));
+        let prompt = flat(&read(&format!(
+            "{skills}/subagent-driven-development/implementer-prompt.md"
+        )));
+        assert!(prompt.contains("If the project has CI, never run the full suite: CI runs it. With no CI, run the full suite once, at the end, before your report."));
+        assert!(!prompt.contains("the full suite runs once at the final go"));
+        let large_builds = flat(&read(&format!("{PLUGIN}/skills/large-builds/SKILL.md")));
+        assert!(large_builds.contains("When the project has CI, the writer never runs the whole suite: CI runs it. With no CI, the writer runs the whole suite once, at the end, before the final report."));
+        assert!(!large_builds.contains("at the final go for the feature"));
+        let executing = flat(&read(&format!("{skills}/executing-plans/SKILL.md")));
+        assert!(executing.contains("the whole suite only when the project has no CI"));
+        assert!(executing.contains("covering tests <N>/<N>"));
+        assert!(!executing.contains("suite <N>/<N>"));
+    }
+
+    // Slow commands run in the background and one container is reused (session-time audit,
+    // 2026-12-05: 74.8 agent-hours of waits, and 72% of work agents reinstalled per run), and
+    // independent reads go in one message (67% of agent turns carried a single call). Both live
+    // in the shared Shell section, so all agents carry the same words.
+    const SLOW_COMMANDS_RULE: &str = "A build or test command that runs over about 2 minutes goes in the background while you keep working; block on it with the chunks above only when nothing else is left. Run every build and test command with `docker exec` in your worktree's one container and its dependency volume; never start a fresh `docker run` or reinstall dependencies per run.";
+    const BATCH_READS_RULE: &str = "Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.";
+
+    #[test]
+    fn test_every_agent_runs_slow_commands_in_the_background_and_batches_reads() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, shell)) = load_section(spec.name, "Shell", p) else {
+                    return;
+                };
+                expect_in(p, SLOW_COMMANDS_RULE, &shell, "Shell");
+                expect_in(p, BATCH_READS_RULE, &shell, "Shell");
+            },
+        );
+    }
+
+    // One named container and one dependency volume per worktree for the whole task, commands run
+    // with `docker exec`, and both removed when the task ends, before the final report (lead
+    // ruling, 2026-12-05, on PR 440). No agent tells a `docker run --rm` per command any more.
+    #[test]
+    fn test_every_agent_keeps_one_container_per_worktree_and_removes_it_at_the_end() {
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, body)) = load(spec.name, p) else {
+                    return;
+                };
+                for needle in [
+                    "Keep one named container and one dependency volume per worktree for the whole task: start it once (`docker run -d --name <app>-test-<worktree folder> -v \"$PWD\":/w -w /w <image> sleep infinity`, run from that root) and run each command with `docker exec`.",
+                    "When the task ends, before the final report, remove your own container",
+                ] {
+                    expect_in(p, needle, &body, "body");
+                }
+                expect_not_in(p, "docker run --rm", &body, "body");
+                expect_not_in(p, "After use, remove", &body, "body");
+            },
+        );
     }
 
     // The design-feedback rules (owner projects, 2026-11-28): each needle is one rule's key phrase.

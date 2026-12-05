@@ -9,8 +9,9 @@ from the working tree you're executing in (MERGE_BASE = the commit the
 branch started from, e.g. `git merge-base main HEAD`) and include the
 printed path in the final review dispatch, so the final reviewer reads
 one file instead of re-deriving the branch diff with git commands. Dispatch
-on Sonnet, or Opus only when the branch is large or open (see SKILL.md's
-Model Selection), using
+on Sonnet, or Opus only for a large or security-critical branch (see SKILL.md's
+Model Selection; where the harness rewrites an Opus dispatch, put
+`[keep model]` in the reviewer's description), using
 anthology-superpowers:requesting-code-review's
 [code-reviewer.md](../../requesting-code-review/code-reviewer.md). Point it at
 the ledger's deferred-minor and parked lines so it can triage which must be

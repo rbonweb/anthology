@@ -9,7 +9,7 @@ It is opinionated and preconfigured: install it and follow its rules. There are 
 Three plugins. Installing `anthology` brings the other two with it.
 
 - **`anthology`**
-  - An agent roster: Haiku does the mechanical work and tight-spec tasks, Sonnet builds, reviews, researches and plans, and Opus takes only a large or open problem. Each agent reads its own knowledge, and a routing guide tells the main session when to delegate and to whom. See [Agents](docs/agents.md).
+  - An agent roster: Haiku does lookups, docs and ops, Sonnet builds, reviews, researches and plans, and Opus takes only a large or open problem or the final review of a large or security-critical branch. Each agent reads its own knowledge, and a routing guide tells the main session when to delegate and to whom. See [Agents](docs/agents.md).
   - Memory as Markdown notes committed with your project. It survives re-clones and team merges, with search, export and import. See [Memory](docs/memory.md).
   - ATL (Anthology Token Layer), which condenses the output of common dev commands to save tokens. It is a fork of rtk by RTK AI Labs. See [ATL](docs/atl.md).
   - Claude Code mods: strict delegation, an after-work check on agent reports and an `/anthology-status` pane. See [Mods](docs/mods.md).

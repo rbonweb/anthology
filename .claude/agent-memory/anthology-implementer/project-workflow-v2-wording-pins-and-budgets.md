@@ -1,0 +1,9 @@
+---
+name: 'Workflow v2: where the tier, test-scope and Shell wording is pinned'
+description: 'roster.rs pins for the shared test-scope, Docker one-container, slow-command, batch-read and tier wording; budgets that moved; goldens to bless; vendor patch regen'
+metadata:
+  type: project
+  modified: 2026-12-05
+---
+
+The test-scope override is TEST_SCOPE_RULE in crates/repo-tests/tests/roster.rs (Do section of implementer, debugger, specialist, ui-designer, docs-writer): with CI never run the whole suite, with no CI run it once at the end. The one-container Docker rule (docker run -d once, docker exec per command, remove at task end) is pinned for all 14 agents by test_every_agent_keeps_one_container_per_worktree_and_removes_it_at_the_end, and no agent may carry docker run --rm. The slow-command and batched-read lines are SLOW_COMMANDS_RULE and BATCH_READS_RULE in the shared Shell section, so the implementer, architect, debugger, scout and ui-reviewer BUDGET rows rose (startup_budget.rs and its pin in anthology-dev/tests/startup_budget.rs; rows are set to the measured size). Tier wording lives in one set of phrases across the guide, large-builds, docs/agents.md, writing-plans and subagent-driven-development, pinned by test_model_tiers_by_evidence_reach_the_skills_and_docs, which also fails when "fix round touching 1-2 files" or similar appears without "rounds 1-3" within 80 characters; docs/agents.md must hold the exact words "pass an agent its frontmatter default". The final Opus review carries [keep model] or dispatchcheck rewrites it. Guide cap: see the routing guide size note. After a prompt edit, bless dev.startup-budget and dev.upstream-watch. Vendored skill text goes through scripts/dev.sh vendor diff superpowers > target/x.patch, then cp over vendor/patches/superpowers.patch, then vendor check; mkdir target first. Why: the wording changed in many files plus the patch and each pin is a separate remote build slot.
