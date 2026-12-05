@@ -66,15 +66,24 @@ Every command below runs the plugin's wrapper and prints one JSON line. Set the 
    "${CLAUDE_PLUGIN_ROOT}/bin/anthology" skills attach '<pack>' --just-me --json
    ```
 
-   - Exit 0: the pack is attached. Print `note`.
+   - Exit 0: the pack is attached. Print `note`. If `verified` is false, tell the user that
+     the installed copy was not compared with what was inspected, and why: the pack could not
+     be read before install (`inspectable` false), its name was listed more than once
+     (`duplicate_entries`), or it was too large to read in full (`truncated`).
    - Exit 2 with `choices`: the name is in several marketplaces. Show the choices and ask which.
      Exit 2 without `choices`: show `error` and stop.
    - Exit 1: show `error` and stop.
-   - Exit 3: nothing is installed yet. The pack brings hooks or MCP servers, runs code,
-     depends on other plugins, or could not be read first. Show the user `skills`, `agents`,
-     `hooks`, `mcp_servers`, `runs_code`, `dependencies`, `inspectable` and
-     `duplicate_entries`, and `truncated` when it is present. Then follow the dependency
-     rule below, and stop and wait for the user's reply.
+   - Exit 3 with `error` comes after the install: the installed copy differed from the pack
+     that was inspected, or could not be found. Show `error`. If it says the pack was
+     uninstalled, tell the user the pack was removed. If it says removing failed, tell the
+     user to remove it by hand with the command `error` names. Do not run attach again; ask
+     again only on a new request from the user.
+   - Exit 3 without `error`: nothing is installed yet. The pack brings hooks or MCP servers,
+     runs code, depends on other plugins, or could not be read first. Show the user `skills`,
+     `agents`, `hooks`, `mcp_servers`, `runs_code`, `dependencies`, `inspectable`,
+     `duplicate_entries` and `truncated`. When `truncated` is true, say the pack was too large
+     to read in full, so the digest covers only part of it. Then follow the dependency rule
+     below, and stop and wait for the user's reply.
      - The user's first request to attach the pack is not the yes. A yes counts only as the
        answer to what you just showed.
      - Only on a yes, run the same command again with `--confirm` and the `digest` from that

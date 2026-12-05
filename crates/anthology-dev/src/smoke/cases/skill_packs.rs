@@ -94,8 +94,15 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     };
 
     let (code, out) = skills(ctx, &tmp, &repo, &["attach", FIXTURE_PACK])?;
-    if code != 0 || field(&out, "attached").map(py_str).as_deref() != Some(FIXTURE_PACK) {
-        problems.push(format!("attach of {FIXTURE_PACK} exited {code}"));
+    // `verified` is true only when the installed copy was re-hashed and matched the marketplace's.
+    if code != 0
+        || field(&out, "attached").map(py_str).as_deref() != Some(FIXTURE_PACK)
+        || !flag(&out, "verified")
+    {
+        problems.push(format!(
+            "attach of {FIXTURE_PACK} exited {code}, verified not true: {}",
+            ctx.snippet(&dumps(&out), 200)
+        ));
     }
     let (_, list) = skills(ctx, &tmp, &repo, &["list"])?;
     let want = ("fixture-pack", "fixture-greeting");
@@ -133,15 +140,21 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
             "a wrong --confirm digest did not exit 3 without installing (exit {code})"
         ));
     }
-    let (code, _) = skills(
+    let (code, out) = skills(
         ctx,
         &tmp,
         &repo,
         &["attach", HOOKED_PACK, "--confirm", &digest],
     )?;
     let (_, list) = skills(ctx, &tmp, &repo, &["list"])?;
-    if code != 0 || !ids(&list).iter().any(|id| id.starts_with("hooked-pack")) {
-        problems.push(format!("the confirmed attach of hooked-pack exited {code}"));
+    if code != 0
+        || !flag(&out, "verified")
+        || !ids(&list).iter().any(|id| id.starts_with("hooked-pack"))
+    {
+        problems.push(format!(
+            "the confirmed attach of hooked-pack exited {code}, verified not true: {}",
+            ctx.snippet(&dumps(&out), 200)
+        ));
     }
 
     for pack in ["hooked-pack", "fixture-pack"] {
