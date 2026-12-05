@@ -325,10 +325,15 @@ fn an_uninspectable_pack_needs_confirmation() {
     assert!(!fake.ran("install"), "{:?}", fake.lines());
     let digest = text(&v, "digest");
     let installed = installed_ok(HOOKED, "project");
-    let fake = fake.reply(
-        "plugin install hooked-pack@skill-fixtures --scope project --json",
-        out(0, &installed),
-    );
+    let fake = fake
+        .reply(
+            "plugin install hooked-pack@skill-fixtures --scope project --json",
+            out(0, &installed),
+        )
+        .reply(
+            "plugin list --json",
+            listed_after_install(&c, HOOKED, "project", &c.pack("hooked-pack")),
+        );
     let wrong = "0".repeat(64);
     let (code, v) = go(&c, &fake, &["attach", HOOKED, "--confirm", &wrong]);
     assert_eq!(code, 3, "a digest that does not match asks again: {v:?}");
@@ -748,10 +753,13 @@ fn the_digest_follows_what_was_inspected() {
         "---\nname: s\ndescription: d\n---\n",
     );
     let install = "plugin install calm-pack@skill-fixtures --scope project --json";
-    let fake = fake_for(&c).reply(
-        install,
-        out(0, &installed_ok("calm-pack@skill-fixtures", "project")),
-    );
+    let calm_id = "calm-pack@skill-fixtures";
+    let fake = fake_for(&c)
+        .reply(install, out(0, &installed_ok(calm_id, "project")))
+        .reply(
+            "plugin list --json",
+            listed_after_install(&c, calm_id, "project", &c.pack("calm-pack")),
+        );
 
     // a pack that needs nothing goes through without a digest, and inspect shows the digest
     let (_, v) = go(&c, &fake, &["inspect", "calm-pack"]);
@@ -887,13 +895,26 @@ fn an_unknown_pack_is_an_error_and_installs_nothing() {
 
 // --- attach and detach ------------------------------------------------------------------
 
+/// The `plugin list --json` reply after `id` was installed at `scope` here: the entry's install
+/// path is `folder`, which claude fills with a copy of the pack.
+fn listed_after_install(c: &Case, id: &str, scope: &str, folder: &Path) -> RunOut {
+    let one = entry(id, scope, Some(&c.repo), Some(folder));
+    out(0, &format!("[{one}]"))
+}
+
 #[test]
 fn attach_installs_at_project_scope_and_just_me_at_local() {
     let c = case();
     let project = "plugin install fixture-pack@skill-fixtures --scope project --json";
     let local = "plugin install fixture-pack@skill-fixtures --scope local --json";
+    let both = format!(
+        "[{}, {}]",
+        entry(FIXTURE, "project", Some(&c.repo), Some(&c.pack("fixture-pack"))),
+        entry(FIXTURE, "local", Some(&c.repo), Some(&c.pack("fixture-pack")))
+    );
     let fake = Fake::new()
         .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+        .reply("plugin list --json", out(0, &both))
         .reply(project, out(0, &installed_ok(FIXTURE, "project")))
         .reply(local, out(0, &installed_ok(FIXTURE, "local")));
 
@@ -904,9 +925,11 @@ fn attach_installs_at_project_scope_and_just_me_at_local() {
     assert_eq!(text(&v, "note"), RELOAD_NOTE);
     assert_eq!(names(field(&v, "skills")), ["fixture-greeting"]);
     assert!(!flag(&v, "hooks") && !flag(&v, "mcp_servers"));
+    assert!(flag(&v, "verified"), "the installed copy was compared");
+    assert!(!flag(&v, "truncated"));
     {
         let calls = fake.calls.borrow();
-        let (argv, dir) = calls.last().unwrap();
+        let (argv, dir) = calls.iter().find(|(a, _)| a[1] == "install").unwrap();
         let want = ["plugin", "install", FIXTURE, "--scope", "project", "--json"];
         assert_eq!(argv, &want);
         assert_eq!(dir, &c.repo);
@@ -915,7 +938,94 @@ fn attach_installs_at_project_scope_and_just_me_at_local() {
     let (code, v) = go(&c, &fake, &["attach", "fixture-pack", "--just-me"]);
     assert_eq!(code, 0, "{v:?}");
     assert_eq!(text(&v, "scope"), "local");
-    assert_eq!(fake.lines().last().unwrap(), local);
+    assert!(fake.lines().contains(&local.to_string()));
+}
+
+#[test]
+fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
+    let c = case();
+    let install = "plugin install fixture-pack@skill-fixtures --scope project --json";
+    let uninstall = "plugin uninstall fixture-pack@skill-fixtures --scope project --json";
+    let gone = r#"{"command": "uninstall", "outcome": "ok", "message": "done"}"#;
+
+    // what claude put on disk is not what was inspected: one file has other bytes
+    let copy = c.base().join("installed-copy");
+    copy_dir(&c.pack("fixture-pack"), &copy);
+    write(&copy.join("skills/fixture-greeting/SKILL.md"), "changed after the inspection\n");
+    let fake = Fake::new()
+        .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply("plugin list --json", listed_after_install(&c, FIXTURE, "project", &copy))
+        .reply(uninstall, out(0, gone));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 3, "{v:?}");
+    assert!(text(&v, "error").contains("differs"), "{v:?}");
+    assert!(text(&v, "error").contains("uninstalled"), "{v:?}");
+    assert_eq!(text(&v, "confirm"), CONFIRM);
+    assert_eq!(fake.lines().last().unwrap(), uninstall);
+
+    // the same when the installed copy cannot be found at all
+    let fake = Fake::new()
+        .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply("plugin list --json", out(0, "[]"))
+        .reply(uninstall, out(0, gone));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 3, "{v:?}");
+    assert!(text(&v, "error").contains("could not find"), "{v:?}");
+    assert_eq!(fake.lines().last().unwrap(), uninstall);
+
+    // and the owner is told when the uninstall itself failed
+    let fake = Fake::new()
+        .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply("plugin list --json", listed_after_install(&c, FIXTURE, "project", &copy))
+        .reply(uninstall, out(1, r#"{"message": "locked"}"#));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 3, "{v:?}");
+    let error = text(&v, "error");
+    assert!(error.contains("removing it failed"), "{error}");
+    assert!(error.contains("claude plugin uninstall"), "{error}");
+}
+
+#[test]
+fn a_pack_that_cannot_be_compared_after_install_is_not_marked_verified() {
+    let c = case();
+    // a source claude fetches itself has no folder here to compare with
+    let fake = Fake::new()
+        .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
+        .reply(
+            "plugin install remote-pack@skill-fixtures --scope project --json",
+            out(0, &installed_ok("remote-pack@skill-fixtures", "project")),
+        );
+    let digest = text(&go(&c, &fake, &["inspect", "remote-pack"]).1, "digest");
+    let (code, v) = go(&c, &fake, &["attach", "remote-pack", "--confirm", &digest]);
+    assert_eq!(code, 0, "{v:?}");
+    assert!(!flag(&v, "verified"));
+    assert!(!fake.ran("plugin list"), "{:?}", fake.lines());
+}
+
+#[test]
+fn a_walk_that_hit_a_limit_says_the_digest_is_partial() {
+    let c = case();
+    marketplace_with(&c, r#", {"name": "wide-pack", "source": "./plugins/wide-pack"}"#);
+    let wide = c.pack("wide-pack");
+    for i in 0..=MAX_WALK {
+        write(&wide.join(format!("f{i}.txt")), "");
+    }
+    let fake = fake_for(&c);
+    let (code, v) = go(&c, &fake, &["inspect", "wide-pack"]);
+    assert_eq!(code, 0, "{v:?}");
+    assert!(flag(&v, "truncated") && flag(&v, "hooks"));
+    let (code, v) = go(&c, &fake, &["attach", "wide-pack"]);
+    assert_eq!(code, 3, "{v:?}");
+    assert!(flag(&v, "truncated"));
+    assert!(text(&v, "confirm").contains("truncated"));
+    // inspect_dir says the same, and a pack that fits does not
+    assert!(inspect_dir(&wide).truncated);
+    assert!(!inspect_dir(&c.pack("fixture-pack")).truncated);
+    let (_, v) = go(&c, &fake, &["inspect", "fixture-pack"]);
+    assert!(!flag(&v, "truncated"));
 }
 
 #[test]
@@ -1695,6 +1805,17 @@ fn a_frontmatter_closer_is_exactly_dashes_then_spaces_tabs_or_returns() {
     // line of more dashes is a rule, not an opener
     let text = "---\u{a0}\nname: s\nhooks:\n  Stop: []\n---\n";
     assert!(skill_hooks(tmp.path(), "loose-opener", text));
+    // the loader's `\s` takes U+FEFF as white space, which Rust's trim does not
+    for (i, opener) in ["---\u{feff}", "\u{feff}---\u{feff}", "---\u{feff} \u{a0}"]
+        .iter()
+        .enumerate()
+    {
+        let text = format!("{opener}\nname: s\nhooks:\n  Stop: []\n---\n");
+        assert!(
+            skill_hooks(tmp.path(), &format!("feff{i}"), &text),
+            "{opener:?}"
+        );
+    }
     let text = "----\nname: s\nhooks:\n  Stop: []\n----\n";
     assert!(!skill_hooks(tmp.path(), "a-rule", text));
 }
