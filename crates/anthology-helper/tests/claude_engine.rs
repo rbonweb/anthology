@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anthology_core::Env;
+use anthology_helper::attempt::{AttemptEnd, Expect, Windows, drive};
 use anthology_helper::claude::{
     ClaudeCodeEngine, EXPECTED_API_KEY_SOURCE, argv, find_claude, sweep_stale, worker_env,
 };
@@ -1098,6 +1099,38 @@ fn a_line_over_four_mebibytes_becomes_a_marker_event() {
     let log = fs::read_to_string(rig.p("run/log.jsonl")).unwrap();
     assert!(log.len() < 100_000, "the long line was not kept");
     assert!(log.contains("\"subtype\":\"line_too_long\",\"bytes\":5000001"));
+}
+
+#[test]
+fn an_error_looking_line_on_stderr_does_not_fail_the_attempt() {
+    let rig = Rig::new();
+    let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:stderr");
+
+    // Stderr lines are activity and are logged, but they are never read as stream events.
+    let (events, code) = run_to_end(&rig, &job);
+    assert_eq!(code, 0);
+    assert_eq!(events.len(), 5, "two stderr lines and three stream lines");
+    // The two streams are read by two threads: the order between them is not fixed.
+    let others = events.iter().filter(|e| **e == Event::Other).count();
+    assert_eq!(others, 2);
+    assert!(!events.iter().any(|e| matches!(e, Event::ApiError { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Init { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Result { .. })));
+    let log = fs::read_to_string(rig.p("run/log.jsonl")).unwrap();
+    assert!(log.contains("\"subtype\":\"api_retry\""));
+
+    // And the driver ends the attempt as completed, not as a dead connection.
+    let mut run = rig.engine().start(&job).unwrap();
+    let expect = Expect {
+        api_key_source: EXPECTED_API_KEY_SOURCE.to_string(),
+        model: "spike-provider/claude-haiku-5-5".to_string(),
+    };
+    let windows = Windows {
+        start: Duration::from_secs(20),
+        stall: Duration::from_secs(20),
+    };
+    let end = drive(run.as_mut(), &expect, &windows);
+    assert!(matches!(end, AttemptEnd::Completed { .. }), "{end:?}");
 }
 
 // ---- the memory folder ----

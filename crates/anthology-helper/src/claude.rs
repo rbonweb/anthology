@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use anthology_core::{Env, git, paths, sys};
 
 use crate::config::EngineKind;
-use crate::engine::{Engine, EngineJob, EngineRun, Next};
+use crate::engine::{Engine, EngineJob, EngineRun, Event, Next};
 use crate::pgid;
 use crate::settings::{self, disallowed_tools, skills_named};
 use crate::stream::parse_line;
@@ -280,6 +280,13 @@ pub struct ClaudeCodeEngine {
     pub parent: Env,
 }
 
+/// Which stream of the worker a line came from.
+#[derive(Clone, Copy)]
+enum Source {
+    Stdout,
+    Stderr,
+}
+
 /// What one read of a line gave.
 enum Line {
     End,
@@ -328,13 +335,15 @@ fn read_line<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<Line> {
     }
 }
 
-/// Reads `source` line by line to its end: each non-empty line goes to the log, then to `tx`. A
+/// Reads `source` line by line to its end: each non-empty line goes to the log, then to `tx`, tagged
+/// with the stream it came from (`from`). A
 /// line over `MAX_LINE` becomes one `line_too_long` system line, so the caller sees that the
 /// worker is alive and what it said was not kept.
 fn pump<R: Read + Send + 'static>(
     source: R,
     log: Arc<Mutex<File>>,
-    tx: mpsc::Sender<String>,
+    from: Source,
+    tx: mpsc::Sender<(Source, String)>,
 ) -> io::Result<()> {
     thread::Builder::new()
         .name("claude-output".to_string())
@@ -357,7 +366,7 @@ fn pump<R: Read + Send + 'static>(
                 if let Ok(mut file) = log.lock() {
                     let _ = writeln!(file, "{line}");
                 }
-                if tx.send(line).is_err() {
+                if tx.send((from, line)).is_err() {
                     break;
                 }
             }
@@ -507,10 +516,10 @@ impl Engine for ClaudeCodeEngine {
                     })?;
             }
             if let Some(out) = stdout {
-                pump(out, Arc::clone(&log), tx.clone())?;
+                pump(out, Arc::clone(&log), Source::Stdout, tx.clone())?;
             }
             if let Some(err) = stderr {
-                pump(err, log, tx)?;
+                pump(err, log, Source::Stderr, tx)?;
             }
             Ok(())
         })();
@@ -531,7 +540,7 @@ fn remove_files(files: &[PathBuf]) {
 struct ClaudeRun {
     child: Child,
     pid: u32,
-    rx: Receiver<String>,
+    rx: Receiver<(Source, String)>,
     /// The exit code, once the worker is reaped (a signal `n` gives `-n`).
     code: Option<i32>,
     /// Whether the group was sent a kill already.
@@ -598,7 +607,10 @@ impl EngineRun for ClaudeRun {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left.min(TICK)) {
-                Ok(line) => return Next::Event(parse_line(&line)),
+                Ok((Source::Stdout, line)) => return Next::Event(parse_line(&line)),
+                // Anything on stderr (a hook, an MCP server) shows the worker is alive and is logged,
+                // but is never read as a stream event: it could pose as an API error.
+                Ok((Source::Stderr, _)) => return Next::Event(Event::Other),
                 Err(RecvTimeoutError::Disconnected) => return Next::Ended(self.finish()),
                 Err(RecvTimeoutError::Timeout) => {}
             }

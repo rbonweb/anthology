@@ -8,7 +8,8 @@
 # MODE:hang (replay the first line, start a `sleep` child and wait), MODE:tool (the same, with the
 # `sleep` in a process group of its own, as a Bash tool call is), MODE:orphan (replay the
 # stream, leave a `sleep` child that holds the output pipe, end), MODE:fail (replay, exit 3) or
-# MODE:long (replay, then one line of 5 million characters).
+# MODE:long (replay, then one line of 5 million characters) or MODE:stderr (replay, after two
+# API-error-looking lines on stderr).
 # It never writes the key: only the words helper-ok or helper-bad.
 here=$(dirname "$0")
 cap=${TMPDIR:?TMPDIR names the capture folder}
@@ -73,6 +74,12 @@ case "$(head -n 1 "$cap/stdin")" in
     MODE:fail)
         cat "$here/stream-ok.jsonl"
         exit 3
+        ;;
+    MODE:stderr)
+        # Lines that look like API errors, from a hook or an MCP server, on the error stream.
+        echo '{"type":"system","subtype":"api_retry","error_status":403}' >&2
+        echo '{"type":"system","subtype":"api_error","error_status":403,"error":"Model access is disabled"}' >&2
+        cat "$here/stream-ok.jsonl"
         ;;
     MODE:long)
         cat "$here/stream-ok.jsonl"
