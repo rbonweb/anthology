@@ -183,7 +183,7 @@ fn the_last_enabled_connection_cannot_be_disabled() {
     let (code, doc) = sb.run(&["disable", "a"], None);
     assert_eq!(code, 1, "{doc:?}");
     assert!(
-        str_of(&doc, "error").contains("nothing to run on"),
+        str_of(&doc, "error").contains("need an enabled connection"),
         "{doc:?}"
     );
     assert_eq!(sb.ids(), [("a".into(), true)]);
@@ -223,8 +223,6 @@ fn a_missing_config_or_bad_arguments_fail_with_json() {
 #[test]
 fn discover_reports_that_the_console_lists_no_connections_and_changes_nothing() {
     let sb = Sandbox::new(vec![conn("a", true)]);
-    // It does not read the key file, so it answers the same with no key file at all.
-    std::fs::remove_file(sb.home().join(".config/anthology-helper/test.env")).expect("rm");
     for args in [&["discover"][..], &["discover", "--add"]] {
         let (code, doc) = sb.run(args, None);
         assert_eq!(code, 1, "{args:?}: {doc:?}");
@@ -337,18 +335,44 @@ mod fake_console {
     fn checks_run_at_the_same_time_and_report_in_config_order() {
         let ids = ["d", "c", "b", "a"];
         let sb = Sandbox::new(ids.iter().map(|id| conn(id, true)).collect());
-        let server = TestServer::http();
-        // Each reply takes about 1.5 s (5 bytes, 300 ms before each); one after another the four
-        // would take 6 s. Both the delay and the bound grow with ANTHOLOGY_PERF_FACTOR, so a slow
-        // machine keeps the gap between parallel and one-by-one.
+        // The server holds each request for 1.5 s before it answers, so the four calls take 1.5 s
+        // at the same time and 6 s one after another. The client does not read a 200 body, so the
+        // delay comes before the status line. The delay and the bound both grow with
+        // ANTHOLOGY_PERF_FACTOR, so a slow machine keeps the gap between the two.
         let factor = perf_factor();
-        server.route(
-            MESSAGES,
-            Route::ok(b"{\"a\":").slow(1, std::time::Duration::from_millis(300 * factor)),
-        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let serve = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut handlers = Vec::new();
+            for _ in 0..ids.len() {
+                let (mut s, _) = listener.accept().expect("accept");
+                handlers.push(std::thread::spawn(move || {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = s.read(&mut buf).expect("read");
+                        raw.extend_from_slice(&buf[..n]);
+                        if n == 0 || raw.ends_with(b"}") {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1500 * factor));
+                    s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .expect("write");
+                }));
+            }
+            for h in handlers {
+                h.join().expect("handler");
+            }
+        });
         let started = std::time::Instant::now();
-        let (code, doc) = sb.run(&["check"], Some(&server.url("/inference/anthropic")));
+        let console = format!("http://127.0.0.1:{port}/inference/anthropic");
+        let (code, doc) = sb.run(&["check"], Some(&console));
         let took = started.elapsed();
+        serve.join().expect("server thread");
         assert_eq!(code, 0, "{doc:?}");
         assert!(
             took.as_secs_f64() < 4.0 * factor as f64,

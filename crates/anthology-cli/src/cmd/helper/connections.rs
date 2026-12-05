@@ -12,7 +12,8 @@ use std::thread;
 
 use anthology_core::{Env, clock};
 use anthology_helper::config::{self, Connection, HelperConfig, Role};
-use anthology_helper::http::{self, CheckResult, Endpoints, Failure};
+use anthology_helper::failover::Failure;
+use anthology_helper::http::{self, CheckResult, Endpoints};
 use anthology_helper::keyfile;
 use anthology_helper::pairing::Endpoint;
 use anthology_helper::status;
@@ -182,9 +183,10 @@ fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
         }
         Cmd::Check(only) => check(env, &cfg, only.as_deref()),
         Cmd::Discover { add } => {
-            // The listing needs no key today (it makes no call), so the key file is not read.
-            // SWAP(Task 10): build the empty key as `http` then wants it.
-            let listed = http::list_provider_ids(&endpoints(env), &http::Secret::new(""));
+            // `list_provider_ids` takes a `keyfile::Secret`, which only `read_key` can build, so
+            // the key file is read here even though the listing makes no call today.
+            let key = key_of(env, &cfg)?;
+            let listed = http::list_provider_ids(&endpoints(env), &key);
             discover_with(env, &mut cfg, listed, add)
         }
     }
@@ -269,17 +271,34 @@ fn listing(env: &Env, cfg: &HelperConfig) -> Map {
     doc
 }
 
-/// The key, in the type the HTTP calls take. The error names the file, never the value.
-fn http_key(env: &Env, cfg: &HelperConfig) -> Result<http::Secret, String> {
-    let secret = keyfile::read_key(env, &cfg.key_file, &cfg.key_var)
-        .map_err(|e| format!("cannot use the key file {}: {e}", cfg.key_file))?;
-    // SWAP(Task 10): when `http::Secret` is `keyfile::Secret`, return `secret` as is.
-    Ok(http::Secret::new(secret.expose()))
+/// The key. The error names the file, never the value.
+fn key_of(env: &Env, cfg: &HelperConfig) -> Result<keyfile::Secret, String> {
+    keyfile::read_key(env, &cfg.key_file, &cfg.key_var)
+        .map_err(|e| format!("cannot use the key file {}: {e}", cfg.key_file))
+}
+
+/// The proxy of this process: `HTTPS_PROXY`, else `https_proxy`; `None` when both are unset or
+/// empty. The URL may hold credentials, so nothing here prints it.
+fn proxy_of(env: &Env) -> Option<String> {
+    ["HTTPS_PROXY", "https_proxy"]
+        .into_iter()
+        .filter_map(|name| env.get(name))
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn endpoints(env: &Env) -> Endpoints {
+    with_test_console(
+        Endpoints {
+            proxy: proxy_of(env),
+            ..Endpoints::default()
+        },
+        env,
+    )
 }
 
 #[cfg(debug_assertions)]
-fn endpoints(env: &Env) -> Endpoints {
-    let mut ep = Endpoints::default();
+fn with_test_console(mut ep: Endpoints, env: &Env) -> Endpoints {
     if let Some(url) = env.get(TEST_CONSOLE) {
         ep.console = url.to_string();
     }
@@ -287,8 +306,8 @@ fn endpoints(env: &Env) -> Endpoints {
 }
 
 #[cfg(not(debug_assertions))]
-fn endpoints(_env: &Env) -> Endpoints {
-    Endpoints::default()
+fn with_test_console(ep: Endpoints, _env: &Env) -> Endpoints {
+    ep
 }
 
 fn failure_word(f: &Failure) -> &'static str {
@@ -317,7 +336,7 @@ fn check(env: &Env, cfg: &HelperConfig, only: Option<&str>) -> Result<Map, Strin
         Some(id) => vec![&cfg.connections[position_of(cfg, id)?]],
         None => cfg.connections.iter().filter(|c| c.enabled).collect(),
     };
-    let key = http_key(env, cfg)?;
+    let key = key_of(env, cfg)?;
     let ep = endpoints(env);
     let outcomes: Vec<CheckResult> = thread::scope(|scope| {
         let calls: Vec<_> = targets
@@ -462,6 +481,41 @@ mod tests {
         assert!(strings(&doc, "new").is_empty());
         assert_eq!(doc.get("added").and_then(Value::as_bool), Some(false));
         assert_eq!(ids(&env).len(), 2);
+    }
+
+    #[test]
+    fn the_proxy_comes_from_the_process_env() {
+        let url = "http://user:pw@proxy.invalid:3128";
+        let lower = "http://lower.invalid:3128";
+        let ep = |env: Env| endpoints(&env).proxy;
+        assert_eq!(ep(Env::default()), None);
+        assert_eq!(
+            ep(Env::default().with("HTTPS_PROXY", url)),
+            Some(url.into())
+        );
+        assert_eq!(
+            ep(Env::default().with("https_proxy", lower)),
+            Some(lower.into())
+        );
+        // The upper-case name wins; an empty one falls through to the lower-case name.
+        let both = Env::default()
+            .with("HTTPS_PROXY", url)
+            .with("https_proxy", lower);
+        assert_eq!(ep(both), Some(url.into()));
+        let empty_upper = Env::default()
+            .with("HTTPS_PROXY", "")
+            .with("https_proxy", lower);
+        assert_eq!(ep(empty_upper), Some(lower.into()));
+        let both_empty = Env::default()
+            .with("HTTPS_PROXY", "")
+            .with("https_proxy", "");
+        assert_eq!(ep(both_empty), None);
+        // The URL may hold credentials: the endpoints' Debug text must not show it.
+        let shown = format!("{:?}", endpoints(&Env::default().with("HTTPS_PROXY", url)));
+        assert!(
+            !shown.contains("pw") && !shown.contains("proxy.invalid"),
+            "{shown}"
+        );
     }
 
     #[test]
