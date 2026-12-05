@@ -303,6 +303,11 @@ mod rule_table_test {
                     "G6",
                     "memory is committed to the repo; never store secrets there"
                 ),
+                // Rust-only: the shipped Python guard has no G7
+                (
+                    "G7",
+                    "the helper key folder ~/.config/anthology-helper is off-limits; anthology helper reads it itself"
+                ),
             ]
         );
     }
