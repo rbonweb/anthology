@@ -395,7 +395,7 @@ Blocking:
 - Q3 (closed, owner decision): no allow-list and no deny-list. Any provider and model the user configures is allowed. The built-in table only feeds a one-line data-terms note.
 - Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
 - Q11 (closed, owner decision): the earlier "never models that train on data" rule is dropped. The user's choice stands, with the disclaimer in the README and the helper page.
-- Q12 (owner): the Regions ruling (Europe and US, no DeepSeek) now applies only to the defaults Anthology ships. Confirm that reading.
+- Q12 (closed, owner confirmed): the Regions ruling (Europe and US, no DeepSeek) governs only the defaults Anthology ships. The next round (an Anthropic API engine and key pool, after its research) adds per-key spend caps for models that bill outside the Go plan.
 
 Non-blocking:
 
