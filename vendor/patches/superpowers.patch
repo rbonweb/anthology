@@ -46,7 +46,7 @@
 +    exit 0
 +  fi
 +fi
-
+ 
  # Read using-superpowers content with the read builtin (no cat, for the same
  # PATH-independence reason, and no $(< file) subshell). read returns 1 at end
 --- a/skills/brainstorming/scripts/server.cjs
@@ -217,9 +217,47 @@
  
  ## Agent Prompt Structure
  
+--- a/skills/executing-plans/SKILL.md
++++ b/skills/executing-plans/SKILL.md
+@@ -53,9 +53,9 @@
+   anthology-superpowers:subagent-driven-development.
+ 
+ A fully specified plan makes inline execution transcription plus testing:
+-it runs well on a mid-tier session model, and the one place the most
+-capable model earns its cost is the final review, which this skill
+-dispatches separately. Tell your human partner so when they choose inline.
++it runs well on a mid-tier session model, and the one place a stronger
++model earns its cost is the final review (Sonnet, or Opus only when the
++branch is large or open), which this skill dispatches separately. Tell your human partner so when they choose inline.
+ 
+ Prefer anthology-superpowers:subagent-driven-development when your human partner
+ wants a review gate on every task, or when the plan is long enough that
+@@ -239,8 +239,9 @@
+ by its absolute path, from the working tree you're executing in (MERGE_BASE = the commit the branch started from, e.g.
+ `git merge-base main HEAD`) and review from the file it prints.
+ 
+-**With a subagent tool:** dispatch the reviewer on the most capable
+-available model — the whole-branch review is a judgment task — using
++**With a subagent tool:** dispatch the reviewer on Sonnet, or on Opus
++only when the branch is large or open — the whole-branch review is a
++judgment task — using
+ anthology-superpowers:requesting-code-review's
+ [code-reviewer.md](../requesting-code-review/code-reviewer.md), with the
+ package path, the plan and spec paths, the plan's Review Focus section
+@@ -248,8 +249,8 @@
+ tests do not exercise — the reviewer checks each deliberately), and a
+ pointer to the ledger's `Ruling:` lines so it can weigh the calls you
+ made. Specify the model
+-explicitly; an omitted model inherits the session's, which may not be the
+-most capable. This is the one fresh context the whole run buys. Do not
++explicitly; an omitted model inherits the session's, which may not be
++Sonnet. This is the one fresh context the whole run buys. Do not
+ skip it, and do not replace it with your own read of the diff.
+ 
+ **Without a subagent tool:** read code-reviewer.md and perform that review
 --- a/skills/subagent-driven-development/SKILL.md
 +++ b/skills/subagent-driven-development/SKILL.md
-@@ -135,7 +135,9 @@
+@@ -135,44 +135,49 @@
  
  Before dispatching Task 1, read [references/preflight.md](references/preflight.md)
  and run the conflict scan it describes. Its table and rulings go in the
@@ -230,11 +268,93 @@
  
  ## Model Selection
  
-@@ -232,7 +234,8 @@
+-Use the least powerful model that can handle each role to conserve cost and increase speed.
+-
+-**Mechanical implementation tasks** (isolated functions, clear specs, 1-2 files): use a fast, cheap model. Most implementation tasks are mechanical when the plan is well-specified.
+-
+-**Integration and judgment tasks** (multi-file coordination, pattern matching, debugging): use a standard model.
+-
+-**Architecture and design tasks**: use the most capable available model.
+-The final whole-branch review is one of these — dispatch it on the most
+-capable available model, not the session default.
+-
+-**Review tasks**: choose the model with the same judgment, scaled to the
+-diff's size, complexity, and risk. A small mechanical diff does not need the
+-most capable model; a subtle concurrency change does. Scoped re-reviews of
+-small fix diffs take a cheap-to-mid tier.
+-
+-**Fix-loop escalation (rounds 4-5)**: use a model at least one tier above
+-the implementer that got stuck.
++Use the least powerful model that can do each role well, to conserve cost and increase speed. Raise effort before switching model, and never run a Haiku agent at low effort: it skips verification.
++
++**Haiku, mechanical work:** lookups, CI and PR watching, merges, version bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
++
++**Haiku-first, one dispatch, for:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
++
++**Sonnet:** multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review.
++
++**Research, architecture, planning**: Sonnet; Opus only when the problem is large or open.
++The final whole-branch review runs on Sonnet; Opus only when the branch is
++large or open.
++
++**Plan task model:** pass the task's `Model:` line from the plan as the
++dispatch model, subject to escalation.
++
++**Escalate to Sonnet when:** a check fails twice,
++turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent
++could not verify its work, or the task needs a design decision. Pass the
++failure log as a file path, not a pasted history, and record the escalation in
++the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
++implementer that got stuck.
++
++**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
++the review findings as a file path; a bigger fix round resumes the original
++agent and keeps its model.
++
++**Haiku briefs:** self-contained; require "run a real check before reporting
++done"; never low effort; keep context under 100K.
+ 
+ **Always specify the model explicitly when dispatching a subagent.** An
+ omitted model inherits your session's model — often the most capable and
+ most expensive — which silently defeats this section.
+ 
+-**Turn count beats token price.** Wall-clock and context cost scale with how
+-many turns a subagent takes, and the cheapest models routinely take 2-3× the
+-turns on multi-step work — costing more overall. Use a mid-tier model as the
+-floor for reviewers and for implementers working from prose descriptions.
+-When the task's plan text contains the complete code to write, the
+-implementation is transcription plus testing: use the cheapest tier for
+-that implementer. Single-file mechanical fixes also take the cheapest tier.
+-
+ **Task complexity signals (implementation tasks):**
+-- Touches 1-2 files with a complete spec → cheap model
+-- Touches multiple files with integration concerns → standard model
+-- Requires design judgment or broad codebase understanding → most capable model
++- An exact spec, a runnable test, a few files → haiku, one dispatch
++- Multi-step work, cross-file contracts, UI, or security-sensitive code → sonnet
++- Research, architecture → sonnet; opus only when large or open
+ 
+ ## The Task Loop
+ 
+@@ -217,6 +222,8 @@
+   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
+   the dispatch prompt. The implementer writes the full report there and
+   returns only status, commits, a one-line test summary, and concerns.
++- **Model:** dispatch with the task's `Model:` line from the plan, subject to
++  escalation (Model Selection above).
+ - A dispatch prompt describes one task, not the session's history. Do not
+   paste accumulated prior-task summaries ("state after Tasks 1-3") into
+   later dispatches — a real session's dispatch hit 42k chars of which 99%
+@@ -230,9 +237,11 @@
+   review seat per task.
+ - If an earlier task parked a finding in the area this task touches, carry
    a pointer to that ledger entry in the dispatch.
- - Record the implementer's agent identity from the dispatch result —
-   fix-loop rounds 1-3 resume this agent.
+-- Record the implementer's agent identity from the dispatch result —
+-  fix-loop rounds 1-3 resume this agent.
 -- Never dispatch multiple implementation subagents in parallel (conflicts).
++- Record the implementer's agent identity from the dispatch result — a
++  bigger fix round resumes this agent; a 1-2 file round is a fresh Haiku
++  dispatch (references/fix-loop.md).
 +- Never dispatch multiple implementation subagents in parallel on one
 +  working tree (conflicts).
  
@@ -242,7 +362,19 @@
  
 --- a/skills/subagent-driven-development/implementer-prompt.md
 +++ b/skills/subagent-driven-development/implementer-prompt.md
-@@ -44,8 +44,16 @@
+@@ -5,8 +5,9 @@
+ ```
+ Subagent (general-purpose):
+   description: "Implement Task N: [task name]"
+-  model: [MODEL — REQUIRED: choose per SKILL.md Model Selection; an omitted
+-         model silently inherits the session's most expensive one]
++  model: [MODEL — REQUIRED: the task's `Model:` line from the plan, subject to
++         escalation per SKILL.md Model Selection; an omitted model silently
++         inherits the session's most expensive one]
+   prompt: |
+     You are implementing Task N: [task name]
+ 
+@@ -44,8 +45,16 @@
      **While you work:** If you encounter something unexpected or unclear, **ask questions**.
      It's always OK to pause and clarify. Don't guess or make assumptions.
  
@@ -261,6 +393,18 @@
  
      ## You Do Not Dispatch Subagents
  
+--- a/skills/subagent-driven-development/references/final-review.md
++++ b/skills/subagent-driven-development/references/final-review.md
+@@ -9,7 +9,8 @@
+ branch started from, e.g. `git merge-base main HEAD`) and include the
+ printed path in the final review dispatch, so the final reviewer reads
+ one file instead of re-deriving the branch diff with git commands. Dispatch
+-on the most capable available model (see SKILL.md's Model Selection), using
++on Sonnet, or Opus only when the branch is large or open (see SKILL.md's
++Model Selection), using
+ anthology-superpowers:requesting-code-review's
+ [code-reviewer.md](../../requesting-code-review/code-reviewer.md). Point it at
+ the ledger's deferred-minor and parked lines so it can triage which must be
 --- a/skills/subagent-driven-development/references/fix-loop.md
 +++ b/skills/subagent-driven-development/references/fix-loop.md
 @@ -3,6 +3,10 @@
@@ -274,6 +418,22 @@
  
  Before the loop starts, two routes leave it immediately:
  
+@@ -20,7 +24,14 @@
+ Everything else enters the loop. A fix round is one fix dispatch plus one
+ scoped re-review. Five rounds maximum per task:
+ 
+-**Rounds 1-3 — resume the original implementer.** Send it the open findings
++**A fix round touching 1-2 files — a fresh Haiku dispatch.** Write the open
++findings to a file and give the dispatch that file's path, with the brief path
++and the report-file path. The fresh dispatch is its own agent, not the
++original implementer; if it fails twice, the next round goes to Sonnet.
++Rounds 4-5 always escalate (below), even for 1-2 files.
++
++**A bigger fix round, rounds 1-3 — resume the original implementer** (the
++agent that did the task) and keep its model. Send it the open findings
+ verbatim. Its context is intact: it knows the task, the code, and its own
+ choices. If your harness cannot send another message to a live subagent,
+ dispatch a fresh implementer carrying the brief path, the report-file path,
 --- /dev/null
 +++ b/skills/subagent-driven-development/references/large-builds.md
 @@ -0,0 +1,7 @@
@@ -284,6 +444,59 @@
 +in hours) live in the `anthology:large-builds` skill. Invoke that skill
 +before Task 1; where it differs from SKILL.md or [fix-loop.md](fix-loop.md),
 +it wins for that run.
+--- a/skills/using-superpowers/references/codex-tools.md
++++ b/skills/using-superpowers/references/codex-tools.md
+@@ -25,7 +25,9 @@
+   delivers your message, triggers a turn, and transparently reloads a
+   child the harness evicted. Never dispatch a fresh implementer on the
+   theory that a spawned agent cannot be messaged again; on V2 it
+-  always can.
++  always can. The one exception is a fix round touching 1-2 files, which
++  is a fresh Haiku dispatch given the findings as a file path (see
++  subagent-driven-development's `references/fix-loop.md`).
+ - **Lifecycle:** V2 has no `close_agent`. Finished children are
+   evicted automatically when slots are needed; leaving them unclosed
+   costs nothing. Only V1 sessions have `close_agent` — there, close
+--- a/skills/writing-plans/SKILL.md
++++ b/skills/writing-plans/SKILL.md
+@@ -94,6 +94,8 @@
+ ````markdown
+ ### Task N: [Component Name]
+ 
++**Model:** haiku | sonnet | opus (one value, chosen by the table under "Task Model")
++
+ **Files:**
+ - Create: `exact/path/to/file.py`
+ - Modify: `exact/path/to/existing.py:123-145`
+@@ -136,6 +138,19 @@
+ git commit -m "feat: add specific feature"
+ ```
+ ````
++
++## Task Model
++
++Every task carries a `Model:` line. Choose it by this table:
++
++| Work | Model |
++|---|---|
++| Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries | haiku |
++| An exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | haiku, one dispatch; escalation triggers below |
++| Multi-step tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | sonnet |
++| Research, architecture, planning | sonnet; opus only when the problem is large or open |
++
++A Haiku task is self-contained and ends with a real check the agent must run before it reports done. The lead passes the task's `Model:` line as the dispatch model, for one dispatch. Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.
+ 
+ ## What a Step Contains
+ 
+@@ -189,7 +204,7 @@
+ **"Plan complete and saved to `docs/superpowers/plans/<filename>.md`. Please review the plan. Which execution approach would you prefer?**
+ 
+ - **Subagent-driven** - A fresh subagent implements each task and a fresh reviewer checks it before the next one starts, then a whole-branch review at the end. Most thorough; costs a fresh context per task and per review.
+-- **Native** - I implement every task myself in this session, the way this harness runs work, then one fresh reviewer on the most capable model checks the whole branch. Cheapest and fastest; no independent review until the end. Runs well with a mid-tier session model, since the plan carries the design.
++- **Native** - I implement every task myself in this session, the way this harness runs work, then one fresh reviewer on Sonnet (Opus only when the branch is large or open) checks the whole branch. Cheapest and fastest; no independent review until the end. Runs well with a mid-tier session model, since the plan carries the design.
+ 
+ **For this plan I recommend <one of the two>, because <one sentence from the plan: how much the tasks depend on each other's interfaces, how many there are, what a shipped mistake would cost>. Does the plan capture what you want, and which approach should we use?"**
+ 
 --- a/tests/brainstorm-server/browser-launcher.test.js
 +++ /dev/null
 @@ -1,66 +0,0 @@

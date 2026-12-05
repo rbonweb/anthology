@@ -36,7 +36,14 @@ domain job no other agent covers|anthology:specialist
 security scan|`claude-security`; a clone: `/anthology:check-repo`
 
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
-Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model.
+Models: pass `model` per task, never the agent's own.
+Haiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
+Haiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.
+Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.
+Sonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.
+Research, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.
+Haiku briefs: self-contained, "run a real check before reporting done", never low effort, under 100K context.
+Hand merges, CI watching and bumps to `anthology:ops`, not the lead.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).
 No skill for a job: suggest `/anthology:skills find`; attach only when the user says so.
 

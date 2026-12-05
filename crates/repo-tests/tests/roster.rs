@@ -19,10 +19,12 @@ const SECTIONS: [&str; 8] = [
 ];
 const MAX_BODY_LINES: usize = 60;
 const BROWSER_AGENTS: [&str; 4] = ["ui-designer", "ui-reviewer", "researcher", "marketer"];
-const FRONTMATTER_KEYS: [&str; 7] = [
+const FRONTMATTER_KEYS: [&str; 9] = [
     "name",
     "description",
     "model",
+    "effort",
+    "autoCompactWindow",
     "disallowedTools",
     "isolation",
     "memory",
@@ -357,16 +359,19 @@ mod roster_test {
         assert!(!body.contains("BrowserOS"));
     }
 
-    // Model tiers (owner, 2026-12-04): Opus only plans and researches, Sonnet builds, fixes and
-    // reviews, Haiku does the small and mechanical work. Read from the agent files, so a changed
-    // frontmatter fails here even when `expected_roster` is edited to match.
+    // Model tiers (owner, 2026-12-05): every agent defaults to Sonnet except the three Haiku
+    // agents; the lead passes `opus` to the researcher, architect and product-planner for a large
+    // or open problem. Read from the agent files, so a changed frontmatter fails here even when
+    // `expected_roster` is edited to match.
     #[test]
     fn test_model_tiers() {
-        let tiers: [(&str, &[&str]); 3] = [
-            ("opus", &["architect", "researcher", "product-planner"]),
+        let tiers: [(&str, &[&str]); 2] = [
             (
                 "sonnet",
                 &[
+                    "architect",
+                    "researcher",
+                    "product-planner",
                     "implementer",
                     "specialist",
                     "debugger",
@@ -1292,15 +1297,130 @@ mod roster_test {
         .expect("the large-builds skill");
         for needle in [
             "## Models and cost",
-            "Opus only for planning and research",
-            "Sonnet for building, fixing and reviews",
-            "Haiku for small work",
-            "mechanical",
+            "Haiku-first, one dispatch, for:",
+            "Escalate to Sonnet when: a check fails twice,",
+            "Opus\n  only when the problem is large or open",
+            "A fix round touching 1-2 files is a fresh Haiku dispatch given the review",
+            "The final whole-branch review runs\n  on Sonnet; Opus only when the branch is large or open.",
+            "run a real check before reporting done",
             "never polls CI in its own turns",
             "anthology:ops",
             "never poll CI",
         ] {
             assert!(skill.contains(needle), "{needle}");
+        }
+    }
+
+    // Haiku-first tiers (owner, 2026-12-05): the plan-writing skill labels each task's Model, the
+    // subagent-driven-development skill picks models by the same rule, and docs/agents.md says it.
+    #[test]
+    fn test_haiku_first_tiers_reach_the_skills_and_docs() {
+        let read = |path: &str| std::fs::read_to_string(repo::path(path)).expect(path);
+        let plans = read("plugins/anthology-superpowers/skills/writing-plans/SKILL.md");
+        for needle in [
+            "**Model:** haiku | sonnet | opus",
+            "sonnet; opus only when the problem is large or open",
+            "ends with a real check the agent must run before it reports done",
+            "then one fresh reviewer on Sonnet (Opus only when the branch is large or open)",
+        ] {
+            assert!(plans.contains(needle), "writing-plans: {needle}");
+        }
+        let sdd_dir = "plugins/anthology-superpowers/skills/subagent-driven-development";
+        let sdd = read(&format!("{sdd_dir}/SKILL.md"));
+        for needle in [
+            "**Haiku-first, one dispatch, for:**",
+            "**Escalate to Sonnet when:** a check fails twice,",
+            "a 1-2 file round is a fresh Haiku\n  dispatch (references/fix-loop.md)",
+            "never run a Haiku agent at low effort",
+            "run a real check before reporting",
+            "pass the task's `Model:` line from the plan as the\ndispatch model, subject to escalation",
+            "dispatch with the task's `Model:` line from the plan, subject to\n  escalation",
+            "The final whole-branch review runs on Sonnet; Opus only when the branch is\nlarge or open.",
+            "a fix round touching 1-2 files is a fresh Haiku dispatch given\nthe review findings as a file path; a bigger fix round resumes the original\nagent and keeps its model",
+        ] {
+            assert!(
+                sdd.contains(needle),
+                "subagent-driven-development: {needle}"
+            );
+        }
+        let fix_loop = read(&format!("{sdd_dir}/references/fix-loop.md"));
+        assert!(fix_loop.contains("A fix round touching 1-2 files — a fresh Haiku dispatch."));
+        assert!(fix_loop.contains("agent that did the task) and keep its model"));
+        assert!(fix_loop.contains("if it fails twice, the next round goes to Sonnet"));
+        assert!(fix_loop.contains("Rounds 4-5 always escalate (below), even for 1-2 files."));
+        let codex = read(
+            "plugins/anthology-superpowers/skills/using-superpowers/references/codex-tools.md",
+        );
+        assert!(codex.contains("The one exception is a fix round touching 1-2 files"));
+        let executing = read("plugins/anthology-superpowers/skills/executing-plans/SKILL.md");
+        assert!(executing.contains("on Sonnet, or on Opus\nonly when the branch is large or open"));
+        assert!(executing.contains("which may not be\nSonnet."));
+        let final_review = read(&format!("{sdd_dir}/references/final-review.md"));
+        assert!(final_review.contains("on Sonnet, or Opus only when the branch is large or open"));
+        let implementer = read(&format!("{sdd_dir}/implementer-prompt.md"));
+        assert!(implementer.contains("the task's `Model:` line from the plan, subject to"));
+        let docs = read("docs/agents.md");
+        for needle in [
+            "Haiku, one dispatch; escalation triggers below",
+            "A Haiku task gets one dispatch. Escalate to Sonnet when:",
+            "run a real check before reporting done",
+            "a bigger fix round resumes the original agent and keeps its model",
+            "The researcher, architect and product-planner default to Sonnet",
+        ] {
+            assert!(docs.contains(needle), "docs/agents.md: {needle}");
+        }
+        // One escalation wording in every copy of the rule, so it cannot drift: the trigger
+        // list is the same words (line breaks and bold marks aside), and each copy keeps its own
+        // exact phrase for the one-dispatch job list.
+        let guide = read("plugins/anthology/templates/routing-guide.md");
+        let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
+        let flat = |text: &str| {
+            let text = text.replace('*', "");
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        for (name, text, jobs) in [
+            ("routing guide", &guide, "Haiku-first, one dispatch, for:"),
+            (
+                "large-builds",
+                &large_builds,
+                "Haiku-first, one dispatch, for:",
+            ),
+            (
+                "subagent-driven-development",
+                &sdd,
+                "Haiku-first, one dispatch, for:",
+            ),
+            (
+                "docs/agents.md",
+                &docs,
+                "Haiku, one dispatch; escalation triggers below",
+            ),
+            (
+                "writing-plans",
+                &plans,
+                "haiku, one dispatch; escalation triggers below",
+            ),
+        ] {
+            let text = flat(text);
+            for needle in [
+                jobs,
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K,",
+                "could not verify",
+                "or the task needs a design decision",
+            ] {
+                assert!(text.contains(needle), "{name}: {needle}");
+            }
+        }
+    }
+
+    // The Haiku agents stay at medium effort or above and compact at 100K tokens, where the
+    // Haiku price rises five times (owner, 2026-12-05).
+    #[test]
+    fn test_haiku_agents_set_effort_and_compaction() {
+        for name in ["ops", "scout", "docs-writer"] {
+            let (meta, _) = agent(name).unwrap();
+            assert_eq!(text_of(&meta["effort"]), Some("medium"), "{name}");
+            assert_eq!(meta["autoCompactWindow"].as_i64(), Some(100000), "{name}");
         }
     }
 

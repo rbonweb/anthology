@@ -6,19 +6,24 @@ This page covers the model roles, the agent roster, the commands you can run, th
 
 The main session talks to you in normal prose and orchestrates. It does small tasks (a handful of steps) itself and delegates the rest.
 
-| Model | Role | Good for | Not for |
-|---|---|---|---|
-| Opus | Researcher, architect, product planner | Ambiguous problems, research, architecture, decomposition, plans | Building, fixing, reviews, mechanical work |
-| Sonnet | Builder, fixer, reviewer | Implementing a clear plan, multi-file edits, tests, scoped refactors, reproducible bugs, code and UI reviews, UI builds, marketing and blog copy | Deciding what to build |
-| Haiku | Scout, writer, ops | Finding code, documentation and UX writing, watching CI, merging a PR the lead names, version and lock-file bumps, running a named test command and summarizing it | Anything needing judgment |
+| Work | Model |
+|---|---|
+| Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries (`ops`, `scout`, `docs-writer`) | Haiku |
+| Haiku-first: a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | Haiku, one dispatch; escalation triggers below |
+| Multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | Sonnet |
+| Research, architecture, planning | Sonnet; Opus only when the problem is large or open |
 
-Opus is for planning and research only. Small or mechanical work goes to Haiku, even when the agent that would do it is a Sonnet agent: the main session passes `model: haiku` for that task, and never passes an agent's own model.
+A plan labels each task's `Model:` by this table. The main session passes the task's `Model:` line as the model, subject to escalation, and never passes an agent's own model; the `Model` column in the roster below is each agent's default. The researcher, architect and product-planner default to Sonnet, so the main session passes `opus` for a large or open problem. The final whole-branch review runs on Sonnet; Opus only when the branch is large or open.
+
+Haiku is much cheaper per token, and close to Sonnet on single-shot coding, but far behind on long multi-step work (Terminal-Bench 39% against 71%). Its price rises five times once a prompt passes 100K tokens, and at low effort it skips verification. So a Haiku brief is self-contained, requires "run a real check before reporting done", never asks for low effort and keeps context under 100K. The Haiku agents (`ops`, `scout`, `docs-writer`) set `effort: medium` and `autoCompactWindow: 100000` in their frontmatter for this.
+
+A Haiku task gets one dispatch. Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision. The lead passes the failure log as a file path, not a pasted history, and records the escalation. A fix round touching 1-2 files is a fresh Haiku dispatch given the review findings as a file path; a bigger fix round resumes the original agent and keeps its model. The lead hands merges, CI watching and bumps to `ops` instead of doing them in its own turns.
 
 Models are the aliases `opus`, `sonnet` and `haiku`, so agents follow new models automatically.
 
 ## Agent models
 
-`CLAUDE_CODE_SUBAGENT_MODEL` makes every agent run on one model. It overrides the `model` of each roster agent, so the Opus, Sonnet and Haiku roles above do not apply while it is set.
+`CLAUDE_CODE_SUBAGENT_MODEL` makes every agent run on one model. It overrides the `model` of each roster agent and the model the main session passes per task, so the tiers above do not apply while it is set.
 
 - **What setup offers.** `/anthology:setup` says where it is set, never its value. If it is in the `env` block of your user `settings.json` (the file setup edits), setup asks you separately whether to remove it, and recommends yes. The preview shows the removal as a diff with the value shown as `"<redacted>"`. Setup removes it only if you say yes.
 - **Anywhere else** (your shell profile, the project's `.claude/settings.json` or `.claude/settings.local.json`, managed settings), setup leaves it alone and says how to remove it there. While it is still set in one of those places, the tiers do not apply. If it is set twice in your user `settings.json`, setup asks you to delete both lines by hand.
@@ -31,8 +36,8 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 
 | Agent | Model | Edits | Use it for | Knowledge it reads |
 |---|---|---|---|---|
-| `researcher` | opus | no | Research, competitor and user-research synthesis | synthesize-research; competitive-brief, research-synthesis, ux-research and journey-mapping only when the job needs them |
-| `architect` | opus | no | Architecture, system design, test strategy, plans | system-design, architecture, testing-strategy; preloaded: writing-plans |
+| `researcher` | sonnet | no | Research, competitor and user-research synthesis | synthesize-research; competitive-brief, research-synthesis, ux-research and journey-mapping only when the job needs them |
+| `architect` | sonnet | no | Architecture, system design, test strategy, plans | system-design, architecture, testing-strategy; preloaded: writing-plans |
 | `implementer` | sonnet | yes, in a worktree | Building from a clear plan | karpathy-guidelines; preloaded: test-driven-development, verification-before-completion |
 | `specialist` | sonnet | yes, in a worktree | Domain work that no other agent's role covers (for example video rendering), driven by an attached skill that matches the job | karpathy-guidelines; preloaded: test-driven-development, verification-before-completion; plus the attached skills that match the job |
 | `debugger` | sonnet | yes, in a worktree | Reproducible bugs | karpathy-guidelines; preloaded: systematic-debugging |
@@ -41,7 +46,7 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 | `docs-writer` | haiku | yes, in a worktree | Documentation, UX writing for UI someone else builds | documentation; humanizer when it wrote prose; ux-writing, ux-microcopy and dashboard-copy only for a UX-writing job |
 | `ui-designer` | sonnet | yes, in a worktree | Building UI and the strings in it, cloning a site's look | frontend-design, avoid-ai-design; per job only: design-taste-frontend and landing-page for websites and landing pages, ui-taste for app screens, web-design-system and design-systems for design systems, design-handoff, interaction-design, design-elevation; website-clone only for a clone or a named reference site; ux-microcopy and dashboard-copy only for product, app or dashboard screens |
 | `ui-reviewer` | sonnet | no | Reviewing the rendered UI in BrowserOS Neo | web-design-guidelines, web-review, design-critique, accessibility-audit, avoid-ai-design |
-| `product-planner` | opus | docs only | Specs, sprint plans, roadmaps, product brainstorming | write-spec; per job only: sprint-planning, roadmap-update, product-brainstorming, ux-strategy, design-ops, humanizer |
+| `product-planner` | sonnet | docs only | Specs, sprint plans, roadmaps, product brainstorming | write-spec; per job only: sprint-planning, roadmap-update, product-brainstorming, ux-strategy, design-ops, humanizer |
 | `marketer` | sonnet | docs only | Page copy, email, social, ads, launches and PR, CRO and A/B tests, tracking plans, SEO and AI search, content and campaign plans | product-marketing; per deliverable only: humanizer, copywriting, landing-page-copywriter, copy-editing, emails, email-sequence, social, ad-creative, launch, public-relations, cro, ab-testing, analytics, seo-audit, programmatic-seo, ai-seo, content-strategy, content-creation, campaign-plan |
 | `blog-writer` | sonnet | docs only | Blog posts: trend research, brief, outline, draft, score gate | blog-write; blog-factcheck and humanizer once there is a draft; blog-discourse, blog-brief, blog-outline, blog-cluster only when the job needs them |
 | `ops` | haiku | yes, in the main clone | Mechanical jobs the lead decides on: watching CI or a release run, merging a PR the lead names, git sync, version and lock-file bumps, running a named test command, gathering PR and check states | none |

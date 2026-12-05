@@ -141,40 +141,43 @@ they differ.
 
 ## Model Selection
 
-Use the least powerful model that can handle each role to conserve cost and increase speed.
+Use the least powerful model that can do each role well, to conserve cost and increase speed. Raise effort before switching model, and never run a Haiku agent at low effort: it skips verification.
 
-**Mechanical implementation tasks** (isolated functions, clear specs, 1-2 files): use a fast, cheap model. Most implementation tasks are mechanical when the plan is well-specified.
+**Haiku, mechanical work:** lookups, CI and PR watching, merges, version bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
 
-**Integration and judgment tasks** (multi-file coordination, pattern matching, debugging): use a standard model.
+**Haiku-first, one dispatch, for:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
 
-**Architecture and design tasks**: use the most capable available model.
-The final whole-branch review is one of these — dispatch it on the most
-capable available model, not the session default.
+**Sonnet:** multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review.
 
-**Review tasks**: choose the model with the same judgment, scaled to the
-diff's size, complexity, and risk. A small mechanical diff does not need the
-most capable model; a subtle concurrency change does. Scoped re-reviews of
-small fix diffs take a cheap-to-mid tier.
+**Research, architecture, planning**: Sonnet; Opus only when the problem is large or open.
+The final whole-branch review runs on Sonnet; Opus only when the branch is
+large or open.
 
-**Fix-loop escalation (rounds 4-5)**: use a model at least one tier above
-the implementer that got stuck.
+**Plan task model:** pass the task's `Model:` line from the plan as the
+dispatch model, subject to escalation.
+
+**Escalate to Sonnet when:** a check fails twice,
+turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent
+could not verify its work, or the task needs a design decision. Pass the
+failure log as a file path, not a pasted history, and record the escalation in
+the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
+implementer that got stuck.
+
+**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
+the review findings as a file path; a bigger fix round resumes the original
+agent and keeps its model.
+
+**Haiku briefs:** self-contained; require "run a real check before reporting
+done"; never low effort; keep context under 100K.
 
 **Always specify the model explicitly when dispatching a subagent.** An
 omitted model inherits your session's model — often the most capable and
 most expensive — which silently defeats this section.
 
-**Turn count beats token price.** Wall-clock and context cost scale with how
-many turns a subagent takes, and the cheapest models routinely take 2-3× the
-turns on multi-step work — costing more overall. Use a mid-tier model as the
-floor for reviewers and for implementers working from prose descriptions.
-When the task's plan text contains the complete code to write, the
-implementation is transcription plus testing: use the cheapest tier for
-that implementer. Single-file mechanical fixes also take the cheapest tier.
-
 **Task complexity signals (implementation tasks):**
-- Touches 1-2 files with a complete spec → cheap model
-- Touches multiple files with integration concerns → standard model
-- Requires design judgment or broad codebase understanding → most capable model
+- An exact spec, a runnable test, a few files → haiku, one dispatch
+- Multi-step work, cross-file contracts, UI, or security-sensitive code → sonnet
+- Research, architecture → sonnet; opus only when large or open
 
 ## The Task Loop
 
@@ -219,6 +222,8 @@ and fix-round diffs need it.
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
   returns only status, commits, a one-line test summary, and concerns.
+- **Model:** dispatch with the task's `Model:` line from the plan, subject to
+  escalation (Model Selection above).
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%
@@ -232,8 +237,9 @@ and fix-round diffs need it.
   review seat per task.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
-- Record the implementer's agent identity from the dispatch result —
-  fix-loop rounds 1-3 resume this agent.
+- Record the implementer's agent identity from the dispatch result — a
+  bigger fix round resumes this agent; a 1-2 file round is a fresh Haiku
+  dispatch (references/fix-loop.md).
 - Never dispatch multiple implementation subagents in parallel on one
   working tree (conflicts).
 
