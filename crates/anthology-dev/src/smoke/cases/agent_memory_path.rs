@@ -35,6 +35,7 @@ Do not use any tool yourself other than Agent. Then report the agent's reply.";
             "Bash(anthology-mem save *)",
         ]),
         extra_env: Some(no_scrub()),
+        ..PromptOpts::default()
     };
     let p = ctx.prompt_run(&tmp, prompt, &flags, &opts)?;
     // A stream-json event has the same message.content shape as a transcript line.

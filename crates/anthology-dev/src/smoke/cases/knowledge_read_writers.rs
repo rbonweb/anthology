@@ -56,6 +56,7 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
             cwd: Some(repo),
             variadic: sv(["Agent", "Read", "Glob"]),
             extra_env: Some(no_scrub()),
+            ..PromptOpts::default()
         };
         let p = ctx.prompt_run(&tmp, &prompt, &flags, &opts)?;
         let files = subagent_files(&tmp.join("cfg"));
