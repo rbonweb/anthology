@@ -70,6 +70,15 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 13. The quota guard never enables Extra Usage.
 14. Every default stays provisional until the evaluation measures the real allowance per request.
 
+Further calls, answering the review of this design (2026-12-05):
+
+15. Commit checks: the command runs the same attribution and privacy checks in-process before it commits, by reusing the binary's existing guard code and not a copy, and refuses to commit when a check fails.
+16. The model allow rule is a built-in allow-list of models that OpenCode's privacy table marks "no training, 0-day retention". A user can add a model outside it only with an explicit setting that names the model and says it may train on data (section 2; this needs the owner's yes, Q11).
+17. Hy4 hosting stays a blocking question. The evaluation and a docs check settle it. If it is unconfirmed, the backup default is GLM-5.3-Flash retried once, then Sonnet.
+18. The fallback rules of section 7 are agreed as written, and "near full" means 90 percent of a window.
+19. The 70 percent first-run green target is a placeholder. The evaluation sets the real number.
+20. `anthology helper report` is in, as the weekly measurement.
+
 ## Goals
 
 - A user with the Go plan can turn the helper on for one repo with one setup run and use it without changing how they work with the lead.
@@ -90,7 +99,7 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 - Installing OpenCode or signing the user in to Go. Anthology only detects both.
 - DeepSeek models and any other model that needs Regions set to Global. Revisit when the owner lifts the ruling.
 - Telemetry. The record and the weekly measurement stay on the user's machine.
-- Using free or paid-endpoint models that train on requests, even as a last resort and even if the user asks.
+- Using free or paid-endpoint models that train on requests, as a fallback or by default. The one open exception is the user's own explicit setting from the lead's call in section 2, which needs the owner's yes (Q11).
 
 ## Anti-goals (a failure even if it works)
 
@@ -146,7 +155,9 @@ Setup checks 1, 2 and 4 when it offers the helper. The command checks all four a
 |---|---|---|---|---|
 | everyday | Bulk writing and the read-only jobs | GLM-5.3-Flash | Terminal-Bench 4.1 37.0; Go cap 60 USD a month, about 6,320 requests per 5 hours | 1 |
 | harder | Harder bulk jobs and large digests | Kimi K3.1 Pro | Terminal-Bench 4.1 59.7 (Sonnet 5.5: 63.9); cap 60 USD, about 588 requests per 5 hours | about 11 |
-| backup | When the model for the job is down | Hy4 | Terminal-Bench 4.1 37.9; cap 60 USD, about 2,710 requests per 5 hours | about 2.3 |
+| backup | When the model for the job is down | Hy4, once its hosting is confirmed (Q4) | Terminal-Bench 4.1 37.9; cap 60 USD, about 2,710 requests per 5 hours | about 2.3 |
+
+Until Hy4's hosting is confirmed in Europe or the US, the backup default is the everyday model retried once, and then Sonnet (the lead's call).
 
 GLM-5.4 (44.2; about 198 requests per 5 hours, about 32 Flash requests per request) is no longer a default because of its allowance cost. A user can still choose it.
 
@@ -160,7 +171,9 @@ Allow rule. A model runs only when all three hold:
 
 The command always passes `--model` explicitly. It never relies on OpenCode's default, because over the limit OpenCode can fall back to free models, and those are the training ones.
 
-Planner's proposal: Anthology keeps a built-in list of models that OpenCode's own privacy table marks as no training and no retention, refreshed at each release, and the user picks only from it. A model not on the list is refused with a message that names it. A deny-list is simpler to keep but lets a newly added training model through until someone updates it. Q3 asks the owner.
+The lead's call (2026-12-05, answering Q3): Anthology keeps a built-in allow-list of the models that OpenCode's privacy table marks "no training, 0-day retention", refreshed at each release, and the user picks only from it. It is not a deny-list, which would let a newly added training model through until someone updated it. A model not on the list is refused with a message that names it. A user can add a model outside the list only with an explicit setting that names the model and says it may train on data. That setting lives in the user's settings, never in a repo, and setup never writes it.
+
+This override conflicts with the owner's rule that models that train on user data are never allowed. Until the owner says yes (Q11), the override does not ship, and the allow-list is strict.
 
 The roles live in the user's settings, never in the repo. A repo that could name its own models could send its code anywhere.
 
@@ -236,9 +249,9 @@ No agent can call another, and the command does not call Claude, so every fallba
 | The 5-hour or weekly window is near full, before the job or from an event during it | Prints `quota` with `resets_at`, commits nothing | The lead waits and retries after `resets_at` while it has other work. It dispatches Sonnet only when everything is blocked on the job, or the job was marked `--urgent`. A user setting can make it Sonnet at once. |
 | The role's monthly budget share is used up | Prints `quota` with reason `budget` | The lead dispatches Sonnet, because the reset is weeks away |
 
-The backup applies only when the model is down. A model that wrote code that fails its tests is not down, and the backup gets no second chance at it. Planner's proposal: a down harder model goes to Sonnet and not to the backup, because the backup has everyday ability and a digest or harder job on it would lower quality. This reads the owner's "backup when the default is down", the lead's "failures escalate to Sonnet" and the lead's wait rule together; Q7 confirms it.
+The backup applies only when the model is down. A model that wrote code that fails its tests is not down, and the backup gets no second chance at it. A down harder model goes to Sonnet and not to the backup, because the backup has everyday ability and a digest or harder job on it would lower quality. This reads the owner's "backup when the default is down", the lead's "failures escalate to Sonnet" and the lead's wait rule together. The lead agreed to these rules on 2026-12-05.
 
-The quota guard. Before each job the command reads the Go usage (the 5-hour window, the weekly window, and the share of the month used by the role's model) and does not start the job when either window is near full or the role's share is used. Planner's proposal for "near full": 90 percent of the window. The reading also counts the user's own OpenCode use, because the pool is shared. After the job, the usage in the events is added to what the guard knows. Anthology never turns on Extra Usage and calls nothing that does, and setup tells the user to leave it off, because with it on a runaway job bills Console credit. How the guard reads the usage without Anthology holding the Go credential, and whether it can see the Extra Usage setting, are left to the builder.
+The quota guard. Before each job the command reads the Go usage (the 5-hour window, the weekly window, and the share of the month used by the role's model) and does not start the job when either window is near full or the role's share is used. "Near full" is 90 percent of the window (the lead's call). The reading also counts the user's own OpenCode use, because the pool is shared. After the job, the usage in the events is added to what the guard knows. Anthology never turns on Extra Usage and calls nothing that does, and setup tells the user to leave it off, because with it on a runaway job bills Console credit. How the guard reads the usage without Anthology holding the Go credential, and whether it can see the Extra Usage setting, are left to the builder.
 
 ### 8. The per-model record and the weekly measurement
 
@@ -246,7 +259,7 @@ After each job the command records, for the model and the mode, whether the job 
 
 The record is what makes the defaults follow measured cost: the allowance used per passed task shows when a cheaper model is good enough, or when an expensive one costs more than it saves. It also lets a model be offered harder jobs over time. A model with at least N jobs in a mode and a pass rate of at least P percent may be offered the next level up, for example the everyday model offered a mid-size job. The record never changes the configured roles, never moves a model into a job type the job-fit list excludes, and is never uploaded. N and P are open.
 
-The weekly measurement. Planner's proposal: `anthology helper report` prints, for the last 7 days:
+The weekly measurement. Per the lead, `anthology helper report` prints, for the last 7 days:
 
 - Claude tokens by model, from the local session transcripts, using the method of the 2026-12-04 audit;
 - helper jobs by status and the share of eligible jobs the helper did;
@@ -278,6 +291,7 @@ Planner's proposal: the preflight, the allow rule, the switch answer, the record
    - [ ] `anthology helper run` prints `unavailable` when any gate fails, with a reason, and does no work.
 3. Model roles, budget shares and quota behavior in the user's settings, with the allow rule.
    - [ ] Each role accepts only models that pass the allow rule; a Contributor model, a non-`opencode-go/` id and a Global-region model are refused at setup and at each run.
+   - [ ] A model off the built-in allow-list is refused with a message that names it, unless the user's own setting names it and says it may train (only after the owner's yes, Q11); setup never writes that setting.
    - [ ] A `.claude/anthology.json` in a repo cannot set a model, a share or the quota behavior.
    - [ ] The defaults are the evaluation's confirmed models, with the harder role's share at its confirmed default.
 4. The locked-down container run.
@@ -324,7 +338,7 @@ Anthology collects no telemetry, so every figure comes from the user's local rec
 
 Leading (first weeks):
 
-- Helper jobs that end green and committed without Sonnet: at least 70 percent, measured by the record.
+- Helper jobs that end green and committed without Sonnet: at least 70 percent, measured by the record. The 70 percent is a placeholder until the evaluation sets the real number.
 - Jobs that reach Sonnet through `failed`, `unavailable` or `budget`: no more than 30 percent, and each costs one Sonnet run.
 - Claude tokens per helper job (the brief, the result and the final check): a small fraction of the same job on Sonnet. The fraction is set by the evaluation.
 - Jobs on a model outside the allow rule: zero. Test: the allow-rule tests and an evaluation run with a Contributor id.
@@ -372,14 +386,15 @@ Blocking:
 
 - Q1 (owner): do the evaluation results confirm the defaults, the harder role's 15 percent share and the allowance per request? Until they do, no default ships.
 - Q2 (owner): is a 70 percent first-run green rate the right bar, what are the pass rate P and job count N at which a model is offered a harder job, and is "fix rounds no worse than Claude" the right quality bar?
-- Q3 (owner): for the allow rule, a built-in list of models known to be no-training (safe, needs a release for each new model) or a deny-list of known training models (flexible, can miss a new one)? The planner recommends the allowed list.
-- Q4 (owner): the research does not state where Hy4 is hosted. Confirm it falls in Europe or the US under the default regions before it becomes the backup default.
+- Q3 (answered by the lead): a built-in allow-list, with a user override that names a model and says it may train. The override needs the owner's yes (Q11).
+- Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
+- Q11 (owner): the owner's rule says models that train on user data are never allowed, and the lead's allow-list call lets a user opt a model in with an explicit named setting. Does the owner accept that override, or is the allow-list strict with no override?
 
 Non-blocking:
 
 - Q5 (researcher): what share of the audited Sonnet and lead tokens went to work the helper could take (bulk writing, lookups, log summaries, draft docs)? This sizes the benefit.
 - Q6 (researcher): how many Anthology users have a Go plan, and which jobs do they want off the Claude limits?
-- Q7 (lead): confirm the readings in section 7: a start failure goes to the backup once; failed tests and a mid-job timeout go to Sonnet; a near-full window waits; a used-up budget share goes to Sonnet; a down harder model goes to Sonnet and not to the backup.
+- Q7 (answered by the lead): the readings in section 7 are agreed as written.
 - Q8 (owner): do digest jobs need a minimum context window, and which one does Kimi K3.1 Pro or its replacement give? The builder checks the catalog entry.
 - Q9 (owner): should the record also be kept per repo, so a model that does well on one codebase is offered more there?
 - Q10 (lead): should the final check of helper output always be a Sonnet review, or may the lead check small diffs itself? The savings depend on it.
