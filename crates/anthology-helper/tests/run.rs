@@ -899,7 +899,8 @@ fn the_earliest_quota_reset_is_reported() {
     assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
     assert_eq!(r.resets_at.as_deref(), Some("2026-12-05T20:00:00Z"));
 
-    // Zones count: 03:00 at +05:00 is 22:00 UTC the day before, earlier than 23:00Z.
+    // Zones count: 03:00 at +05:00 is 22:00 UTC the day before, earlier than 23:00Z. The worker
+    // text's time is read as UTC.
     let mut fx = self::fx();
     fx.cfg.roles.remove(&Role::Bulk);
     let engine = ScriptEngine::new(vec![
@@ -907,7 +908,7 @@ fn the_earliest_quota_reset_is_reported() {
         at("conn-b/claude-haiku-5-5", "2026-12-06T03:00:00+05:00"),
     ]);
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
-    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00+05:00"));
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-05T22:00:00Z"));
 }
 
 #[test]
