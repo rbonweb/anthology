@@ -63,7 +63,7 @@ Every Anthology agent reads these files, in this order, before any other work:
 1. `CLAUDE.md` at the repo root, when the file exists.
 2. The files in the `rules` key. With no `rules` key, the one file is `.claude/anthology/project-rules.md`, the place setup suggests for a new rules file.
 
-To add a file, pass it with `--rules <path>`. Setup writes the whole `rules` list each time, so pass every file that should count, including the ones already listed. A path is relative to the repo root. It must not contain `..` or start with `/`, and it must stay inside the repo once links are followed. Each entry is at most 256 bytes, and at most seven entries fit, because `CLAUDE.md` takes the eighth place.
+To add a file, pass it with `--rules <path>`. Setup writes the whole `rules` list each time, so pass every file that should count, including the ones already listed. A path is relative to the repo root. It must not contain `..` or start with `/`, and it must stay inside the repo once links are followed. An entry is at most 256 bytes and holds no backtick, no control or invisible character, and no space other than a plain one. At most seven entries fit, because `CLAUDE.md` takes the eighth place. A `rules` value that is not a list names no files, and the default file is not read either. `CLAUDE.md` is still read.
 
 A file that does not exist yet is skipped until you create it. A file larger than 256 KiB is skipped too. The list reaches Anthology's agents when they start, and the rules rank above attached skills. See [Project rules and skill text](skill-packs.md#project-rules-and-skill-text).
 

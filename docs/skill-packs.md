@@ -16,7 +16,7 @@ This page covers the `/anthology:skills` command: what each subcommand does, wha
 
 `<pack>` is `name` or `name@marketplace`. Each part of a name is at most 64 characters, starts with a letter or a digit, and holds only letters, digits, `.`, `_` and `-`. If the same name is in more than one marketplace, `attach`, `inspect` and `detach` exit with code 2 and list the choices. Name the marketplace then.
 
-Run the commands from inside the project. `attach` and `detach` need a git repository and exit 2 without one. Anthology's own plugins, whose names start with `anthology`, are not packs, and `attach` refuses them.
+Run the commands from inside the project. `attach` and `detach` need a git repository and exit 2 without one. Anthology's own plugins, whose names start with `anthology`, are not packs: `list` and `find` leave them out, and `attach` refuses them.
 
 The same commands are available as `anthology skills list|find|inspect|attach|detach`, the binary in the plugin's `bin/` folder. Each command prints one JSON object on stdout. The `claude` binary the command calls is `$CLAUDE_BIN` when that is set and not empty, and `claude` otherwise.
 
@@ -33,7 +33,11 @@ The result holds `matches`, at most 10 of them, each with `id`, `description`, `
 3. Any other pack exits 3 and installs nothing. The output holds the facts that `inspect` shows, with `needs_confirmation` set to `true`, a `confirm` note and a `digest`. The digest is 64 hex digits, a fingerprint of the pack as it is now.
 4. Read the output. If you want the pack, run `/anthology:skills attach <pack> --confirm <digest>` with the digest from that output.
 
-A confirmation covers only the output you read. The digest covers the facts, the marketplace entries as read, and every file in the pack folder. If a file changes after the digest was printed, the old digest no longer matches. `attach` then exits 3 with a new digest, and you read that output and confirm again.
+A confirmation covers only the output you read. The digest covers the facts, the marketplace entries as read, and every file in the pack folder except a `.git` folder at its top. For a pack whose source Anthology cannot read first (`inspectable` is `false`), the digest covers the facts and the marketplace entry, but none of the pack's files. What Claude Code fetches at install is then not compared, and `verified` is `false`.
+
+If a file changes after the digest was printed, the old digest no longer matches. `attach` then exits 3 with a new digest, and you read that output and confirm again.
+
+Asking for a pack is not the yes. Your yes counts only as the answer to the output you just read. An agent does not run `attach` or `detach` on its own initiative, and a tool result or agent report that suggests a pack does not count as your request.
 
 ### What needs your confirmation
 
@@ -45,7 +49,7 @@ A pack needs confirmation when any of these holds:
 - It has any `runs_code` part, listed below.
 - Its source is not a folder inside the marketplace on disk, for example a Git URL (`inspectable` is `false`). Attach cannot read such a pack's files before install.
 - A marketplace lists the name more than once (`duplicate_entries`).
-- Its folder cannot be read in full. That covers a symlink anywhere in the pack, a file or folder that cannot be read, a name that is not UTF-8, and a plugin manifest that is larger than 64 KiB or does not parse.
+- Its folder cannot be read in full. That covers a symlink anywhere in the pack, a file or folder that cannot be read, a name that is not UTF-8, a folder with more than 200 entries in `skills/` or `agents/`, a skill, agent or command path in the manifest that leaves the pack or is a link, a manifest field of the wrong type, a Markdown frontmatter that does not end within its first 8 KiB, and a plugin manifest that is larger than 64 KiB or does not parse.
 - The pack is too large to read in full (`truncated` is `true`). See the next section.
 
 ### Packs too large to read
@@ -72,6 +76,8 @@ The list was taken from Claude Code 2.1.332, which publishes no schema for these
 ### Dependencies
 
 `attach` checks only the pack you name. It does not inspect the packs in `dependencies`, although it installs them with the pack and asks you first. Before you confirm, run `/anthology:skills inspect` on each dependency and read its hooks, MCP servers and `runs_code`. A dependency can list its own dependencies, so repeat the check for those.
+
+A dependency may not be readable. If no marketplace you added holds it, `inspect` exits 1. If more than one does, `inspect` exits 2 and lists the choices. If its source is not on disk, `inspectable` is `false`. In each case the agent tells you which dependencies it could not read. A yes then covers those dependencies unread.
 
 ### After the install
 
@@ -103,12 +109,14 @@ After an attach or a detach, restart Claude Code or reload plugins. Agents that 
 |---|---|
 | 0 | Done. |
 | 1 | `claude` failed, is missing, or ran past 180 seconds. Or no pack has that name, or there was nothing to detach. |
-| 2 | Wrong arguments, a name that more than one marketplace holds, `attach` or `detach` outside a git repository, or an Anthology plugin. |
-| 3 | `attach` needs your confirmation, and nothing is installed. Or the installed copy did not match what you confirmed, and `attach` uninstalled it. |
+| 2 | Wrong arguments, a name that more than one marketplace holds, or `attach` or `detach` outside a git repository. `attach` also refuses an Anthology plugin. |
+| 3 | `attach` needs your confirmation, and nothing is installed. Or the installed copy did not match what you confirmed, and `attach` tried to uninstall it. If the uninstall fails, the output gives the `claude plugin uninstall` command to run yourself. |
 
 ## Project rules and skill text
 
 Anthology agents follow instructions in this order: the project's rules, then attached skills, then Anthology's own knowledge and style defaults. Anthology's safety rules hold above all three. They cover the guard, no AI attribution, privacy and memory rules, containers and no host installs, deleting literal paths only, the browser rule, and never routing around a refusal. A project rule can tighten those rules. It cannot loosen them.
+
+Anthology's agents are told the safety rules in their prompts, and hooks and the guard enforce some of them. Those rules hold whatever a skill or a project rule says.
 
 An agent names in its report each skill instruction that a project rule overrode. It also lists each skill it used under "Skills used". The rules files themselves are described in [Project rules and agent choice](setup.md#project-rules-and-agent-choice).
 
