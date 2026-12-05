@@ -1,6 +1,8 @@
 //! Which connections are marked failed, in `<ah>/helper/connections-state.json`.
 //!
-//! The file is `{"failed": {"<connection id>": {"reason": "<text>", "ts": <epoch seconds>}}}`.
+//! The file is `{"failed": {"<connection id>": {"reason": "<text>", "ts": <epoch seconds>}}}`. A
+//! mark of a quota that named its reset time also holds `"until": <epoch seconds>`: it expires
+//! once that time has passed ([`clear_expired`]). Every other mark stays until the user clears it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,13 +14,27 @@ use crate::config::helper_dir;
 use crate::store;
 
 const FAILED: &str = "failed";
+const UNTIL: &str = "until";
 
 fn path(env: &Env) -> PathBuf {
     helper_dir(env).join("connections-state.json")
 }
 
 /// Marks a connection failed, with the reason and the time. A second mark replaces the first.
+/// The mark stays until it is cleared.
 pub fn mark_failed(env: &Env, id: &str, reason: &str, ts: i64) -> Result<(), String> {
+    mark_failed_until(env, id, reason, ts, None)
+}
+
+/// Like [`mark_failed`], and the mark expires when the clock reaches `until` (epoch seconds);
+/// `None` is a mark with no end.
+pub fn mark_failed_until(
+    env: &Env,
+    id: &str,
+    reason: &str,
+    ts: i64,
+    until: Option<i64>,
+) -> Result<(), String> {
     store::update_json(&path(env), |root| {
         let Some(top) = root.as_object_mut() else {
             return;
@@ -30,8 +46,48 @@ pub fn mark_failed(env: &Env, id: &str, reason: &str, ts: i64) -> Result<(), Str
         let mut mark = Map::new();
         mark.insert("reason".to_string(), Value::Str(reason.to_string()));
         mark.insert("ts".to_string(), Value::Int(Int::Small(ts)));
+        if let Some(until) = until {
+            mark.insert(UNTIL.to_string(), Value::Int(Int::Small(until)));
+        }
         failed.insert(id.to_string(), Value::Object(mark));
         top.insert(FAILED.to_string(), Value::Object(failed));
+    })
+}
+
+/// The time a mark expires at, when it has one.
+fn until_of(mark: &Value) -> Option<i64> {
+    mark.as_object()
+        .and_then(|m| m.get(UNTIL))
+        .and_then(Value::as_i64)
+}
+
+/// Removes every mark whose reset time is `now` or earlier. A mark with no reset time stays. The
+/// file is not touched when nothing has expired.
+pub fn clear_expired(env: &Env, now: i64) -> Result<(), String> {
+    let expired = |mark: &Value| until_of(mark).is_some_and(|until| until <= now);
+    let any = store::read_json(&path(env))
+        .as_object()
+        .and_then(|top| top.get(FAILED))
+        .and_then(Value::as_object)
+        .is_some_and(|marks| marks.iter().any(|(_, mark)| expired(mark)));
+    if !any {
+        return Ok(());
+    }
+    store::update_json(&path(env), |root| {
+        let failed = root
+            .as_object_mut()
+            .and_then(|top| top.get_mut(FAILED))
+            .and_then(Value::as_object_mut);
+        if let Some(failed) = failed {
+            let ids: Vec<String> = failed
+                .iter()
+                .filter(|(_, mark)| expired(mark))
+                .map(|(id, _)| id.to_string())
+                .collect();
+            for id in ids {
+                failed.remove(&id);
+            }
+        }
     })
 }
 

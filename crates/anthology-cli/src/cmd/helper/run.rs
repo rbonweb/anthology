@@ -4,12 +4,14 @@
 //! anthology helper run --mode write|read --spec FILE --scope PATH[,PATH...]
 //!     [--role default|bulk|harder|fallback] [--plan-out] [--mcp SERVER]... [--mcp-tool SERVER/TOOL]...
 //!     [--skill NAME]... [--test COMMAND --test-image IMAGE] [--writes-tests] [--urgent]
-//!     [--untrusted] [--folder PATH] [--base REF] [--out FILE] [--input FILE]...
+//!     [--untrusted] [--folder PATH] [--base REF] [--input FILE]...
 //! ```
 //!
 //! stdout is `JobResult::to_json()` and a newline; the exit code is `exit_code(status)` (done 0,
-//! failed 1, quota 3, unavailable 4). A usage error exits 2 with a line on stderr and nothing on
-//! stdout. A gate that fails prints an `unavailable` result with its reason and starts nothing.
+//! failed 1, quota 3, unavailable 4). A usage error exits 2 with the fault and [`USAGE`] on stderr
+//! and nothing on stdout. A gate that fails prints an `unavailable` result with its reason and
+//! starts nothing. A `read` job's answer is written to `<ah>/helper/out/<run_id>.md`, and the
+//! result's `out` field names it: no flag chooses the file.
 //!
 //! This file reads the world (the switch, the `claude` program, Docker, the config, the key file)
 //! and hands it to `anthology_helper::gate`; the job itself is `anthology_helper::run::run_job`.
@@ -54,8 +56,18 @@ const DOCKER_INFO_TIME: Duration = Duration::from_secs(10);
 const REPEAT_QUIET: Duration = Duration::from_secs(3);
 /// How long each `docker` call of the emergency cleanup may take.
 const EMERGENCY_DOCKER: Duration = Duration::from_secs(5);
-/// The reason for a job that asks for a folder this version cannot trust (Task 25).
+/// The reason for a job that asks for a folder this version cannot trust.
 const UNTRUSTED: &str = "untrusted folders are not supported yet";
+/// Printed after the fault of every usage error of `run`: every flag it takes.
+const USAGE: &str =
+    "usage: anthology helper run --mode write|read --spec FILE --scope PATH[,PATH...]
+    [--role default|bulk|harder|fallback] [--plan-out] [--mcp SERVER]... [--mcp-tool SERVER/TOOL]...
+    [--skill NAME]... [--test COMMAND --test-image IMAGE] [--writes-tests] [--urgent]
+    [--untrusted] [--folder PATH] [--base REF] [--input FILE]...
+  --folder PATH is for read jobs; a write job runs on the current repo.
+  A read job's answer is written to <ah>/helper/out/<run_id>.md; the result's `out` field names it.
+  One line of JSON on stdout. Exit: done 0, failed 1, usage error 2, quota 3, unavailable 4.
+";
 /// The variables `docker` gets: where the daemon is and where its config is, nothing else.
 const DOCKER_VARS: [&str; 11] = [
     "PATH",
@@ -75,7 +87,7 @@ const DOCKER_VARS: [&str; 11] = [
 pub fn run(args: &[OsString]) -> Output {
     let flags = match parse(args) {
         Ok(flags) => flags,
-        Err(message) => return Output::usage(&message),
+        Err(message) => return usage_error(&message),
     };
     let env = Env::from_process();
     let Ok(cwd) = std::env::current_dir() else {
@@ -105,6 +117,15 @@ pub fn run(args: &[OsString]) -> Output {
     out
 }
 
+/// Exit 2: the fault, then the flags of `run`.
+fn usage_error(message: &str) -> Output {
+    Output {
+        stderr: format!("anthology: {message}\n{USAGE}").into_bytes(),
+        code: 2,
+        ..Output::default()
+    }
+}
+
 /// What the command line asked for.
 struct Flags {
     mode: Mode,
@@ -121,7 +142,6 @@ struct Flags {
     untrusted: bool,
     folder: Option<PathBuf>,
     base: String,
-    out: Option<PathBuf>,
     inputs: Vec<PathBuf>,
 }
 
@@ -147,7 +167,6 @@ fn parse(args: &[OsString]) -> Result<Flags, String> {
         untrusted: false,
         folder: None,
         base: "HEAD".to_string(),
-        out: None,
         inputs: Vec::new(),
     };
     let (mut test, mut image) = (None, None);
@@ -196,7 +215,15 @@ fn parse(args: &[OsString]) -> Result<Flags, String> {
                 }
                 f.base = v;
             }
-            Long("out") => f.out = Some(PathBuf::from(p.value().map_err(bad)?)),
+            // A caller never picks where the model's text lands: the answer of a read job goes to
+            // a file of the helper's own and the result names it.
+            Long("out") => {
+                return Err(
+                    "--out is not a flag of run: a read job's answer is written to \
+                     <ah>/helper/out/<run_id>.md, and its path is in the result's `out` field"
+                        .to_string(),
+                );
+            }
             Long("input") => f.inputs.push(PathBuf::from(p.value().map_err(bad)?)),
             other => return Err(other.unexpected().to_string()),
         }
@@ -215,8 +242,10 @@ fn parse(args: &[OsString]) -> Result<Flags, String> {
         (None, Some(_)) => return Err("--test-image needs --test".to_string()),
         (None, None) => None,
     };
-    if f.mode == Mode::Read && f.out.is_none() {
-        return Err("a read job needs --out".to_string());
+    // A write job's worktree is cut from the repo the command runs in: `--folder` would be
+    // taken and ignored.
+    if f.mode == Mode::Write && f.folder.is_some() {
+        return Err("write jobs run on the current repo; drop --folder".to_string());
     }
     Ok(f)
 }
@@ -294,7 +323,6 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         urgent: flags.urgent,
         folder,
         base: flags.base.clone(),
-        out: flags.out.clone(),
         inputs: flags.inputs.clone(),
     };
     let engine = ClaudeCodeEngine {
@@ -312,7 +340,7 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         docker: docker.clone(),
         env: docker_env(env),
     };
-    let http = Endpoints::default();
+    let http = endpoints(env);
     let now = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -329,6 +357,25 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         cancel: Some(Arc::clone(&stop.cancel)),
     };
     report(&run_job(&cfg, &args, &repo, &deps))
+}
+
+/// The proxy of this process, as setup and connections read it: `HTTPS_PROXY`, else
+/// `https_proxy`; `None` when both are unset or empty. The URL may hold credentials, so nothing
+/// here prints it.
+fn proxy_of(env: &Env) -> Option<String> {
+    ["HTTPS_PROXY", "https_proxy"]
+        .into_iter()
+        .filter_map(|name| env.get(name))
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The URLs and the proxy of the calls a job makes (the Go usage meter).
+fn endpoints(env: &Env) -> Endpoints {
+    Endpoints {
+        proxy: proxy_of(env),
+        ..Endpoints::default()
+    }
 }
 
 /// The one JSON line and the exit code of a result.
@@ -362,6 +409,7 @@ fn ended(status: Status, mode: Mode, role: Role, reason: &str) -> JobResult {
         cost_usd: None,
         cost_basis: "list",
         resets_at: None,
+        on_quota: None,
         log: None,
         secs: 0,
     }
@@ -692,6 +740,104 @@ mod tests {
         );
         sleeper.kill().unwrap();
         let _ = sleeper.wait();
+    }
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_usage_names_every_flag_that_run_takes() {
+        // The flags the usage must list, each given to `parse` so that the list is the real one.
+        let every = [
+            "--mode",
+            "read",
+            "--spec",
+            "s.md",
+            "--scope",
+            "src",
+            "--role",
+            "bulk",
+            "--plan-out",
+            "--mcp",
+            "srv",
+            "--mcp-tool",
+            "srv/tool",
+            "--skill",
+            "name",
+            "--test",
+            "make",
+            "--test-image",
+            "img",
+            "--writes-tests",
+            "--urgent",
+            "--untrusted",
+            "--folder",
+            "dir",
+            "--base",
+            "main",
+            "--input",
+            "in.txt",
+        ];
+        assert!(parse(&os(&every)).is_ok());
+        for flag in every.iter().filter(|a| a.starts_with("--")) {
+            assert!(USAGE.contains(flag), "the usage does not list {flag}");
+        }
+        assert!(!USAGE.contains("--out FILE"));
+        assert!(USAGE.contains("`out` field"));
+    }
+
+    #[test]
+    fn a_read_job_needs_no_output_flag_and_out_is_refused() {
+        let base = ["--mode", "read", "--spec", "s.md", "--scope", "src"];
+        assert!(parse(&os(&base)).is_ok());
+        let with_out: Vec<&str> = base.iter().copied().chain(["--out", "x.md"]).collect();
+        let err = parse(&os(&with_out)).err().expect("--out is refused");
+        assert!(err.contains("result's `out` field"), "{err}");
+    }
+
+    #[test]
+    fn a_write_job_takes_no_folder() {
+        let args = [
+            "--mode", "write", "--spec", "s.md", "--scope", "src", "--folder", "x",
+        ];
+        let err = parse(&os(&args)).err().expect("--folder is refused");
+        assert_eq!(err, "write jobs run on the current repo; drop --folder");
+    }
+
+    #[test]
+    fn a_usage_error_prints_the_fault_and_the_flags_of_run() {
+        let out = usage_error("--mode is required (write or read)");
+        assert_eq!(out.code, 2);
+        assert!(out.stdout.is_empty());
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert!(text.starts_with("anthology: --mode is required (write or read)\n"));
+        assert!(text.contains("usage: anthology helper run --mode write|read --spec FILE"));
+    }
+
+    #[test]
+    fn the_proxy_comes_from_the_process_env() {
+        let url = "http://user:pw@proxy.invalid:3128";
+        assert_eq!(
+            endpoints(&Env::default().with("HTTPS_PROXY", url))
+                .proxy
+                .as_deref(),
+            Some(url)
+        );
+        assert_eq!(
+            endpoints(&Env::default().with("https_proxy", url))
+                .proxy
+                .as_deref(),
+            Some(url)
+        );
+        // An empty upper-case variable gives way to the lower-case one, as in setup.
+        let both = Env::default()
+            .with("HTTPS_PROXY", "")
+            .with("https_proxy", url);
+        assert_eq!(endpoints(&both).proxy.as_deref(), Some(url));
+        assert_eq!(endpoints(&Env::default()).proxy, None);
+        let shown = format!("{:?}", endpoints(&Env::default().with("HTTPS_PROXY", url)));
+        assert!(!shown.contains("pw"), "{shown}");
     }
 
     #[test]
