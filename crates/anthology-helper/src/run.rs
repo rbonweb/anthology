@@ -1,0 +1,1033 @@
+//! The job runner: one job from its inputs to its result, over the failover chain.
+//!
+//! [`run_job`] checks the role, picks the candidates (each enabled connection that is not marked
+//! failed, then the Go `bulk` role for a `default` job), and for each one sets up a folder, starts
+//! the engine, drives it to its end and, for a `write` job, checks the diff, runs the tests, gives
+//! the worker one retry and commits. It reads no spend and no Go usage to decide anything: they
+//! are written for the report and never read here.
+//!
+//! The key helper, the run settings, the MCP subset and the test wrapper are deleted on every way
+//! out, a panic included ([`Cleanup`]).
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anthology_core::git::{Git, TimedGit};
+use anthology_core::{Env, fsx};
+use anthology_pycompat::json::{self, DumpOpts, Int, Map, Value};
+
+use crate::attempt::{AttemptEnd, Expect, Windows, drive};
+use crate::brief::brief;
+use crate::claude::EXPECTED_API_KEY_SOURCE;
+use crate::commit::{commit, commit_title};
+use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, model_id};
+use crate::container::{TestRunner, TestSpec};
+use crate::engine::{Engine, EngineJob, Filter};
+use crate::failover::Failure;
+use crate::filter::{self, FilterInput, path_globs};
+use crate::http::{Endpoints, go_usage};
+use crate::keyfile::{Secret, key_dir};
+use crate::mcp::{self, McpTool};
+use crate::pairing::{Endpoint, check_pair};
+use crate::record::{self, Entry, Outcome};
+use crate::result::{JobResult, Status};
+use crate::scope::{self, Scope, Violation};
+use crate::store::Tokens;
+use crate::{scripts, spend, status, worktree};
+
+/// The longest a test run may last in all, whatever it prints (lead ruling): a safety stop for a
+/// test that loops while it still prints, not a budget.
+pub const TEST_WALL: Duration = Duration::from_secs(30 * 60);
+
+/// The most bytes of a read job's answer.
+const MAX_ANSWER_BYTES: usize = 1 << 20;
+/// The most bytes of a spec file.
+const MAX_SPEC_BYTES: u64 = 1 << 20;
+/// How many violations a reason names before it counts the rest.
+const SHOWN_VIOLATIONS: usize = 5;
+/// The most characters of a worker's own text that a reason keeps.
+const WORKER_TEXT_CHARS: usize = 200;
+
+/// What a job is asked to do.
+#[derive(Clone, Debug)]
+pub struct JobArgs {
+    pub mode: Mode,
+    pub role: Role,
+    pub plan_out: bool,
+    /// The spec file: the brief's body, and the source of the commit title.
+    pub spec: PathBuf,
+    pub scope: Scope,
+    /// MCP servers the job may see, by name in the user's own Claude Code config.
+    pub mcp_servers: Vec<String>,
+    /// The MCP tools the worker may call.
+    pub mcp_tools: Vec<McpTool>,
+    pub skills: Vec<String>,
+    /// The test command and its image; a `write` job without one is committed on the diff checks.
+    pub test: Option<TestSpec>,
+    pub writes_tests: bool,
+    /// Read by the caller (it decides whether to wait for a quota reset); the runner ignores it.
+    pub urgent: bool,
+    /// The folder a `read` job reads; the repo when `None`.
+    pub folder: Option<PathBuf>,
+    /// The ref a `write` job's worktree is cut from.
+    pub base: String,
+    /// The file a `read` job's answer goes to; it must lie outside the repo.
+    pub out: Option<PathBuf>,
+    /// Extra files the job may read. Each is copied to `<ah>/helper/inputs/<run_id>/`.
+    pub inputs: Vec<PathBuf>,
+}
+
+/// What a job runs with.
+pub struct Deps<'a> {
+    pub env: &'a Env,
+    pub engine: &'a dyn Engine,
+    pub tests: &'a dyn TestRunner,
+    pub http: &'a Endpoints,
+    /// The clock, in epoch seconds.
+    pub now: &'a dyn Fn() -> i64,
+    pub key: &'a Secret,
+    pub docker: &'a Path,
+}
+
+/// Why a job ended before it was done.
+struct Stop {
+    status: Status,
+    reason: String,
+    resets_at: Option<String>,
+}
+
+impl Stop {
+    fn new(status: Status, reason: impl Into<String>) -> Stop {
+        Stop {
+            status,
+            reason: reason.into(),
+            resets_at: None,
+        }
+    }
+
+    fn unavailable(reason: impl Into<String>) -> Stop {
+        Stop::new(Status::Unavailable, reason)
+    }
+
+    fn failed(reason: impl Into<String>) -> Stop {
+        Stop::new(Status::Failed, reason)
+    }
+}
+
+type Step<T> = Result<T, Stop>;
+
+/// Deletes what a run must not leave behind, when it is dropped: on a normal end, an early
+/// return and a panic alike. A path is added before the file is written.
+#[derive(Default)]
+struct Cleanup {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = fs::remove_file(file);
+        }
+        for dir in &self.dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// One thing to try: a role's spec, on one connection when it runs on the Console.
+struct Candidate {
+    role: Role,
+    spec: RoleSpec,
+    conn: Option<Connection>,
+}
+
+impl Candidate {
+    fn model_id(&self) -> String {
+        model_id(&self.spec, self.conn.as_ref())
+    }
+}
+
+/// What a candidate came to.
+enum Flow {
+    /// The job is done.
+    Done,
+    /// This candidate is no good: try the next one.
+    Next,
+}
+
+/// Runs one job. The result says what happened; this never panics on a failed step, and it never
+/// reads the spend or the Go usage to decide anything.
+pub fn run_job(cfg: &HelperConfig, args: &JobArgs, repo: &Path, deps: &Deps) -> JobResult {
+    let mut run = Run::new(cfg, args, repo, deps);
+    let ended = run.go();
+    run.finish(ended)
+}
+
+struct Run<'a, 'd> {
+    cfg: &'a HelperConfig,
+    args: &'a JobArgs,
+    repo: &'a Path,
+    deps: &'a Deps<'d>,
+    started: i64,
+    run_id: String,
+    run_dir: PathBuf,
+    files: Cleanup,
+    key_helper: PathBuf,
+    mcp_config: Option<PathBuf>,
+    inputs_dir: Option<PathBuf>,
+    input_files: Vec<PathBuf>,
+    spec_text: String,
+    /// The folder a `read` job reads.
+    read_folder: PathBuf,
+    /// The current worktree and its branch, until the job is done or the next candidate starts.
+    wt: Option<(PathBuf, String)>,
+    /// Worktrees that could not be removed.
+    leftovers: Vec<PathBuf>,
+    res: JobResult,
+    /// Cost of each console run, by connection, for the spend store.
+    spend: Vec<(String, f64)>,
+    went_to_go: bool,
+    retried: bool,
+    down_seen: bool,
+    last_resets_at: Option<String>,
+}
+
+impl<'a, 'd> Run<'a, 'd> {
+    fn new(cfg: &'a HelperConfig, args: &'a JobArgs, repo: &'a Path, deps: &'a Deps<'d>) -> Self {
+        let started = (deps.now)();
+        let run_id = worktree::new_run_id(started, std::process::id());
+        let run_dir = helper_dir(deps.env).join("runs").join(&run_id);
+        let res = JobResult {
+            status: Status::Unavailable,
+            reason: None,
+            engine: "claude-code",
+            role: args.role,
+            endpoint: None,
+            model: None,
+            connection: None,
+            mode: args.mode,
+            worktree: None,
+            branch: None,
+            commit: None,
+            out: None,
+            tests: "not-run",
+            changed_lines: None,
+            attempts: 0,
+            tokens: Tokens::default(),
+            cost_usd: None,
+            cost_basis: "list",
+            resets_at: None,
+            log: None,
+            secs: 0,
+        };
+        Run {
+            cfg,
+            args,
+            repo,
+            deps,
+            started,
+            run_id,
+            run_dir,
+            files: Cleanup::default(),
+            key_helper: PathBuf::new(),
+            mcp_config: None,
+            inputs_dir: None,
+            input_files: Vec::new(),
+            spec_text: String::new(),
+            read_folder: repo.to_path_buf(),
+            wt: None,
+            leftovers: Vec::new(),
+            res,
+            spend: Vec::new(),
+            went_to_go: false,
+            retried: false,
+            down_seen: false,
+            last_resets_at: None,
+        }
+    }
+
+    fn env(&self) -> &Env {
+        self.deps.env
+    }
+
+    /// Every step of the job. `Ok` means it is done.
+    fn go(&mut self) -> Step<()> {
+        let spec = self.check_role()?;
+        self.spec_text = self.read_spec()?;
+        if self.args.mode == Mode::Read {
+            self.check_read_job()?;
+        }
+        self.prepare()?;
+        let mut number = 0;
+        for cand in self.candidates(&spec) {
+            number += 1;
+            if let Flow::Done = self.attempt(&cand, number)? {
+                return Ok(());
+            }
+        }
+        if self.down_seen {
+            return Err(Stop::unavailable(
+                "no service on the failover chain answered",
+            ));
+        }
+        let mut stop = Stop::new(Status::Quota, "credit");
+        stop.resets_at = self.last_resets_at.take();
+        Err(stop)
+    }
+
+    /// Step 1: the role is allowed, set up and a valid pair.
+    fn check_role(&mut self) -> Step<RoleSpec> {
+        let role = self.args.role;
+        if role == Role::Fallback && !self.args.plan_out {
+            return Err(Stop::unavailable("the fallback role needs --plan-out"));
+        }
+        let Some(spec) = self.cfg.roles.get(&role) else {
+            return Err(Stop::unavailable(format!(
+                "the {} role is not configured",
+                role.name()
+            )));
+        };
+        self.res.engine = spec.engine.name();
+        check_pair(spec.endpoint, &spec.model).map_err(|e| Stop::unavailable(e.to_string()))?;
+        Ok(spec.clone())
+    }
+
+    fn read_spec(&self) -> Step<String> {
+        let path = &self.args.spec;
+        let unreadable = |why: &str| {
+            Stop::unavailable(format!("cannot read the spec {}: {why}", path.display()))
+        };
+        let meta = fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?;
+        if !meta.is_file() {
+            return Err(unreadable("it is not a file"));
+        }
+        if meta.len() > MAX_SPEC_BYTES {
+            return Err(unreadable("it is over 1 MiB"));
+        }
+        fs::read_to_string(path).map_err(|e| unreadable(&e.to_string()))
+    }
+
+    /// Step 2 and the output rule: a read job's scope fits the limit, and its answer goes outside
+    /// the repo.
+    fn check_read_job(&mut self) -> Step<()> {
+        if let Some(folder) = &self.args.folder {
+            self.read_folder = folder.clone();
+        }
+        if !self.read_folder.is_dir() {
+            return Err(Stop::unavailable("the folder to read is not a folder"));
+        }
+        let Some(out) = &self.args.out else {
+            return Err(Stop::unavailable("a read job needs an output file (--out)"));
+        };
+        let outside = "the output file must lie outside the repo";
+        let (Some(name), Some(parent)) = (out.file_name(), out.parent()) else {
+            return Err(Stop::unavailable(outside));
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let Ok(parent) = fs::canonicalize(parent) else {
+            return Err(Stop::unavailable(
+                "the folder of the output file does not exist",
+            ));
+        };
+        let repo = fs::canonicalize(self.repo).unwrap_or_else(|_| self.repo.to_path_buf());
+        if parent.join(name).starts_with(&repo) {
+            return Err(Stop::unavailable(outside));
+        }
+        let limit = self.cfg.read_limit_bytes;
+        match scope::text_size(&self.read_folder, &self.args.scope, limit) {
+            Ok(size) if size > limit => Err(Stop::unavailable(format!(
+                "scope is over the read limit ({limit} bytes); split the job"
+            ))),
+            Ok(_) => Ok(()),
+            Err(e) => Err(Stop::unavailable(format!("cannot size the scope: {e}"))),
+        }
+    }
+
+    /// The run folder, the key helper, the MCP subset and the input copies. All of it is deleted
+    /// when the run ends, except the run folder with its log and brief.
+    fn prepare(&mut self) -> Step<()> {
+        let env = self.deps.env;
+        let runs = helper_dir(env).join("runs");
+        let private = |why: &str, e: std::io::Error| {
+            Stop::unavailable(format!("cannot create the run folder ({why}): {e}"))
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&runs)
+            .map_err(|e| private("runs", e))?;
+        // A new folder is the proof that the run id is not taken.
+        let mut tries = 0;
+        loop {
+            self.run_dir = runs.join(&self.run_id);
+            match DirBuilder::new().mode(0o700).create(&self.run_dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && tries < 8 => {
+                    tries += 1;
+                    self.run_id = worktree::new_run_id(self.started, std::process::id());
+                }
+                Err(e) => return Err(private("run", e)),
+            }
+        }
+        fs::set_permissions(&self.run_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| private("mode", e))?;
+        for name in ["settings.json", "mcp.json", "run-tests"] {
+            self.files.files.push(self.run_dir.join(name));
+        }
+
+        let key_path = key_dir(env).join(&self.cfg.key_file);
+        self.key_helper =
+            scripts::write_key_helper(env, &self.run_id, &key_path, &self.cfg.key_var)
+                .map_err(|e| Stop::unavailable(format!("cannot write the key helper: {e}")))?;
+        self.files.files.push(self.key_helper.clone());
+
+        if !self.args.mcp_servers.is_empty() {
+            self.mcp_config = Some(self.write_mcp_subset()?);
+        }
+        if !self.args.inputs.is_empty() {
+            self.copy_inputs()?;
+        }
+        Ok(())
+    }
+
+    fn write_mcp_subset(&mut self) -> Step<PathBuf> {
+        let path = mcp::claude_json_path(self.env());
+        let unreadable =
+            |why: String| Stop::unavailable(format!("cannot read the MCP config: {why}"));
+        let bytes = fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
+        let doc =
+            json::loads(&String::from_utf8_lossy(&bytes)).map_err(|e| unreadable(e.py_str("")))?;
+        let subset =
+            mcp::subset(&doc, self.repo, &self.args.mcp_servers).map_err(Stop::unavailable)?;
+        mcp::write_subset(&self.run_dir, &subset)
+            .map_err(|e| Stop::unavailable(format!("cannot write the MCP subset: {e}")))
+    }
+
+    /// Copies each input file to `<ah>/helper/inputs/<run_id>/`: outside the run folder, which the
+    /// worker may not read.
+    fn copy_inputs(&mut self) -> Step<()> {
+        let dir = helper_dir(self.env()).join("inputs").join(&self.run_id);
+        let fail = |what: &str, e: std::io::Error| {
+            Stop::unavailable(format!("cannot copy the inputs ({what}): {e}"))
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| fail("folder", e))?;
+        self.files.dirs.push(dir.clone());
+        for (i, source) in self.args.inputs.iter().enumerate() {
+            let is_file = fs::symlink_metadata(source).is_ok_and(|m| m.file_type().is_file());
+            if !is_file {
+                return Err(Stop::unavailable(format!(
+                    "input {} is not a regular file",
+                    source.display()
+                )));
+            }
+            let name: String = source
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let name = name.trim_start_matches('.');
+            let mut target = dir.join(if name.is_empty() { "input" } else { name });
+            if target.exists() {
+                target = dir.join(format!("{}-{name}", i + 1));
+            }
+            fs::copy(source, &target).map_err(|e| fail("file", e))?;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o600))
+                .map_err(|e| fail("mode", e))?;
+            self.input_files.push(target);
+        }
+        self.inputs_dir = Some(dir);
+        Ok(())
+    }
+
+    /// Step 3: each enabled connection that is not marked failed, in list order; then, for a
+    /// `default` job, the `bulk` role. `harder` and `bulk` jobs have only their own role.
+    fn candidates(&self, spec: &RoleSpec) -> Vec<Candidate> {
+        let marked = status::failed(self.env());
+        let for_role = |role: Role, spec: &RoleSpec| -> Vec<Candidate> {
+            match spec.endpoint {
+                Endpoint::Console => self
+                    .cfg
+                    .connections
+                    .iter()
+                    .filter(|c| c.enabled && !marked.contains_key(&c.id))
+                    .map(|c| Candidate {
+                        role,
+                        spec: spec.clone(),
+                        conn: Some(c.clone()),
+                    })
+                    .collect(),
+                Endpoint::Go => vec![Candidate {
+                    role,
+                    spec: spec.clone(),
+                    conn: None,
+                }],
+            }
+        };
+        let mut all = for_role(self.args.role, spec);
+        if self.args.role == Role::Default
+            && let Some(bulk) = self.cfg.roles.get(&Role::Bulk)
+        {
+            all.extend(for_role(Role::Bulk, bulk));
+        }
+        all
+    }
+
+    /// Step 4 for one candidate.
+    fn attempt(&mut self, cand: &Candidate, number: u32) -> Step<Flow> {
+        self.res.role = cand.role;
+        self.res.endpoint = Some(cand.spec.endpoint);
+        self.res.model = Some(cand.spec.model.clone());
+        self.res.connection = cand.conn.as_ref().map(|c| c.id.clone());
+        self.res.cost_basis = match cand.spec.endpoint {
+            Endpoint::Console => "list",
+            Endpoint::Go => "go-tokens",
+        };
+        let id = cand.model_id();
+        // Defense in depth: the pairing rule again, on the id that is sent.
+        check_pair(cand.spec.endpoint, &id).map_err(|e| Stop::unavailable(e.to_string()))?;
+
+        let folder = match self.args.mode {
+            Mode::Write => self.new_worktree(number)?,
+            Mode::Read => self.read_folder.clone(),
+        };
+        let wrapper = match (&self.args.test, self.args.mode) {
+            (Some(test), Mode::Write) => Some(self.write_wrapper(&folder, test)?),
+            _ => None,
+        };
+        let text = brief(
+            self.args.mode,
+            &self.brief_spec(),
+            &self.args.scope,
+            wrapper.as_deref(),
+            None,
+        );
+        let end = self.run_engine(cand, &id, &folder, wrapper.as_deref(), text)?;
+        match self.settle(end, cand, false)? {
+            None => {
+                self.discard_current();
+                Ok(Flow::Next)
+            }
+            Some(answer) => {
+                match self.args.mode {
+                    Mode::Read => self.finish_read(&answer)?,
+                    Mode::Write => {
+                        self.finish_write(cand, &id, &folder, wrapper.as_deref())?;
+                    }
+                }
+                Ok(Flow::Done)
+            }
+        }
+    }
+
+    fn new_worktree(&mut self, number: u32) -> Step<PathBuf> {
+        // SWAP(Task 15): `create` will also return the real git dir and the base sha.
+        let (path, branch) =
+            worktree::create(self.env(), self.repo, &self.run_id, number, &self.args.base)
+                .map_err(|e| Stop::unavailable(format!("cannot create the worktree: {e}")))?;
+        self.wt = Some((path.clone(), branch));
+        Ok(path)
+    }
+
+    fn write_wrapper(&self, folder: &Path, test: &TestSpec) -> Step<PathBuf> {
+        let meta = fs::metadata(folder)
+            .map_err(|e| Stop::unavailable(format!("cannot read the job folder: {e}")))?;
+        scripts::write_test_wrapper(
+            &self.run_dir,
+            folder,
+            self.deps.docker,
+            &test.image,
+            &test.command,
+            meta.uid(),
+            meta.gid(),
+        )
+        .map_err(|e| Stop::unavailable(format!("cannot write the test wrapper: {e}")))
+    }
+
+    /// The spec, and where the worker finds the input files.
+    fn brief_spec(&self) -> String {
+        if self.input_files.is_empty() {
+            return self.spec_text.clone();
+        }
+        let mut text = format!(
+            "{}\n\nInput files (read only):\n",
+            self.spec_text.trim_end()
+        );
+        for file in &self.input_files {
+            text.push_str(&format!("- {}\n", file.display()));
+        }
+        text
+    }
+
+    /// The tool rules of the job. The run folder is denied whole, to Read and to Edit; the inputs
+    /// sit outside it.
+    fn filter(&self, folder: &Path, wrapper: Option<&Path>) -> Filter {
+        let private = [
+            self.run_dir.clone(),
+            helper_dir(self.env()).join("keyhelpers"),
+        ];
+        let key = key_dir(self.env());
+        let mut filter = filter::build(&FilterInput {
+            mode: self.args.mode,
+            folder,
+            inputs_dir: self.inputs_dir.as_deref(),
+            wrapper,
+            mcp_tools: &self.args.mcp_tools,
+            skills: &self.args.skills,
+            private_dirs: &private,
+            key_dir: &key,
+        });
+        for glob in path_globs(&self.run_dir) {
+            let rule = format!("Edit({glob})");
+            if !filter.deny_rules.contains(&rule) {
+                filter.deny_rules.push(rule);
+            }
+        }
+        filter
+    }
+
+    /// Starts the engine and drives it to its end.
+    fn run_engine(
+        &mut self,
+        cand: &Candidate,
+        id: &str,
+        folder: &Path,
+        wrapper: Option<&Path>,
+        text: String,
+    ) -> Step<AttemptEnd> {
+        let _ = write_private(&self.run_dir.join("brief.md"), text.as_bytes());
+        let job = EngineJob {
+            folder: folder.to_path_buf(),
+            run_dir: self.run_dir.clone(),
+            endpoint: cand.spec.endpoint,
+            model_id: id.to_string(),
+            brief: text,
+            filter: self.filter(folder, wrapper),
+            mcp_config: self.mcp_config.clone(),
+            key_helper: self.key_helper.clone(),
+            log: self.run_dir.join("log.jsonl"),
+        };
+        let mut run = self
+            .deps
+            .engine
+            .start(&job)
+            .map_err(|e| Stop::unavailable(format!("cannot start the worker: {e}")))?;
+        self.res.attempts += 1;
+        self.res.log = Some(job.log.clone());
+        self.went_to_go |= cand.spec.endpoint == Endpoint::Go;
+        let expect = Expect {
+            api_key_source: EXPECTED_API_KEY_SOURCE.to_string(),
+            model: id.to_string(),
+        };
+        let windows = Windows {
+            start: Duration::from_secs(self.cfg.start_secs),
+            stall: Duration::from_secs(self.cfg.stall_secs),
+        };
+        let end = drive(run.as_mut(), &expect, &windows);
+        // The worker and everything it started end before the folder is read.
+        run.stop();
+        drop(run);
+        if let AttemptEnd::Completed {
+            tokens, cost_usd, ..
+        } = &end
+        {
+            self.count(cand, *tokens, *cost_usd);
+        }
+        Ok(end)
+    }
+
+    /// Adds a finished run's tokens and, on the Console, its cost. The cost of a Go run is a guess
+    /// of Claude Code's for a model it does not know: it is ignored.
+    fn count(&mut self, cand: &Candidate, tokens: Tokens, cost: Option<f64>) {
+        let t = &mut self.res.tokens;
+        t.input = t.input.saturating_add(tokens.input);
+        t.cache_read = t.cache_read.saturating_add(tokens.cache_read);
+        t.cache_write = t.cache_write.saturating_add(tokens.cache_write);
+        t.output = t.output.saturating_add(tokens.output);
+        if cand.spec.endpoint != Endpoint::Console {
+            return;
+        }
+        if let Some(usd) = cost.filter(|c| c.is_finite() && *c >= 0.0) {
+            self.res.cost_usd = Some(self.res.cost_usd.unwrap_or(0.0) + usd);
+            if let Some(conn) = &cand.conn {
+                self.spend.push((conn.id.clone(), usd));
+            }
+        }
+    }
+
+    /// What an attempt's end means. `Ok(Some(text))` is a finished run; `Ok(None)` sends the job
+    /// to the next candidate; `Err` ends the job. A retry never moves down the chain.
+    fn settle(&mut self, end: AttemptEnd, cand: &Candidate, retry: bool) -> Step<Option<String>> {
+        match end {
+            AttemptEnd::Completed { text, .. } => Ok(Some(text)),
+            AttemptEnd::InitMismatch(m) => Err(Stop::unavailable(format!(
+                "the worker did not start as the run was set up: {m}"
+            ))),
+            AttemptEnd::Stalled => Err(Stop::failed("the worker went silent for the stall time")),
+            AttemptEnd::Crashed { code, text } => Err(Stop::failed(format!(
+                "the worker ended with no result (code {code}): {}",
+                one_line(&text, WORKER_TEXT_CHARS)
+            ))),
+            AttemptEnd::Failed(failure) => self.on_failure(failure, cand, retry),
+        }
+    }
+
+    fn on_failure(
+        &mut self,
+        failure: Failure,
+        cand: &Candidate,
+        retry: bool,
+    ) -> Step<Option<String>> {
+        let stop_on_retry = |what: &str| Stop::failed(format!("{what} during the retry"));
+        match failure {
+            Failure::Down => {
+                if retry {
+                    return Err(stop_on_retry("the service stopped answering"));
+                }
+                self.down_seen = true;
+                Ok(None)
+            }
+            Failure::Quota { resets_at } => {
+                if cand.spec.endpoint == Endpoint::Go {
+                    let mut stop = Stop::new(Status::Quota, "the Go usage limit is reached");
+                    stop.resets_at = resets_at;
+                    return Err(stop);
+                }
+                self.mark(cand, "quota");
+                if retry {
+                    return Err(stop_on_retry("the connection hit its quota"));
+                }
+                self.last_resets_at = resets_at;
+                Ok(None)
+            }
+            // Credit, auth and access: the connection is no good until the user acts.
+            dead => {
+                let word = failure_word(&dead);
+                self.mark(cand, word);
+                if retry {
+                    return Err(stop_on_retry(&format!("the connection failed ({word})")));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Marks a connection failed. A Go role has no connection to mark.
+    fn mark(&self, cand: &Candidate, reason: &str) {
+        if let Some(conn) = &cand.conn {
+            let _ = status::mark_failed(self.env(), &conn.id, reason, (self.deps.now)());
+        }
+    }
+
+    /// Step 6: the answer goes to `out`.
+    fn finish_read(&mut self, answer: &str) -> Step<()> {
+        let Some(out) = self.args.out.clone() else {
+            return Err(Stop::unavailable("a read job needs an output file (--out)"));
+        };
+        if answer.trim().is_empty() {
+            return Err(Stop::failed("the worker's answer is empty"));
+        }
+        if answer.len() > MAX_ANSWER_BYTES {
+            return Err(Stop::failed("the worker's answer is over 1 MiB"));
+        }
+        fsx::atomic_write(&out, answer.as_bytes(), 0o600, ".tmp-", ".part")
+            .map_err(|e| Stop::failed(format!("cannot write {}: {}", out.display(), e.py_str())))?;
+        self.res.out = Some(out);
+        Ok(())
+    }
+
+    /// Step 5: the diff checks, the tests with one retry, the commit.
+    fn finish_write(
+        &mut self,
+        cand: &Candidate,
+        id: &str,
+        folder: &Path,
+        wrapper: Option<&Path>,
+    ) -> Step<()> {
+        let env = self.deps.env;
+        let stall = Duration::from_secs(self.cfg.stall_secs);
+        let changes = loop {
+            let changes = scope::changes(env, folder)
+                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
+            let violations = scope::check(&changes, &self.args.scope, self.args.writes_tests);
+            if !violations.is_empty() {
+                return Err(Stop::failed(violations_text(&violations)));
+            }
+            if changes.is_empty() {
+                return Err(Stop::failed("the worker made no changes"));
+            }
+            let Some(test) = &self.args.test else {
+                break changes;
+            };
+            let outcome = self.deps.tests.run_capped(folder, test, stall, TEST_WALL);
+            if outcome.stalled {
+                self.res.tests = "stalled";
+                return Err(Stop::failed("test stalled"));
+            }
+            if outcome.passed {
+                self.res.tests = "passed";
+                break changes;
+            }
+            self.res.tests = "failed";
+            if self.retried {
+                return Err(Stop::failed("the tests failed twice"));
+            }
+            self.retried = true;
+            let text = brief(
+                self.args.mode,
+                &self.brief_spec(),
+                &self.args.scope,
+                wrapper,
+                Some(&outcome.tail),
+            );
+            let end = self.run_engine(cand, id, folder, wrapper, text)?;
+            if self.settle(end, cand, true)?.is_none() {
+                return Err(Stop::failed("the retry did not finish"));
+            }
+        };
+
+        let Some(title) = commit_title(&self.spec_text) else {
+            return Err(Stop::failed(
+                "the spec has no text to make a commit title from",
+            ));
+        };
+        let paths: Vec<String> = changes.into_iter().map(|c| c.path).collect();
+        // SWAP(Task 15): `commit` will take `expected_head`, the base sha from `create`.
+        let sha = commit(env, folder, &paths, &title)
+            .map_err(|e| Stop::failed(format!("the commit was refused: {e}")))?;
+        self.res.commit = Some(sha);
+        self.res.changed_lines = changed_lines(env, folder);
+        if let Some((path, branch)) = &self.wt {
+            self.res.worktree = Some(path.clone());
+            self.res.branch = Some(branch.clone());
+        }
+        Ok(())
+    }
+
+    /// Removes the current worktree and its branch. A failure is logged, and the run goes on; the
+    /// worktree is named in the result.
+    fn discard_current(&mut self) {
+        let Some((path, branch)) = self.wt.take() else {
+            return;
+        };
+        if let Err(e) = worktree::discard(self.env(), self.repo, &path, &branch) {
+            self.note(&format!("discard failed for {}: {e}", path.display()));
+            self.leftovers.push(path);
+        }
+    }
+
+    /// A line in the run's log that comes from us, not from the worker.
+    fn note(&self, text: &str) {
+        let mut m = Map::new();
+        m.insert("helper".to_string(), Value::Str(text.to_string()));
+        let mut line = json::dumps(&Value::Object(m), &ONE_LINE);
+        line.push('\n');
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.run_dir.join("log.jsonl"));
+        if let Ok(mut file) = log {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// Step 7: the always-steps, then the result.
+    fn finish(mut self, ended: Step<()>) -> JobResult {
+        match ended {
+            Ok(()) => {
+                self.res.status = Status::Done;
+                self.res.reason = None;
+            }
+            Err(stop) => {
+                self.res.status = stop.status;
+                self.res.reason = Some(stop.reason);
+                self.res.resets_at = stop.resets_at;
+                // Only a finished job keeps its worktree.
+                self.discard_current();
+                self.res.worktree = None;
+                self.res.branch = None;
+            }
+        }
+        if !self.leftovers.is_empty() {
+            let names: Vec<String> = self
+                .leftovers
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            let note = format!("worktree left behind: {}", names.join(", "));
+            self.res.reason = Some(match self.res.reason.take() {
+                Some(reason) => format!("{reason}; {note}"),
+                None => note,
+            });
+        }
+        let now = (self.deps.now)();
+        self.res.secs = u64::try_from(now.saturating_sub(self.started)).unwrap_or(0);
+
+        let month = spend::month_of(now);
+        for (conn, usd) in &self.spend {
+            let _ = spend::add(self.env(), conn, &month, *usd);
+        }
+        if self.went_to_go {
+            self.snapshot_go_usage(now);
+        }
+        if self.res.attempts > 0 {
+            let outcome = match (self.res.status, self.retried) {
+                (Status::Done, false) => Outcome::FirstRun,
+                (Status::Done, true) => Outcome::AfterRetry,
+                _ => Outcome::Failed,
+            };
+            let _ = record::append(
+                self.env(),
+                &Entry {
+                    ts: self.started,
+                    engine: self.res.engine.to_string(),
+                    model: self.res.model.clone().unwrap_or_default(),
+                    mode: self.args.mode,
+                    repo: record::repo_hash(self.repo),
+                    outcome,
+                    status: self.res.status.name().to_string(),
+                    tokens: self.res.tokens,
+                    secs: self.res.secs,
+                    cost_usd: self.res.cost_usd,
+                    connection: self.res.connection.clone(),
+                    branch: self.res.branch.clone(),
+                    commit: self.res.commit.clone(),
+                },
+            );
+        }
+        // `self.files` goes with `self`: the key helper, settings, MCP subset, wrapper and the
+        // input copies are deleted here.
+        self.res
+    }
+
+    /// One line in `go-usage.jsonl`: the windows as the Go meter shows them now, and this job's
+    /// tokens. Best effort, written for the report, never read to decide anything.
+    fn snapshot_go_usage(&self, now: i64) {
+        // SWAP(Task 18): `http::Secret` becomes `keyfile::Secret`; pass `self.deps.key` as is.
+        let key = crate::http::Secret::new(self.deps.key.expose());
+        let Ok(usage) = go_usage(self.deps.http, &key) else {
+            return;
+        };
+        let count = |n: u64| Value::Int(Int::Small(i64::try_from(n).unwrap_or(i64::MAX)));
+        let mut tokens = Map::new();
+        tokens.insert("input".to_string(), count(self.res.tokens.input));
+        tokens.insert("cache_read".to_string(), count(self.res.tokens.cache_read));
+        tokens.insert(
+            "cache_write".to_string(),
+            count(self.res.tokens.cache_write),
+        );
+        tokens.insert("output".to_string(), count(self.res.tokens.output));
+        let mut m = Map::new();
+        m.insert("ts".to_string(), Value::Int(Int::Small(now)));
+        m.insert(
+            "model".to_string(),
+            self.res.model.clone().map_or(Value::Null, Value::Str),
+        );
+        m.insert("tokens".to_string(), Value::Object(tokens));
+        m.insert("rolling_pct".to_string(), percent(usage.rolling_pct));
+        m.insert("weekly_pct".to_string(), percent(usage.weekly_pct));
+        m.insert("monthly_pct".to_string(), percent(usage.monthly_pct));
+        let mut line = json::dumps(&Value::Object(m), &ONE_LINE);
+        line.push('\n');
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(helper_dir(self.env()).join("go-usage.jsonl"));
+        if let Ok(mut file) = file {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// One line, with no space after `,` or `:`.
+const ONE_LINE: DumpOpts = DumpOpts {
+    item_sep: ",",
+    key_sep: ":",
+    ..json::PY_DEFAULT
+};
+
+/// A whole percentage as an integer, as the meter reports it.
+fn percent(p: Option<f64>) -> Value {
+    match p {
+        Some(p) if p.is_finite() && p.fract() == 0.0 && p.abs() < 1e15 => {
+            Value::Int(Int::Small(p as i64))
+        }
+        Some(p) if p.is_finite() => Value::Float(p),
+        _ => Value::Null,
+    }
+}
+
+/// The word a failed connection is marked with.
+fn failure_word(f: &Failure) -> &'static str {
+    match f {
+        Failure::Credit => "credit",
+        Failure::Auth => "auth",
+        Failure::Access => "access",
+        Failure::Quota { .. } => "quota",
+        Failure::Down => "down",
+    }
+}
+
+fn violations_text(violations: &[Violation]) -> String {
+    let mut text: Vec<String> = violations
+        .iter()
+        .take(SHOWN_VIOLATIONS)
+        .map(ToString::to_string)
+        .collect();
+    if violations.len() > SHOWN_VIOLATIONS {
+        text.push(format!("and {} more", violations.len() - SHOWN_VIOLATIONS));
+    }
+    text.join("; ")
+}
+
+/// `text` on one line, cut to `max` characters: it is worker text.
+fn one_line(text: &str, max: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect()
+}
+
+/// The lines added and removed by the last commit, from `git diff --numstat HEAD~1`.
+fn changed_lines(env: &Env, folder: &Path) -> Option<u64> {
+    let out = TimedGit::default().run(env, folder, &["diff", "--numstat", "HEAD~1"])?;
+    if out.code != 0 {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut total: u64 = 0;
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let (Some(added), Some(removed)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        // A binary file shows `-` for both: it counts for nothing.
+        total += added.parse::<u64>().unwrap_or(0) + removed.parse::<u64>().unwrap_or(0);
+    }
+    Some(total)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fsx::atomic_write(path, bytes, 0o600, ".tmp-", ".part").map_err(|e| e.py_str())
+}
