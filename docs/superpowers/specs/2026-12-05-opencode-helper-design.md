@@ -196,7 +196,7 @@ Setup checks these when it offers the helper. The command checks them again at e
 | harder | Harder bulk jobs and large digests | Kimi K3.1 Pro | Terminal-Bench 4.1 59.7 (Sonnet 5.5: 63.9); cap 60 USD, about 588 requests per 5 hours | about 11 |
 | backup | When the model for the job is down | Hy4, once its hosting is confirmed (Q4) | Terminal-Bench 4.1 37.9; cap 60 USD, about 2,710 requests per 5 hours | about 2.3 |
 
-These Go roles apply only when Go is configured. With a key and no Go plan, the roles are the key's two models (section 10).
+These Go roles apply only when Go is configured. With a key and no Go plan, the roles are the key's two models. With both, section 10 sets which role defaults to which engine.
 
 Until Hy4's hosting is confirmed in Europe or the US, the backup default is the everyday model retried once, and then Sonnet (the lead's call).
 
@@ -218,7 +218,7 @@ The roles live in the user's settings, never in the repo. A repo that could name
 
 A new step at the end of `/anthology:setup`, after project rules and agent choice:
 
-1. Run `opencode models` on the host. OpenCode not installed, or no `opencode-go/*` line and no key set up: the step says nothing and changes nothing, so a user with neither sees no change. (The docs explain what the helper works with.) A user who has only an API key reaches the step through an explicit setup option such as `--helper-key <variable name>`, so setup never asks users who have neither (planner's proposal; the builder settles the form).
+1. Run `opencode models` on the host. OpenCode not installed, or no `opencode-go/*` line and no key set up: the step says nothing and changes nothing, so a user with neither sees no change. (The docs explain what the helper works with.) A user who has only an API key reaches the step through an explicit setup option `--helper-key <variable name>`, so setup never asks users who have neither (the lead accepted this; the builder settles the exact form).
 2. With Go present, a key set up, or both, ask whether to set up the helper. For Go, show the three roles with their defaults, each role's budget share and the quota behavior (wait, or Sonnet at once). For a key, show the two recorded model ids, the variable name and the monthly cap, and check the key file (section 10). The user can change any role to any model `opencode models` lists. For a model in the built-in table, setup shows the one-line data-terms note beside it.
 3. Show the changes as diffs, like the rest of setup: the roles, shares, key entry and quota behavior written to the user's settings, the `Read` deny for `~/.config/anthology/` when a key is set up, an allow entry for `anthology helper run` so the lead can start it without a prompt each time, and, for the current repo only when it was approved in the memory step, `"helper": true` in `.claude/anthology.json`. Apply them after the single confirmation.
 4. Say what leaves the machine: the files in the job's scope go to the provider of the chosen model, under that provider's terms. Say that Extra Usage should stay off. Say that the defaults were picked for Europe and US regions. Point to the disclaimer in the helper docs.
@@ -333,7 +333,15 @@ The key setting. The user's settings hold one entry:
 
 The key itself lives only in `~/.config/anthology/<name>.env`, as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the variable. Setup does not ask for the key value. It writes the entry after the user states the variable name and the cap, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the file (the lead's call). A repo cannot name a key, a cap or a key file, for the same reason it cannot pick a model.
 
-Models. Only the latest Sonnet and the latest Haiku run on the key. Setup resolves "latest" to the current model ids and records them in the user's settings, and a later Anthology release updates them. How the newest id in each family is found is left to the builder. Which jobs go to which model follows the tier rules: Haiku for mechanical jobs and jobs with an exact spec (the `everyday` level), Sonnet for the harder helper jobs (the `harder` level). In a setup with the key and no Go plan, these two are the everyday and harder roles. With both a Go plan and a key, the Go models stay the defaults and the key's models are the user's explicit choice for a role, because the key spends real money (Q17).
+Models. Only the latest Sonnet and the latest Haiku run on the key. Setup resolves "latest" to the current model ids and records them in the user's settings, and a later Anthology release updates them. How the newest id in each family is found is left to the builder. Which jobs go to which model follows the tier rules: Haiku for mechanical jobs and jobs with an exact spec (the `everyday` level), Sonnet for the harder helper jobs (the `harder` level). In a setup with the key and no Go plan, these two are the everyday and harder roles.
+
+With both a Go plan and a key (the lead's call, Q17), the defaults are:
+
+- everyday jobs: the Go everyday model;
+- harder helper jobs: the key's Sonnet. It is stronger than Go's harder-jobs model (Terminal-Bench 4.1: Sonnet 5.5 63.9 against Kimi K3.1 Pro 59.7, with error bars of 3 to 4 points) and it does not drain the shared Go allowance;
+- exact-spec jobs when Go's 5-hour or weekly window is near full: the key's Haiku, in place of waiting.
+
+The user can change any role. With only a key, Haiku takes mechanical and exact-spec jobs and Sonnet takes the harder ones. With both configured, the Go harder-jobs model and its budget share apply only if the user picks that model for the role. Because the key spends real money, its Haiku takes over only for the near-full window case above, and the key's own cap still stops it.
 
 Credit and caps. When the key's credit or the configured monthly cap is used up, the helper stops using this engine and reports it. A 401, a 402 or a credit error from the API counts as the credit running out; the monthly cap is Anthology's own tally against the user's number. The command prints `quota` with reason `credit` or `cap` and the HTTP status or cap value, starts no job on the engine until the cause is gone (a new month for the cap, a new key or a top-up for credit; the builder defines how the stop is cleared), and the lead applies the usual rule: wait if other work can proceed, and use Claude plan Sonnet only if everything is blocked or the job is urgent. A 5xx or a timeout is not a credit stop. It is handled as a model that is down (section 7). Where the provider exposes the remaining credit, the command and `anthology helper report` show it. Where it does not, they show Anthology's month-to-date tally against the cap. Whether Anthropic exposes the remaining credit to a key is left to the builder.
 
@@ -348,6 +356,8 @@ Costs.
 - Sizing, an inference from list prices and not a measurement: a 20-turn job with 40K tokens of average context, 90 percent cache reads and 15K output tokens costs about 0.02 USD on Haiku 5.5 and about 0.35 USD on Sonnet 5.5, against about 0.09 and 1.75 USD with no caching. Haiku prices every token five times higher above a 100K-token prompt. The evaluation replaces these figures.
 
 Later phase: a key pool, with several keys and failover between them. This design does not specify it. The rate-limit and account rules that matter for several keys need their own look then.
+
+A second engine, fx from Vercel Labs, is under research. Nothing in this design depends on it. The engine slot stays pluggable: the command talks to an engine through one small interface, so a second engine can be added later without reshaping the command, the container or the checks (the lead's call; left open item 19).
 
 ## Requirements
 
@@ -398,6 +408,7 @@ Later phase: a key pool, with several keys and failover between them. This desig
    - [ ] A role can name the latest Sonnet or the latest Haiku on the key, and the job runs through the same container, permissions, checks, commit and result as a Go job.
    - [ ] No other model runs on the key. The recorded ids are the current ones as resolved at setup.
    - [ ] The `everyday` level uses Haiku and the `harder` level uses Sonnet when the key is the only engine.
+   - [ ] With both Go and a key, the defaults are the Go everyday model, the key's Sonnet for the harder level, and the key's Haiku for exact-spec jobs when Go's window is near full; the user can change any role.
    - [ ] No run uses a plan login: `ANTHROPIC_API_KEY` is forced, the OAuth and auth-token variables are unset and `CLAUDE_CONFIG_DIR` is helper-only, checked in a test that sets plan variables in the parent environment.
 2. The key setting.
    - [ ] The entry holds a variable name, a monthly cap and the two model ids, and no key value.
@@ -494,7 +505,8 @@ These are not decided here. The PR that builds each one records the choice and t
 15. The full list of OAuth and auth-token variables to unset, and what else the helper-only `CLAUDE_CONFIG_DIR` must hold.
 16. How the month is cut for the spend cap, how the tally is checked against the real bill, whether Anthropic exposes the remaining credit to a key, and how a credit or cap stop is cleared.
 17. The settings shape for the key entry (variable name, cap, two model ids) and the per-run cap.
-18. How a user with only a key reaches the setup step (planner's proposal: an explicit option such as `--helper-key <variable name>`).
+18. The exact form of the `--helper-key <variable name>` setup option, which the lead accepted as the way a user with only a key reaches the setup step.
+19. The engine slot: a small interface (what the command needs from an engine to start a run, read its events and costs, and stop it) so another engine can plug in without reshaping the command. See the note on a second engine in section 10.
 
 ## Open questions
 
@@ -518,7 +530,7 @@ Non-blocking:
 - Q8 (owner): do digest jobs need a minimum context window, and which one does Kimi K3.1 Pro or its replacement give? The builder checks the catalog entry.
 - Q9 (owner): should the record also be kept per repo, so a model that does well on one codebase is offered more there?
 - Q10 (lead): should the final check of helper output always be a Sonnet review, or may the lead check small diffs itself? The savings depend on it.
-- Q17 (lead): with both a Go plan and a key, the Go models stay the defaults and the key's models are the user's explicit choice for a role, because the key spends real money. Confirm.
+- Q17 (closed, lead call): with both Go and a key, everyday jobs default to the Go model, harder helper jobs to the key's Sonnet, and exact-spec jobs to the key's Haiku when Go's window is near full. The user can change any role.
 
 ## Phasing
 
