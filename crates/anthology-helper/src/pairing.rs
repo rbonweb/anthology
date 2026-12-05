@@ -59,8 +59,17 @@ pub fn is_claude(id: &str) -> bool {
 /// A refused endpoint and model pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairError {
-    ClaudeOnGo { model: String },
-    NotClaudeOnConsole { model: String },
+    ClaudeOnGo {
+        model: String,
+    },
+    NotClaudeOnConsole {
+        model: String,
+    },
+    /// The model name is empty or holds a character outside `[A-Za-z0-9._:-]`. The guard cannot
+    /// tell what such a name runs as, so it refuses it on either endpoint.
+    BadModel {
+        model: String,
+    },
 }
 
 impl fmt::Display for PairError {
@@ -73,14 +82,32 @@ impl fmt::Display for PairError {
             PairError::NotClaudeOnConsole { model } => {
                 write!(f, "the console endpoint runs Claude models only ({model})")
             }
+            PairError::BadModel { model } => {
+                write!(f, "the model name is not valid ({model:?})")
+            }
         }
     }
 }
 
 impl std::error::Error for PairError {}
 
-/// Refuses `go` with a Claude model and `console` with any other model.
+/// Whether the model name is non-empty and only `[A-Za-z0-9._:-]`.
+fn valid_model_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+}
+
+/// Refuses a model name that is empty or holds anything outside `[A-Za-z0-9._:-]` (so a name
+/// with a space, a control character or a trailing `/` never passes as non-Claude), `go` with a
+/// Claude model and `console` with any other model.
 pub fn check_pair(endpoint: Endpoint, model: &str) -> Result<(), PairError> {
+    if !valid_model_name(model_name(model)) {
+        return Err(PairError::BadModel {
+            model: model.to_string(),
+        });
+    }
     match (endpoint, is_claude(model)) {
         (Endpoint::Go, true) => Err(PairError::ClaudeOnGo {
             model: model.to_string(),
