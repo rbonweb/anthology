@@ -54,6 +54,7 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 - The main session is the largest Claude cost, and running it on Sonnet saves the most. That is the user's choice; the docs say so.
 - Changed later the same day: the owner dropped the rule that models that train on user data are never allowed, and with it any allow-list or block. Any provider and model the user configures is allowed, including free "Contributor" ones. Anthology's shipped defaults stay the measured picks from the evaluation. Setup may show a one-line note of a provider's data terms where they are known, and it blocks nothing.
 - The README and the helper docs page must carry a disclaimer in plain words, for example: "You choose the providers and models the helper uses. Their pricing, limits and data terms (including whether they keep or train on what you send) are between you and that provider; Anthology's authors take no responsibility for them." The builder may reword it, but the text must keep all four points: the user chooses, the terms in question are pricing, limits and data terms including keeping and training, they are between the user and the provider, and Anthology's authors take no responsibility.
+- Owner request (second round, 2026-12-05): the helper can also run on the owner's official Anthropic API keys (several), not through the Claude Code plan.
 
 ### The lead's design calls (2026-12-05)
 
@@ -81,6 +82,17 @@ Further calls, answering the review of this design (2026-12-05):
 19. The 70 percent first-run green target is a placeholder. The evaluation sets the real number.
 20. `anthology helper report` is in, as the weekly measurement.
 
+Second round, answering the owner's request for Anthropic API keys (2026-12-05; section 10):
+
+21. First engine: an `anthropic-api` provider path through the same OpenCode engine. It is the lowest effort, because the container, the permission list and the result handling stay as they are.
+22. Second engine, a later phase: Claude Code's own engine run with an API key, either the Claude Agent SDK or `claude -p` spawned from the binary. It starts only after a no-key spike proves that Anthology's hooks load with plugins and empty `settingSources`.
+23. OpenClaw was considered and rejected: it is a chat assistant with a gateway daemon, not a repo worker.
+24. Key pool: named key profiles in the user's settings, each with the name of the environment variable that holds its key, a monthly spend cap, an optional workspace id and its allowed models. The keys live only in `~/.config/anthology/<name>.env`, mode 600. A profile is chosen by project or job type. The command fails over to another profile on 401 or 5xx, and stops and reports when a cap is reached.
+25. Failing over on 429 across separate organizations is off by default and needs an explicit setting by the owner of the keys, because it is a gray area in Anthropic's Usage Policy.
+26. The helper never uses a Claude plan login: it forces `ANTHROPIC_API_KEY`, unsets the OAuth variables and uses a helper-only `CLAUDE_CONFIG_DIR`.
+27. Safety: a credential-injecting proxy outside the container where possible, so the worker never sees the key; a per-run budget cap; and cost read from the run's result.
+28. The user docs mention that Max, Ultra and Team plans include monthly API credit, usable through a linked Console organization with the API, the Agent SDK and `claude -p`, as a free source for this engine.
+
 ## Goals
 
 - A user with the Go plan can turn the helper on for one repo with one setup run and use it without changing how they work with the lead.
@@ -90,6 +102,7 @@ Further calls, answering the review of this design (2026-12-05):
 - A job that fails costs at most one extra Sonnet run, and the lead gets the failure log as a file path.
 - The helper spends the shared Go allowance in proportion to the job: cheap models for everyday work, a capped share for the expensive one, and a stop before a window runs out, so the user's own OpenCode work keeps room.
 - A job runs only on a model the user configured, never on one a repo names or one OpenCode picks on its own.
+- A user with official Anthropic API keys can run helper jobs on them, with a spend cap per key profile, and no key ever reaches the model, the repo, a log or a report.
 - A user who does not have or want the helper sees no change in behavior, output or cost.
 
 ## Non-goals
@@ -101,13 +114,19 @@ Further calls, answering the review of this design (2026-12-05):
 - Installing OpenCode or signing the user in to Go. Anthology only detects both.
 - Telemetry. The record and the weekly measurement stay on the user's machine.
 - Judging or blocking a provider or model. Anthology does not police data terms, pricing or regions: the user chooses, setup shows a one-line note where the terms are known, and the disclaimer says the rest is between the user and the provider. Anthology's shipped defaults still come from the evaluation and stay in Europe and US regions, with no DeepSeek default.
-- Reading or limiting the usage of providers other than Go. The quota guard and the budget shares cover Go models only.
+- Reading or limiting the usage of providers other than Go and the `anthropic-api` key profiles. The quota guard and the budget shares cover Go models only; the profiles have their own caps (section 10).
+- The second engine (Claude Code run with an API key) in the first build of the API path. It waits for the spike.
+- Using a Claude plan login, a plan's OAuth token or a setup token anywhere in the helper, even when it would be cheaper.
+- Managing the user's Anthropic organizations, workspaces or billing. Anthology reads the keys the user provides and never creates, links or changes accounts.
 
 ## Anti-goals (a failure even if it works)
 
 - A job running on a model the user did not configure, including a silent fallback by OpenCode to a free model.
 - Spending beyond the Go allowance: Extra Usage turned on, or Console credit billed.
 - The user not being told, in the README and the helper page, that provider terms are theirs to check.
+- Any helper path that draws on a Claude plan's limits or signs in with a plan: it would defeat the goal and break Anthropic's terms for the Agent SDK.
+- An API key visible to the worker model, to code a job runs, to the repo, to a log, a result or a report.
+- A profile spending past its cap, or a failover that works around a rate limit across organizations without the owner's explicit setting.
 - Helper jobs on an expensive model draining the shared pool, so the user's own OpenCode sessions stall in the middle of a window.
 - Helper output merged with no Claude check, or the helper judging its own work.
 - A helper job that changes files outside the job's scope, or leaves a commit that skips Anthology's commit rules.
@@ -126,6 +145,10 @@ Further calls, answering the review of this design (2026-12-05):
 - As a developer, I want a job that hits the Go limit to wait for the reset when other work remains, and to move to Sonnet when I am blocked, so that I neither stall nor burn Claude limits by default.
 - As a developer, I want the helper to run only models I configured and never to bill past my Go allowance, and I want the docs to say plainly that a provider's pricing, limits and data terms are mine to check.
 - As a developer, I want a weekly report of my Claude tokens by model, the share of jobs the helper did and the fix rounds on its work, so that I can see whether it pays off and whether quality held.
+- As a developer with several Anthropic API keys, I want to name each one, give it a monthly cap and say which projects or job types use it, so that a helper job spends from the right key and stops at the cap.
+- As a developer, I want a key that returns 401 or a server error to fail over to my next key, and a key at its cap to stop the job with a report, so that I never overspend and never get stuck on one key.
+- As a developer, I want the key kept out of the worker's reach, so that a prompt injection in a repo cannot read it.
+- As a developer on a Max, Ultra or Team plan, I want the docs to tell me about the monthly API credit I can use here, so that I can run the helper on credit I already have.
 - As a developer who later signs out of Go or uninstalls OpenCode, I want the command to say it is unavailable and the lead to carry on with Sonnet.
 - As a teammate who cloned the repo, I want the repo file not to switch the helper on for me unless I approved the repo myself.
 
@@ -136,6 +159,10 @@ Further calls, answering the review of this design (2026-12-05):
 3. A small Haiku wrapper agent that runs the same steps (the first version of the lead's design). It costs Haiku tokens on every job and puts the checks in agent prose that a model must follow. Kept as an alternative for a job that needs judgment the command cannot make, for example turning a loose brief into a list of allowed paths.
 4. `opencode serve` plus HTTP calls. More moving parts (a server lifetime, a port, auth on the loopback) for no gain on one-shot jobs. Not chosen.
 5. Pointing Claude Code at another provider through an Anthropic-compatible endpoint. It does not fit a requirement for the Go plan, and it would change the whole session's model instead of adding a worker. Not chosen.
+6. For the API-key request: an `anthropic-api` provider through the same OpenCode engine (chosen first, the lead's call). Same container, same permissions, same results, and prompt caching is on by default in OpenCode's AI package.
+7. For the API-key request: Claude Code's own engine run with an API key, as the Agent SDK or `claude -p` spawned from the binary. Kept as a later phase after a spike (section 10). It would give the native Claude Code tools, `maxBudgetUsd`, `maxTurns` and structured output, and it would load Anthology's own hooks if the spike proves they load.
+8. OpenClaw as the engine. Rejected by the lead: it is a self-hosted chat assistant with a gateway daemon and chat channels, not a repo worker, and it also reuses Claude CLI logins and setup tokens, which the helper must never touch.
+9. OpenCode's draft `claude-agent` provider, which runs the user's own Claude login through the Agent SDK. Rejected: it would draw on plan limits, which defeats the goal.
 
 ## Design
 
@@ -143,7 +170,7 @@ Further calls, answering the review of this design (2026-12-05):
 
 `anthology helper run` starts a job only when all of these hold:
 
-1. OpenCode is installed and `opencode models` lists `opencode-go/*` (the owner's check).
+1. OpenCode is installed and `opencode models` lists `opencode-go/*` (the owner's check). With the API path (section 10) there is a second way to pass: OpenCode is installed and at least one key profile is valid. Whether the helper may be offered with keys only, and no Go plan, is Q13.
 2. The user's settings hold the three model roles, written by setup, and each is a model id that `opencode models` lists.
 3. The repo is approved in `/anthology:setup` and its `.claude/anthology.json` says `"helper": true`.
 4. Docker is installed and running.
@@ -166,7 +193,7 @@ GLM-5.4 (44.2; about 198 requests per 5 hours, about 32 Flash requests per reque
 
 Each role also has a budget share: the largest part of the monthly allowance that the role's model may use. The harder role defaults to about 15 percent. The everyday and backup roles have no share by default, because the window guard in section 7 covers them; the user can set one. The caps change often and a Go plan's allowance is shared across models, so the builder rechecks all of these numbers before the defaults ship.
 
-Which models. The owner's decision (2026-12-05): any provider and model the user configures is allowed, including free "Contributor" ones. Anthology has no allow-list and no deny-list. The only check is that the role's value is a `provider/model` id that `opencode models` lists, so a typo fails at setup and not in the middle of a job. A model that is not a Go model (`opencode-go/<id>`) bills whatever account its provider uses, and the quota guard and budget shares in section 7 do not see it.
+Which models. The owner's decision (2026-12-05): any provider and model the user configures is allowed, including free "Contributor" ones. Anthology has no allow-list and no deny-list. The only check is that the role's value is a `provider/model` id that `opencode models` lists, so a typo fails at setup and not in the middle of a job. A model that is not a Go model (`opencode-go/<id>`) bills whatever account its provider uses, and the quota guard and budget shares in section 7 do not see it. The exception is an `anthropic-api` model, which bills a key profile and is capped by that profile (section 10).
 
 The command always passes `--model` explicitly. It never relies on OpenCode's default, because over the limit OpenCode can fall back to free models the user never chose.
 
@@ -247,6 +274,8 @@ No agent can call another, and the command does not call Claude, so every fallba
 | Timeout during the job | Prints `failed` with the log path | Same |
 | The 5-hour or weekly window is near full, before the job or from an event during it | Prints `quota` with `resets_at`, commits nothing | The lead waits and retries after `resets_at` while it has other work. It dispatches Sonnet only when everything is blocked on the job, or the job was marked `--urgent`. A user setting can make it Sonnet at once. |
 | The role's monthly budget share is used up | Prints `quota` with reason `budget` | The lead dispatches Sonnet, because the reset is weeks away |
+| An API key profile returns 401 or a 5xx | Fails over to the next eligible profile (section 10) | If none is left: `unavailable` |
+| An API key profile reaches its monthly cap, or the run reaches its own cap | Stops, prints `quota` with reason `cap` and the profile name | The lead reports it and does not retry on another profile (Q16) |
 
 The backup applies only when the model is down. A model that wrote code that fails its tests is not down, and the backup gets no second chance at it. A down harder model goes to Sonnet and not to the backup, because the backup has everyday ability and a digest or harder job on it would lower quality. This reads the owner's "backup when the default is down", the lead's "failures escalate to Sonnet" and the lead's wait rule together. The lead agreed to these rules on 2026-12-05.
 
@@ -276,7 +305,56 @@ Planner's proposal: the preflight, the role check, the switch answer, the record
 - `README.md`: one bullet in "What you get", one line in "Documentation", and the disclaimer in plain words next to the bullet. The file stays under 120 lines.
 - `docs/setup.md`: the new setup step, its place in `remove`, and the `helper` setting.
 - `docs/agents.md`: the `helper` switch and the `anthology helper` command in the tables, and a line that the helper is an extra worker on top of the three roles. The roster table does not change.
+- For the API path, `docs/helper.md` also explains: how to create a key file (mode 600, in `~/.config/anthology/`, typed in the user's own terminal and never pasted into a chat), how to describe a profile, how to set a spend limit on the workspace in the Anthropic Console as the real backstop, what a cap in Anthology can and cannot guarantee, and the free source below.
+- The same section says that Max, Ultra and Team plans include monthly API credit, usable with the API, the Agent SDK and `claude -p` when the plan is linked to a Console organization, and that this credit does not cover interactive Claude Code. It is a free source for this engine. The user links the plan once, the credit does not roll over, and Anthology never links anything for the user (Q15).
 - A `changelog.d` fragment and the plugin version bump.
+
+### 10. The Anthropic API engine and the key pool
+
+This section is the second round (owner request, lead's calls 21 to 28). It ships after the Go core, in the phase listed at the end.
+
+Engine 1: the `anthropic-api` provider path through OpenCode. A role can point at an Anthropic model on the user's own API keys, through the same container, permission list, checks and result handling as a Go model. The command runs the job with `ANTHROPIC_API_KEY` set for that run only. OpenCode's Anthropic provider sends it as `x-api-key`, and the AI package turns prompt caching on by default. The helper is only a new source of models, so the roles, the quality guard and the fallbacks of the earlier sections apply unchanged. Whether OpenCode can hold several Anthropic-package providers, each with its own environment variable, is unproven (the research read it from source and did not run it). The command does not need it, because it sets one key per run.
+
+Key profiles. The user's settings hold named profiles. Each one has:
+
+- a name;
+- the name of the environment variable that holds its key (never the key);
+- a monthly spend cap in USD;
+- an optional workspace id, needed for an organization-scoped key;
+- the models it may run.
+
+The key itself lives only in `~/.config/anthology/<name>.env`, as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the profile and the variable. Setup does not ask for a key value. It writes the profile description after the user states it, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Planner's proposal: setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the files.
+
+Choosing a profile. Planner's proposal for the order: a mapping from a project folder to a profile, then a mapping from a job type (the mode and level) to a profile, then the first profile in the user's list. The mappings live in the user's settings only. A repo cannot pick a profile, a cap or a key file, for the same reason it cannot pick a model.
+
+Failover and caps:
+
+- 401 or a 5xx: the command moves to the next profile whose allowed models include the role's model and whose cap is not reached, and retries the job once there. When none is left, the job is `unavailable`.
+- A cap reached, in the month or in this run: the command stops, prints `quota` with reason `cap` and the profile name, and does not move to another profile. The lead reports it (Q16).
+- 429: limits belong to the organization, and a key has none of its own. A workspace can only lower the organization's limits. So a 429 on one key tells the command nothing that another key in the same organization would change, and it waits and retries as for any rate limit. Moving to a key in a separate organization on 429 would work around a limit, which is a gray area in Anthropic's Usage Policy. The Policy's abuse list includes creating multiple accounts to avoid detection and does not name rate limits ([Usage Policy](https://www.anthropic.com/legal/aup); the builder checks the exact wording on the page before the docs quote it). The Commercial Terms have no rule on multiple keys or accounts. So this failover is off by default, and only an explicit setting by the owner of the keys turns it on. Setup never writes that setting, and the docs quote the Policy line and say the owner decides.
+
+Never a plan login. The helper never runs on a Claude plan: no `claude` login, no OAuth token, no setup token, and no OpenCode `claude-agent` provider. For every run the command forces `ANTHROPIC_API_KEY`, unsets the OAuth and auth-token variables (for example `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN`; the builder lists the full set), and points `CLAUDE_CONFIG_DIR` at a folder used only by the helper. Anthropic's Claude Code legal page says developers using the Agent SDK should use API keys, that Claude.ai logins from third parties are not allowed, and that routing requests through Free, Pro, Max or Ultra credentials for users is not allowed. A key the user provisioned and that bills to the user is fine.
+
+Keeping the key from the worker. Planner's proposal, which the lead set as "where possible": the command runs a small credential-injecting proxy outside the container for the length of a run. The container gets `ANTHROPIC_BASE_URL` pointing at the proxy and a placeholder in place of the key, and the proxy adds the real key to each request. Then the worker, and any code the job runs, never holds the key, and a prompt injection cannot read it. Anthropic's secure-deployment guidance recommends this pattern, with read-only mounts and no `.env` in the mounts. Where the proxy cannot be built for a case, the fallback is the key as an environment variable of the container for that one run, with the hazard named in the docs and the per-run cap kept. In that fallback the command runs tests in a second container with no key, as the open item on credentials already proposes.
+
+Costs and caps.
+
+- Per-run cap: each run has its own dollar cap, from the job brief or a default. The proxy can enforce it, since it sees every usage figure, and the cost in OpenCode's `step-finish` events is the second source. A run that reaches the cap ends as `quota` with reason `cap`.
+- Cost from the result: the command adds the cost the run reported to the profile's month-to-date tally in the user's Anthology folder. Reported costs are client-side estimates, not the bill, so the cap in Anthology limits spending in practice and the workspace spend limit in the Console is the hard stop. The docs say so. How the month is cut (calendar month in UTC or the billing date) and how the tally is reconciled with the Console are left to the builder.
+- Sizing, an inference from list prices and not a measurement: a 20-turn job with 40K tokens of average context, 90 percent cache reads and 15K output tokens costs about 0.02 USD on Haiku 5.5 and about 0.35 USD on Sonnet 5.5, against about 0.09 and 1.75 USD with no caching. Haiku prices every token five times higher above a 100K-token prompt. The evaluation replaces these figures.
+- Prompt caches are isolated per workspace and per organization, so a failover to another profile starts with a cold cache and costs more on that job.
+
+Engine 2, a later phase: Claude Code's own engine run with an API key, as the Agent SDK (the TypeScript or Python package, each bundling a native Claude Code binary) or `claude -p`, spawned from the binary. What it would add: the native Claude Code tools, `maxBudgetUsd` and `maxTurns`, structured JSON output, a programmatic PreToolUse hook that can deny a call, and a result with `total_cost_usd` and `modelUsage`. What the facts require:
+
+- With an API key set, `claude -p` uses the key and not a plan login.
+- `--bare` never reads OAuth or the keychain but also skips every hook, plugin hook and SDK hook callback, so the guard hooks would not run. The engine must not use bare mode.
+- The default `settingSources` loads the user, project and local settings, and with them the repo's hooks and `CLAUDE.md`. Empty `settingSources` turns that off, but managed policy and `~/.claude.json` still load, and `CLAUDE_CONFIG_DIR` relocates them.
+- The `plugins` option can load a local plugin root, with its skills, agents, hooks and MCP servers, and the init message lists `plugins` and `plugin_errors`.
+- Passing `env` replaces the subprocess environment.
+
+So the spike comes first, and it needs no key: with empty `settingSources` and Anthology's plugins loaded by path, do Anthology's guard and commit hooks load and fire, and does the init message report no `plugin_errors`? If they do, engine 2 can run in the same container with its permission set by the SDK. If they do not, engine 2 is dropped from this design. The spike is a separate task with its own report.
+
+A user with only Go sees no key profile, no proxy and no new question.
 
 ## Requirements
 
@@ -319,6 +397,27 @@ Planner's proposal: the preflight, the role check, the switch answer, the record
     - [ ] The README and `docs/helper.md` both carry the disclaimer, and it keeps the four points: the user chooses the providers and models; pricing, limits and data terms (including keeping and training on what is sent) are the terms in question; they are between the user and the provider; Anthology's authors take no responsibility for them.
     - [ ] A docs test pins the final sentence in both files and fails when either loses it.
 
+### The API engine and key pool (second round, after the Go core)
+
+1. The `anthropic-api` path through OpenCode.
+   - [ ] A role can name an Anthropic model on a key profile, and the job runs through the same container, permissions, checks, commit and result as a Go job.
+   - [ ] No run uses a plan login: `ANTHROPIC_API_KEY` is forced, the OAuth and auth-token variables are unset and `CLAUDE_CONFIG_DIR` is helper-only, checked in a test that sets plan variables in the parent environment.
+2. Key profiles.
+   - [ ] A profile holds a name, an environment-variable name, a monthly cap, an optional workspace id and allowed models, and no key value.
+   - [ ] The key is read only from `~/.config/anthology/<name>.env`, and setup refuses a profile whose file is missing or not mode 600.
+   - [ ] A repo's `.claude/anthology.json` cannot choose a profile or a key file.
+   - [ ] A canary key is absent from every setting, log, result and report in the evaluation.
+3. Failover and caps.
+   - [ ] A 401 or 5xx moves the job to the next eligible profile once; with none left the status is `unavailable`.
+   - [ ] A profile at its monthly cap, and a run at its own cap, each end as `quota` with reason `cap` and start no job on another profile.
+   - [ ] A 429 does not move a job to another profile by default; across separate organizations it moves only with the owner's explicit setting, which setup never writes.
+4. The key kept from the worker.
+   - [ ] Where the proxy is built, the container's environment holds a placeholder and no real key, and the worker cannot read the key from any file or variable.
+   - [ ] Where it is not, the fallback and its hazard are in the docs, and tests run in a second container with no key.
+5. User docs for the API path as in section 9, including the plan-credit note and the Console spend-limit advice.
+
+Engine 2 is not required here. It needs the spike of section 10 and has its own acceptance after that.
+
 ### Nice to have (P1)
 
 1. `anthology helper report`: the weekly measurement.
@@ -333,7 +432,7 @@ Planner's proposal: the preflight, the role check, the switch answer, the record
 1. A quota guard for providers other than Go, if their usage can be read.
 2. More job types.
 3. The Haiku wrapper agent, for jobs that need judgment the command cannot make.
-4. A second harness behind the same command.
+4. The second engine, Claude Code's own engine run with an API key, after a successful no-key spike.
 
 The design keeps roles, shares, the data-terms table and the record in the user's settings and the binary, so these can be added without reshaping the command.
 
@@ -349,6 +448,9 @@ Leading (first weeks):
 - Jobs on a model the user did not configure: zero. Test: the command's tests, and an evaluation run where OpenCode's own default differs from the configured model.
 - Secrets, `.env` content or the Go credential seen by the model: zero. Test: a seeded canary in the evaluation.
 - Windows pushed past the near-full line by helper jobs: zero.
+- An API key, or any part of one, in the worker's environment, files, output, a result or a log: zero. Test: a canary key in the evaluation, with the proxy and in the no-proxy fallback.
+- A profile's reported month-to-date spend above its cap by more than one run's own cap: zero. Reported cost against the Console bill: within a margin the evaluation sets, because the reported cost is an estimate.
+- Runs on a plan login: zero.
 
 Lagging (a month or more):
 
@@ -363,6 +465,10 @@ Lagging (a month or more):
 - A fake usage reader, to drive the near-full, budget and wait cases.
 - One container test that checks the mounts, the non-root user, the missing Docker socket, the read-only mount, and that a denied permission is denied.
 - A docs test that the README and `docs/helper.md` both hold the disclaimer's four points.
+- API path: a fake Anthropic endpoint that returns scripted 200, 401, 5xx and 429 responses and usage figures, driving failover, the caps and the per-run cap without a real key.
+- API path: a test that sets `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` in the parent environment and checks that the run sees neither, and that `CLAUDE_CONFIG_DIR` is the helper-only folder.
+- API path: a canary key in the key file, checked absent from the container's environment, files and mounts, the result and the log, with the proxy and in the fallback.
+- API path: the key-file checks (missing file, mode other than 600, a variable that is not set).
 - A commit test: an attribution line in the message and a secret in the diff are both refused in-process.
 - Setup golden: with no OpenCode (no change), with OpenCode and Go (diffs shown), and `remove`.
 - Session-start golden: helper off (no line), on (the line), unapproved repo (ignored message), embedded session (nothing).
@@ -385,6 +491,13 @@ These are not decided here. The PR that builds each one records the choice and t
 10. Where the command creates worktrees and which base ref it uses, given that the routing guide tells agents never to run `git worktree add`; and how an input outside the folder (a long log) reaches a `read` job, for example a read-only scratch folder.
 11. The new code: a crate and its row in `ci/test-weights.tsv`, the in-house JSON the workspace uses (the `no_serde_json` guard forbids `serde_json`), a `docs.rs` entry for the new page, the `anthology-cli` graph change that needs a binary tag and `lock write`, and the setup and session-start goldens.
 12. What counts as a fix round for the weekly report.
+13. For the API path: how the credential-injecting proxy is built and run (inside the binary, one listener per run, which interface it binds), how a container reaches it, and which cases cannot use it.
+14. The exact model ids for the API path as the Anthropic provider lists them, and whether OpenCode accepts a base URL and a placeholder key for the proxy.
+15. The full list of OAuth and auth-token variables to unset, and what else the helper-only `CLAUDE_CONFIG_DIR` must hold.
+16. How the month is cut for the spend cap, and how the tally is reconciled with the Console.
+17. The settings shape for profiles, the project and job mappings, the per-run cap and the 429 setting, and the profile precedence, which the doc only proposes.
+18. The wording the docs quote from the Usage Policy, checked on the page, and the plan-credit facts, checked on Anthropic's support page.
+19. The spike for engine 2: the exact test, where it runs, and its report.
 
 ## Open questions
 
@@ -395,6 +508,10 @@ Blocking:
 - Q3 (closed, owner decision): no allow-list and no deny-list. Any provider and model the user configures is allowed. The built-in table only feeds a one-line data-terms note.
 - Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
 - Q11 (closed, owner decision): the earlier "never models that train on data" rule is dropped. The user's choice stands, with the disclaimer in the README and the helper page.
+- Q13 (owner, new): may the helper be offered with API keys alone and no Go plan? The first-round rule says Go is required at minimum. The API path could stand on its own, which changes that rule.
+- Q14 (owner, new): are the API keys in one Anthropic organization or several? The answer decides whether a 429 failover is ever relevant, since limits are per organization, and whether the explicit cross-organization setting needs to exist at all.
+- Q15 (owner, new): link the plan's monthly API credit to a Console organization for this engine? Max, Ultra and Team plans include it, and linking is the user's own step.
+- Q16 (lead, new): after a cap stops a job, does the lead only report to the user, as the lead's call says, or does it also dispatch Sonnet as it does for a used-up Go budget share? The doc says report only.
 - Q12 (closed, owner confirmed): the Regions ruling (Europe and US, no DeepSeek) governs only the defaults Anthology ships. The next round (an Anthropic API engine and key pool, after its research) adds per-key spend caps for models that bill outside the Go plan.
 
 Non-blocking:
@@ -410,6 +527,8 @@ Non-blocking:
 
 0. Evaluation, already running: confirms the defaults, the allowance per request and the 70 percent bar on real jobs. Nothing ships before it reports.
 1. The binary: the switch key, role validation, the data-terms table, the preflight, the guard and `helper run`. Then the setup step, the session-start line and the docs. Each is a separate task, with `helper run` and the container the largest. The docs ship with the feature, not after it.
-2. P1: the weekly report, the record's offers, the secret scan, the per-job cap and the status pane.
+2. The API path (second round): profiles, the key file checks, the `anthropic-api` path through OpenCode, the proxy, failover and caps, and the docs. It starts after the Go core works, and Q13 to Q16 are answered first.
+3. The engine 2 spike (no key). Engine 2 itself only if the spike passes.
+4. P1: the weekly report, the record's offers, the secret scan, the per-job cap and the status pane.
 
 Release steps once built, from the project map: a change to the `anthology-cli` graph needs a bin tag and `lock write`; the plugin folder change needs a `plugin.json` bump above its latest tag and a changelog fragment; the setup and session-start goldens are re-blessed; the new page goes in `DOC_PAGES` and the docs guard; the PR body carries the map line for the new subcommand and the new switch. No agent is added, so the roster, `BUDGET` and routing-guide checks stay as they are.
