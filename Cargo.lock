@@ -117,6 +117,7 @@ dependencies = [
  "anthology-settings",
  "anthology-testkit",
  "flate2",
+ "libc",
  "proptest",
  "rusqlite",
  "sha2",
