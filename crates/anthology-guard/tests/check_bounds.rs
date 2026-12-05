@@ -655,10 +655,13 @@ fn ordinary_payloads_past_the_old_caps_are_allowed() {
         assert_eq!(check(&t.0, &t.1, HOME), Verdict::Allow, "{name}");
     }
     // a word of any length is read, in linear time, without a backtrack limit
+    gd::assert_grows_slowly(
+        "a long word",
+        100_000,
+        |words| format!("echo {}", "word/".repeat(words)),
+        |command| assert_eq!(verdict(command), Verdict::Allow),
+    );
     let long_word = format!("echo {}", "word/".repeat(400_000));
-    let start = std::time::Instant::now();
-    assert_eq!(verdict(&long_word), Verdict::Allow);
-    assert!(start.elapsed() < gd::bound(2000), "{:?}", start.elapsed());
     let with_path = format!("{long_word}/../{}.config/chromium", "../".repeat(400_000));
     assert_eq!(
         both(&bash(&with_path), HOME),
