@@ -71,7 +71,7 @@ commands:
   mem search|related|orphans|stale|rebuild|save
   memory export|import
   perm classify
-  switch routing_guide|delegation <folder>
+  switch routing_guide|delegation|helper <folder>
   skills list|find|inspect|attach|detach [--json]
   slop hook|check|rules
   privacy hook
