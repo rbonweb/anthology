@@ -23,7 +23,7 @@
 // The one exception is `alertsReport`, the part of the shared `agent.report` hook: index.ts calls
 // it inside its own try/catch (`isolated`), which is the wrapper there.
 import { atom, read, update } from 'claude-code'
-import type { AgentReportInput, AgentSpawnInput, EngineInterface, On, PluginState, ShapedValue } from 'claude-code'
+import type { AgentReportInput, AgentSpawnInput, AgentSpawnResult, EngineInterface, On, PluginState, ShapedValue } from 'claude-code'
 import { modsOff } from './util.ts'
 
 type Status = ShapedValue<PluginState['anthology']['status']>
@@ -276,6 +276,20 @@ export async function alertsReport($: EngineInterface, e: AgentReportInput): Pro
   if (!(await modsOff($))) await trackReport($, e)
 }
 
+/**
+ * This feature's part of the one `agent.spawn` hook (index.ts): adds the started agent to the
+ * running rows. `started` is what the engine answered for `e`. Never throws.
+ */
+export async function alertsSpawn($: EngineInterface, e: AgentSpawnInput, started: AgentSpawnResult): Promise<void> {
+  // A workflow agent and a teammate send no agent.report, so a row for one would never end.
+  const agentId = started.agentId
+  if (agentId !== undefined && e.workflow === undefined && e.isTeammate === undefined) {
+    await quietly(async () => {
+      if (!(await modsOff($))) await trackSpawn($, e, agentId)
+    })
+  }
+}
+
 export function registerAlerts(on: On): void {
   on('session.start', async ($, e, next) => {
     if (!(await modsOff($))) {
@@ -293,20 +307,9 @@ export function registerAlerts(on: On): void {
     }
   }).catch(($, e, next) => next(e))
 
-  on('agent.spawn', async ($, e, next) => {
-    const started = await next(e)
-    // A workflow agent and a teammate send no agent.report, so a row for one would never end.
-    const agentId = started.agentId
-    if (agentId !== undefined && e.workflow === undefined && e.isTeammate === undefined) {
-      await quietly(async () => {
-        if (!(await modsOff($))) await trackSpawn($, e, agentId)
-      })
-    }
-    return started
-  }).catch(($, e, next) => next(e))
-
-  // `agent.report` is not registered here: afterwork.ts hooks it too, and a second registration of
-  // one event throws and unloads the module. index.ts registers it once and calls `alertsReport`.
+  // `agent.report` and `agent.spawn` are not registered here: afterwork.ts and dispatchcheck.ts hook
+  // them too, and a second registration of one event throws and unloads the module. index.ts
+  // registers each once and calls `alertsReport` and `alertsSpawn`.
 
   // A prompt is pending when no hook answered the permission request: the dialog shows next.
   on('classic.PermissionRequest', async ($, e, next) => {

@@ -45,14 +45,16 @@ Subagent (general-purpose):
     **While you work:** If you encounter something unexpected or unclear, **ask questions**.
     It's always OK to pause and clarify. Don't guess or make assumptions.
 
-    While iterating, run only the tests (and linter) for what you're changing,
-    never the full suite repeatedly; the full suite runs once at the final go
-    (usually CI on the PR).
+    While iterating, run only the tests (and linter) for what you're changing.
+    If the project has CI, never run the full suite: CI runs it. With no CI,
+    run the full suite once, at the end, before your report.
 
     If you slow down or skip a machine or service because it is busy, re-check
     after 5-10 minutes and go back to full speed; a momentary limit is never a
-    standing rule. After using containers, remove your own containers,
-    per-run volumes and images built only for this worktree; keep pulled base
+    standing rule. Keep one named container and one dependency volume per
+    worktree for the whole task and run commands with `docker exec`. When the
+    task ends, before your report, remove your own container, volume and
+    images built only for this worktree; keep pulled base
     images and shared caches, because they are reused; never touch other
     projects' or stop Docker.
 

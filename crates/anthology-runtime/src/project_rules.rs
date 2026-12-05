@@ -36,6 +36,9 @@ pub const RULES_KEY: &str = "rules";
 pub const DEFAULT_RULES_REL: &str = ".claude/anthology/project-rules.md";
 /// The most files listed, `CLAUDE.md` included.
 pub const MAX_RULES: usize = 8;
+/// The most `rules` entries: `CLAUDE.md` takes one of the [`MAX_RULES`] files, so setup's preview
+/// and `--rules` both stop here.
+pub const MAX_RULE_ENTRIES: usize = MAX_RULES - 1;
 /// The largest file listed, in bytes.
 pub const MAX_RULES_BYTES: u64 = 262_144;
 /// The longest `rules` entry, in bytes.
@@ -102,9 +105,10 @@ fn plain_relative(rel: &str) -> bool {
 }
 
 /// Whether setup may write `rel` into `rules` for `repo`: the shape above, and when the file is
-/// already there, the checks the reader makes (a regular file inside the repo once links are
-/// resolved, small enough). A file that is not there yet is accepted: the user may make it next.
-/// The same test the reader applies, so setup never writes an entry the reader would skip.
+/// already there, the checks the reader makes on one file (`usable`: a regular file inside the
+/// repo once links are resolved, small enough). A file that is not there yet is accepted: the
+/// user may make it next, and the reader skips it until then. The count cap and the duplicate
+/// check are not this function's; the reader applies them to the whole list.
 pub fn rules_entry_ok(repo: &Path, rel: &str) -> bool {
     if !plain_relative(rel) {
         return false;

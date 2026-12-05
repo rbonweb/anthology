@@ -175,14 +175,15 @@ Read this before the first task of a large or long build (many tasks, several ag
   UI, any security-sensitive code, and research, architecture and planning
   (Opus only when the problem is large or open).
   Haiku only as a measured pilot for small schema or proto tasks, one dispatch,
-  with an exact spec and a runnable test. Why: Haiku needed 1.3x to 2.0x the
+  with an exact spec and a runnable test; record each result in the plan's
+  ledger. Why: Haiku needed 1.3x to 2.0x the
   turns and 1.5x to 2.8x the output tokens of Sonnet on the same kind of task,
   and its one five-file fix round regressed and was redone on Sonnet; 68% of
   Sonnet plan tasks drew changes from review, so the review gate stays whoever
   writes.
-- Fix rounds use the agent's own model; a fresh Haiku dispatch only in rounds
-  1-3 for 1-2 files and at most 2 findings, given the review findings as a file
-  path. Any other fix round resumes the original agent and keeps its model.
+- Fix rounds resume the original agent on its model; a fresh Haiku dispatch
+  only in rounds 1-3 for 1-2 files and at most 2 findings, given the review
+  findings as a file path.
 - Haiku does lookups, fetching a known page, docs without design judgment, ops
   (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4
   files (`ops`, `scout`, `docs-writer`). Why: 22 Haiku ops agents ran at a
@@ -195,8 +196,9 @@ Read this before the first task of a large or long build (many tasks, several ag
   agent could not verify its work, or the task needs a design decision. Pass
   the failure log as a file path, not a pasted history. The lead records the
   escalation in the ledger.
-- First reviews run on Sonnet; no second review without a fix in between. Opus
-  only for the final review of a large or security-critical branch. Why: Opus
+- First reviews run on Sonnet; no second review of a task without a fix in
+  between (the final whole-branch review is not a second review of a task).
+  Opus only for the final review of a large or security-critical branch. Why: Opus
   first reviews had the same Critical rate as Sonnet (6.7% against 6.8%) at
   four times the cost; Opus whole-branch reviews found defects across tasks
   that per-task reviews missed.
@@ -208,8 +210,10 @@ Read this before the first task of a large or long build (many tasks, several ag
 - The lead passes the model per task, from the plan's `Model:` line, subject to
   escalation; each agent keeps its own default `model:` in its frontmatter. The
   researcher, architect and product-planner default to Sonnet, so the lead
-  passes `opus` for large or open work. Never pass an agent's own model. Why:
-  a model equal to the agent's own does nothing.
+  passes `opus` for large or open work. Never pass an agent its frontmatter
+  default. Why: a model equal to the agent's own does nothing. The final Opus
+  review is dispatched with `[keep model]` in its description, or the dispatch
+  check rewrites `opus` to Sonnet.
 - The lead never polls CI in its own turns. Use a background shell watcher
   (`gh run watch` or `gh pr checks --watch` costs no tokens) or hand the watch
   to `anthology:ops`. The lead hands CI watching, merge pre-checks, merges,
@@ -243,11 +247,18 @@ Read this before the first task of a large or long build (many tasks, several ag
   or sub-branch, and merge the results yourself. Why: separate trees cannot
   clobber each other. One working tree still gets one writer.
 - Tasks whose files are disjoint are dispatched together, not one after
-  another; a task with more than about 15 edits is split across 2-4 agents
-  with disjoint files. Serial order is for tasks that share a file or consume
-  another task's output. Why: 154 of 375 work agents started right after an
-  independent agent of the same request finished, and 3-4 work agents ran at
-  1.17 agent-hours per wall hour, almost fully serial.
+  another. Serial order is for tasks that share a file or consume another
+  task's output, unless that output is a published interface (start early).
+  Why: up to 154 of 375 (a heuristic upper bound) work agents started right
+  after an independent agent of the same request finished, and 3-4 work agents
+  ran at 1.17 agent-hours per wall hour, almost fully serial.
+- A task touching more than about 15 files is split across 2-4 agents by
+  disjoint file slices. One sub-brief per slice; the slices run in parallel,
+  each in its own worktree; the lead merges the slices into one task branch in
+  slice order; one review package covers the merged range; the ledger gets one
+  line per slice and then the task line. Why: slow chains had a median of 24
+  edits and 101 model turns in one agent, against 6 edits and 28 turns in fast
+  ones.
 - Nested subagents are fine on the same terms: disjoint slice, own worktree,
   the parent merges. Why: a big task often splits cleanly by module.
 - In a shared registry (a module list, an owners table), append your own
@@ -281,9 +292,10 @@ Read this before the first task of a large or long build (many tasks, several ag
   5–10 minutes and lift the limit once the load is gone; never let a
   momentary limit become a standing rule. Why: a 5-minute spike turned into
   a permanent throttle costs hours of build time.
-- After any container work (tests, builds), remove your containers, your
-  per-run volumes, and the images you built only for this worktree (tagged per
-  worktree). Keep pulled base images and shared caches (toolchains, cargo,
+- Keep one named container and one dependency volume per worktree for the
+  whole task and run each command with `docker exec`. When the task ends,
+  before the final report, remove your container, your volume, and the images
+  you built only for this worktree (tagged per worktree). Keep pulled base images and shared caches (toolchains, cargo,
   sccache, npm, pnpm and pip stores, build caches): later runs reuse them.
   Prune a kept cache only under disk pressure (disk over 85% full, or a cache
   over 40 GB), least recently used first. Touch only your own: other projects
@@ -295,8 +307,9 @@ Read this before the first task of a large or long build (many tasks, several ag
 
 - While coding: only the tests for the part you changed (the test file,
   module or package), plus its formatter and linter. Never run the full
-  suite during development, not even on a fast server. Run the full suite
-  once, at the final go for the feature, which is usually CI on the PR. Why:
+  suite during development, not even on a fast server. When the project has
+  CI, the writer never runs the whole suite: CI runs it. With no CI, the
+  writer runs the whole suite once, at the end, before the final report. Why:
   repeated full runs take far longer than they're worth and hold shared
   capacity.
 - Before opening or updating a PR: the same, nothing more. CI is the PR

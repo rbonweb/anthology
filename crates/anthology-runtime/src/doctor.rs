@@ -531,7 +531,8 @@ fn ignorable(e: &io::Error) -> bool {
     )
 }
 
-/// The errno values pathlib ignores (fixed ABI per OS; no libc dependency here).
+/// The errno values pathlib ignores. Their values are fixed per OS, so they are written out here
+/// rather than taken from libc.
 mod libc_errno {
     pub const ENOENT: i32 = 2;
     pub const EBADF: i32 = 9;

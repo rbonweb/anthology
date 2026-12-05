@@ -3035,13 +3035,13 @@ mod guide_test {
         // ops hand-off line (owner, 2026-12-05); the guide was 5349 with them.
         // 5400: the 1-2 file fresh-Haiku fix round and the Sonnet final review (review round 3,
         // 2026-12-05); the guide is 5389 with them.
-        // 5567: the scout and researcher rows split by job, the pick-by-job line, the Opus line
-        // and the rounds 1-3 qualifier on the fix round (lead, 2026-12-05); the guide is 5567
-        // with them.
-        // 5668: the evidence-based model tiers, the first-review and Opus-final-review line, and
-        // the parallel dispatch rule (lead, 2026-12-05); the guide is 5668 with them, after the
-        // Models block was compacted from 5790.
-        assert!(text.chars().count() <= 5668);
+        // 5587: the scout and researcher rows split by job, the pick-by-job line, the Opus line,
+        // the rounds 1-3 qualifier on the fix round and the Long run line as it was (lead,
+        // 2026-12-05); the guide is 5587 with them.
+        // 5830: the evidence-based model tiers, the first-review and Opus-final-review line, the
+        // parallel dispatch and split rule, and the pushes-and-probes hand-off (lead, 2026-12-05);
+        // the lead accepted the raise for workflow v2 in review round 1; the guide is 5828.
+        assert!(text.chars().count() <= 5830);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3092,18 +3092,18 @@ mod guide_test {
         // Haiku agent moves to Sonnet; Opus reviews only a large or security-critical branch at the
         // end; and the lead hands CI watching, merges, pushes and probes to ops or scout.
         for needle in [
-            "Models: pass `model` per task, never the agent's own.\n",
-            "\nSonnet: implementation, debugging, first reviews, UI, security code, research, architecture, planning. Haiku only as a measured pilot for small schema or proto tasks.\n",
-            "\nFix rounds: the agent's own model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings.\n",
+            "Models: pass `model` per task; never pass an agent its frontmatter default.\n",
+            "\nSonnet: implementation, debugging, first reviews, UI, security code, research, architecture, planning. Haiku only as a measured pilot for small schema or proto tasks; record each result in the plan's ledger.\n",
+            "\nFix rounds resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings.\n",
             "\nHaiku: lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files. Briefs: self-contained, end with a real check, never low effort. Keep Haiku prompts under 100K tokens.\n",
             "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision.\n",
-            "\nFirst reviews: Sonnet; no second review without a fix in between. Opus only for the final review of a large or security-critical branch. No agent defaults to Opus (the lead's): pass `opus` for a large or open problem.\n",
+            "\nFirst reviews: Sonnet; no second review of a task without a fix in between (the final whole-branch review is not one). Opus only for the final review of a large or security-critical branch. No agent defaults to Opus (the lead's): pass `opus` for a large or open problem.\n",
             // Pick by the job, not the word (lead, 2026-12-05): "research" often means look.
             "\nfind, check, read, fetch a known page|anthology:scout\nanalysis, audits, comparing options|anthology:researcher\n",
             "\nPick the agent by the job, not the user's word: \"research\" often means look.\n",
             "Hand CI watching, merge pre-checks, merges, pushes and probes to `anthology:ops` or `scout`, not the lead.",
             // Disjoint work goes out together (session-time audit, 2026-12-05).
-            "Disjoint-file tasks are dispatched together, not one after another; a task with more than about 15 edits is split across 2-4 agents with disjoint files.",
+            "Disjoint-file tasks are dispatched together, not one after another; a task touching more than about 15 files is split across 2-4 agents by disjoint file slices.",
         ] {
             assert!(text.contains(needle), "{needle}");
         }

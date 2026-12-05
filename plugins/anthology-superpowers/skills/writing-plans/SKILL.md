@@ -146,8 +146,8 @@ Every task carries a `Model:` line. Choose it by this table:
 | Work | Model |
 |---|---|
 | Implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review | sonnet |
-| A small schema or proto task with an exact spec and a runnable test | sonnet; haiku only as a measured pilot for small schema or proto tasks, one dispatch; escalation triggers below |
-| A fix round | the agent's own model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings |
+| A small schema or proto task with an exact spec and a runnable test | sonnet; haiku only as a measured pilot for small schema or proto tasks, one dispatch; record each result in the plan's ledger; escalation triggers below |
+| A fix round | resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings |
 | Lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files | haiku |
 | Research, architecture, planning | sonnet; opus only when the problem is large or open |
 

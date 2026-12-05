@@ -29,7 +29,7 @@ Usage: scripts/run-evals.sh [--max-cost-usd USD] [--record] [--ci] [--case GLOB]
   --smoke-budget-usd USD
                       --max-budget-usd for each `claude -p` the smokes run (default 1.00)
   --smoke-total-budget-usd USD
-                      ceiling for all smokes together (default 10): the smokes sum the cost each
+                      ceiling for all smokes together (default 20): the smokes sum the cost each
                       `claude -p` reports and, once it is spent, fail the remaining smokes with
                       "smoke budget exhausted"
   -h, --help          this text
@@ -47,7 +47,7 @@ on Linux, so the binary matches anthology.lock's target), into $CARGO_TARGET_DIR
 The smoke cases run after the comparison, with the same Claude binary and results in
 $OUT/smoke.json. They are skipped with --no-smoke and (with a message) with --case or --tag.
 Total spend is at most the eval ceiling (--max-cost-usd) plus the smoke ceiling
-(--smoke-total-budget-usd); with the defaults that is $20 + $10.
+(--smoke-total-budget-usd); with the defaults that is $20 + $20.
 Exit status: the comparison's when it is non-zero (1 regression, 2 invalid or partial result,
 3 no baseline); else 4 if any smoke failed; else 0. A smoke that SKIPs (no credentials) is not a failure.
 USAGE
@@ -62,7 +62,7 @@ CASE=""
 TAG=""
 SMOKE=1
 SMOKE_BUDGET=1.00
-SMOKE_TOTAL=10
+SMOKE_TOTAL=20
 while [ $# -gt 0 ]; do
   case "$1" in
     --max-cost-usd)
@@ -146,8 +146,11 @@ cd "$ROOT"
 # If a guard regresses, a granted npx command (npx playwright ...) must not be able to fetch
 # packages from the registry.
 export NPM_CONFIG_OFFLINE=true
-# The cases run `claude -p`, which anthology reads as an embedded host and sends no routing
-# guide to; the cases check the guide, so they ask for the full session start.
+# `claude -p` reads as an embedded host to anthology, which sends it no routing guide; the
+# cases that check the guide ask for the full session start. The smokes get ANTHOLOGY_HOST_MODE
+# from their own environment (anthology-dev's build_env); the eval cases get it from the
+# eval-seed.sh wrapper, because `plugin eval` passes its children only EVAL_* variables from this
+# shell. The export stays: a test pins it.
 export ANTHOLOGY_HOST_MODE=full
 BASELINE=evals/baseline.json
 

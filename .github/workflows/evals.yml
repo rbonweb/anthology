@@ -15,6 +15,11 @@ on:
         required: false
         default: "20"
         type: string
+      smoke_budget_usd:
+        description: Ceiling for all smokes together, in USD (the model smokes spend most of it)
+        required: false
+        default: "20"
+        type: string
 
 permissions: {}
 
@@ -75,6 +80,7 @@ jobs:
           # Optional: an Anthropic-compatible endpoint. Exported below only when the secret is set.
           ANTHROPIC_BASE_URL_SECRET: ${{ secrets.ANTHROPIC_BASE_URL }}
           MAX_COST_USD: ${{ inputs.max_cost_usd || '20' }}
+          SMOKE_BUDGET_USD: ${{ inputs.smoke_budget_usd || '20' }}
           CLAUDE_BIN: ci/claude-code/node_modules/.bin/claude
           DISABLE_AUTOUPDATER: "1"
           # A granted npx command (guard cases) must not fetch packages if a guard regresses.
@@ -86,7 +92,7 @@ jobs:
         run: |
           if [ -n "$ANTHROPIC_BASE_URL_SECRET" ]; then export ANTHROPIC_BASE_URL="$ANTHROPIC_BASE_URL_SECRET"; fi
           unset ANTHROPIC_BASE_URL_SECRET
-          ci/jobs/evals.sh --ci --max-cost-usd "$MAX_COST_USD"
+          ci/jobs/evals.sh --ci --max-cost-usd "$MAX_COST_USD" --smoke-total-budget-usd "$SMOKE_BUDGET_USD"
       - name: Upload the results
         if: always() && steps.key.outputs.present == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

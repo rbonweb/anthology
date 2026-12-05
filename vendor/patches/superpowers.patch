@@ -232,6 +232,26 @@
  
  Prefer anthology-superpowers:subagent-driven-development when your human partner
  wants a review gate on every task, or when the plan is long enough that
+@@ -83,7 +83,7 @@
+     "Setup: worktree, workspace + ledger, read plan + spec, pre-flight scan" [shape=box];
+     "More tasks remain?" [shape=diamond];
+     "Final whole-branch review (fresh reviewer if you have one)" [shape=box];
+-    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger" [shape=box];
++    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger" [shape=box];
+     "Final review clean: delete this plan's workspace" [shape=box];
+     "Use anthology-superpowers:finishing-a-development-branch" [shape=box style=filled fillcolor=lightgreen];
+ 
+@@ -99,8 +99,8 @@
+     "task-done: run tests, ledger the result; mark todo complete" -> "More tasks remain?";
+     "More tasks remain?" -> "task-start: brief + BASE; read the brief" [label="yes"];
+     "More tasks remain?" -> "Final whole-branch review (fresh reviewer if you have one)" [label="no"];
+-    "Final whole-branch review (fresh reviewer if you have one)" -> "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger";
+-    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger" -> "Final review clean: delete this plan's workspace";
++    "Final whole-branch review (fresh reviewer if you have one)" -> "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger";
++    "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green covering tests; Minor → ledger" -> "Final review clean: delete this plan's workspace";
+     "Final review clean: delete this plan's workspace" -> "Use anthology-superpowers:finishing-a-development-branch";
+ }
+ ```
 @@ -239,8 +239,9 @@
  by its absolute path, from the working tree you're executing in (MERGE_BASE = the commit the branch started from, e.g.
  `git merge-base main HEAD`) and review from the file it prints.
@@ -255,6 +275,26 @@
  skip it, and do not replace it with your own read of the diff.
  
  **Without a subagent tool:** read code-reviewer.md and perform that review
+@@ -279,12 +280,13 @@
+ Fix the Critical and Important findings yourself — you are the
+ implementer here — in ONE pass. Each fix is verified by TDD, not by a
+ second reviewer: write the test that reproduces the finding, watch it
+-fail, make it pass, then run the whole suite. Record each in the ledger as
+-`Final: fixed <finding> — <test name> RED→GREEN, suite <N>/<N>`. A fix
+-without a test that failed first is not verified; a suite that is not
+-green after the pass means the pass is not over. Do not dispatch a
+-re-review: it would re-read a diff whose covering tests already answer
+-"addressed" and whose suite run already answers "broke nothing".
++fail, make it pass, then run the tests that cover the fix (the whole suite
++only when the project has no CI; with CI, CI runs it). Record each in the
++ledger as `Final: fixed <finding> — <test name> RED→GREEN, covering tests
++<N>/<N>`. A fix without a test that failed first is not verified; a covering
++run that is not green after the pass means the pass is not over. Do not
++dispatch a re-review: it would re-read a diff whose covering tests already
++answer "addressed" and "broke nothing".
+ 
+ A finding you decide not to fix is a ruling — `Final: Ruling: <finding> —
+ <why the code stands> — <cost if wrong>` — and reaches your human partner
 --- a/skills/requesting-code-review/code-reviewer.md
 +++ b/skills/requesting-code-review/code-reviewer.md
 @@ -51,14 +51,15 @@
@@ -282,7 +322,7 @@
  
 --- a/skills/subagent-driven-development/SKILL.md
 +++ b/skills/subagent-driven-development/SKILL.md
-@@ -135,44 +135,49 @@
+@@ -135,44 +135,50 @@
  
  Before dispatching Task 1, read [references/preflight.md](references/preflight.md)
  and run the conflict scan it describes. Its table and rulings go in the
@@ -312,14 +352,15 @@
 -the implementer that got stuck.
 +Use the least powerful model that can do each role well, to conserve cost and increase speed. Raise effort before switching model, and never run a Haiku agent at low effort: it skips verification.
 +
-+**Sonnet:** implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review. Haiku only as a measured pilot for small schema or proto tasks, one dispatch. When the plan text contains the complete code, the implementation is transcription plus testing, and a review still follows.
++**Sonnet:** implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review. Haiku only as a measured pilot for small schema or proto tasks, one dispatch; record each result in the plan's ledger. When the plan text contains the complete code, the implementation is transcription plus testing, and a review still follows.
 +
 +**Haiku:** lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files.
 +
 +**Research, architecture, planning**: Sonnet; Opus only when the problem is large or open.
 +
-+**Reviews:** first reviews run on Sonnet; no second review without a fix in
-+between. Opus only for the final review of a large or security-critical
++**Reviews:** first reviews run on Sonnet; no second review of a task without a
++fix in between (the final whole-branch review is not a second review of a
++task). Opus only for the final review of a large or security-critical
 +branch.
 +
 +**Plan task model:** pass the task's `Model:` line from the plan as the
@@ -332,9 +373,9 @@
 +the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
 +implementer that got stuck.
 +
-+**Fix rounds:** the agent's own model; a fresh Haiku dispatch only in rounds
-+1-3 for 1-2 files and at most 2 findings, given the review findings as a file
-+path. Any other fix round resumes the original agent and keeps its model.
++**Fix rounds:** resume the original agent on its model; a fresh Haiku dispatch
++only in rounds 1-3 for 1-2 files and at most 2 findings, given the review
++findings as a file path.
 +
 +**Haiku briefs:** self-contained; require "run a real check before reporting
 +done"; never low effort. Keep Haiku prompts under 100K tokens.
@@ -361,7 +402,7 @@
  
  ## The Task Loop
  
-@@ -217,22 +222,31 @@
+@@ -217,22 +223,36 @@
    (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
    the dispatch prompt. The implementer writes the full report there and
    returns only status, commits, a one-line test summary, and concerns.
@@ -389,16 +430,21 @@
 -- Record the implementer's agent identity from the dispatch result —
 -  fix-loop rounds 1-3 resume this agent.
 -- Never dispatch multiple implementation subagents in parallel (conflicts).
-+- Record the implementer's agent identity from the dispatch result — any
-+  other fix round resumes this agent, except a rounds 1-3 fix of 1-2 files
++- Record the implementer's agent identity from the dispatch result — fix
++  rounds resume this agent on its model, except a rounds 1-3 fix of 1-2 files
 +  and at most 2 findings, which is a fresh Haiku dispatch
 +  (references/fix-loop.md).
 +- Tasks whose files are disjoint and whose inputs exist are dispatched
 +  together, in one message, each in its own worktree; dispatch the rest as
 +  their inputs merge. Serial order is for tasks that share a file or consume
-+  another task's output, and the ledger names each such pair; a task with
-+  more than about 15 edits is split across 2-4 agents with disjoint files.
-+  Never two implementation subagents on one working tree (conflicts).
++  another task's output, unless that output is a published interface (start
++  early); the ledger names each such pair. Never two implementation
++  subagents on one working tree (conflicts).
++- A task touching more than about 15 files is split across 2-4 agents by
++  disjoint file slices. One sub-brief per slice; the slices run in parallel,
++  each in its own worktree; merge the slices into one task branch in slice
++  order; one review package covers the merged range (BASE to the merged
++  HEAD); the ledger gets one line per slice and then the task line.
  
  Template: [implementer-prompt.md](implementer-prompt.md)
  
@@ -416,21 +462,23 @@
    prompt: |
      You are implementing Task N: [task name]
  
-@@ -44,14 +45,25 @@
+@@ -44,14 +45,27 @@
      **While you work:** If you encounter something unexpected or unclear, **ask questions**.
      It's always OK to pause and clarify. Don't guess or make assumptions.
  
 -    While iterating, run the focused test for what you're changing; run the
 -    full suite once before committing, not after every edit.
-+    While iterating, run only the tests (and linter) for what you're changing,
-+    never the full suite repeatedly; the full suite runs once at the final go
-+    (usually CI on the PR).
++    While iterating, run only the tests (and linter) for what you're changing.
++    If the project has CI, never run the full suite: CI runs it. With no CI,
++    run the full suite once, at the end, before your report.
  
 -    ## You Do Not Dispatch Subagents
 +    If you slow down or skip a machine or service because it is busy, re-check
 +    after 5-10 minutes and go back to full speed; a momentary limit is never a
-+    standing rule. After using containers, remove your own containers,
-+    per-run volumes and images built only for this worktree; keep pulled base
++    standing rule. Keep one named container and one dependency volume per
++    worktree for the whole task and run commands with `docker exec`. When the
++    task ends, before your report, remove your own container, volume and
++    images built only for this worktree; keep pulled base
 +    images and shared caches, because they are reused; never touch other
 +    projects' or stop Docker.
  
@@ -475,13 +523,14 @@
  
 --- a/skills/subagent-driven-development/references/final-review.md
 +++ b/skills/subagent-driven-development/references/final-review.md
-@@ -9,7 +9,8 @@
+@@ -9,7 +9,9 @@
  branch started from, e.g. `git merge-base main HEAD`) and include the
  printed path in the final review dispatch, so the final reviewer reads
  one file instead of re-deriving the branch diff with git commands. Dispatch
 -on the most capable available model (see SKILL.md's Model Selection), using
 +on Sonnet, or Opus only for a large or security-critical branch (see SKILL.md's
-+Model Selection), using
++Model Selection; where the harness rewrites an Opus dispatch, put
++`[keep model]` in the reviewer's description), using
  anthology-superpowers:requesting-code-review's
  [code-reviewer.md](../../requesting-code-review/code-reviewer.md). Point it at
  the ledger's deferred-minor and parked lines so it can triage which must be
@@ -626,8 +675,8 @@
 +| Work | Model |
 +|---|---|
 +| Implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review | sonnet |
-+| A small schema or proto task with an exact spec and a runnable test | sonnet; haiku only as a measured pilot for small schema or proto tasks, one dispatch; escalation triggers below |
-+| A fix round | the agent's own model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings |
++| A small schema or proto task with an exact spec and a runnable test | sonnet; haiku only as a measured pilot for small schema or proto tasks, one dispatch; record each result in the plan's ledger; escalation triggers below |
++| A fix round | resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings |
 +| Lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files | haiku |
 +| Research, architecture, planning | sonnet; opus only when the problem is large or open |
 +

@@ -354,6 +354,52 @@ fn prepare_evals_builds_a_seeded_workspace_whose_session_start_installs_the_bina
     );
 }
 
+/// `claude plugin eval` hands its children only EVAL_* variables, so the `ANTHOLOGY_HOST_MODE` that
+/// scripts/run-evals.sh exports never reaches a SessionStart hook; an unattended session then reads
+/// as an embedded host and gets no routing guide (the guide-present and guide-main-only cases failed
+/// on it). The wrapper every SessionStart hook runs through must supply the variable itself, over
+/// any value the hook would otherwise inherit.
+#[test]
+fn eval_seed_wrapper_asks_the_hook_for_the_full_session_start() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dir = tmp.path().join("eval-seed");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let wrapper = dir.join("eval-seed.sh");
+    write_text(&wrapper, evals_ws::EVAL_SEED_SH).expect("wrapper");
+    let probe = tmp.path().join("probe.sh");
+    write_text(
+        &probe,
+        "printf 'mode=%s' \"${ANTHOLOGY_HOST_MODE-unset}\"\n",
+    )
+    .expect("probe");
+    let base = EnvMap::from([
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        (
+            "HOME".to_string(),
+            tmp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("CLAUDE_CODE_ENTRYPOINT".to_string(), "sdk-cli".to_string()),
+        ("CLAUDE_CODE_SESSION_ATTENDED".to_string(), "0".to_string()),
+    ]);
+    let argv = vec![
+        "/bin/sh".to_string(),
+        wrapper.to_string_lossy().into_owned(),
+        probe.to_string_lossy().into_owned(),
+    ];
+    for inherited in [None, Some("")] {
+        let mut env = base.clone();
+        if let Some(v) = inherited {
+            env.insert("ANTHOLOGY_HOST_MODE".to_string(), v.to_string());
+        }
+        let p = run_process(&argv, tmp.path(), &env, 30, None);
+        assert_eq!(
+            (p.code, p.out.as_str()),
+            (0, "mode=full"),
+            "{inherited:?}: {p:?}"
+        );
+    }
+}
+
 #[test]
 fn approve_records_the_key_and_the_union_lines() {
     let tmp = tempfile::tempdir().expect("tmp");
