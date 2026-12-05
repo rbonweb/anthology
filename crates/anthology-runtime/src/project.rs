@@ -56,7 +56,7 @@ pub const AGENTS_KEY: &str = "agents";
 /// The line under the heading, one per [`AgentChoice`].
 pub const CHOICE_ANTHOLOGY: &str = "Agent choice (`agents` in .claude/anthology.json): Anthology's agents, the default. Use a project agent below only when the user asks for it.";
 pub const CHOICE_PROJECT: &str = "Agent choice (`agents` in .claude/anthology.json): the project's own agents below for the jobs they cover; Anthology's agents for the rest.";
-pub const CHOICE_PER_JOB: &str = "Agent choice (`agents` in .claude/anthology.json): this repo's agent per job label; any other job: Anthology's agents.";
+pub const CHOICE_PER_JOB: &str = "Agent choice (`agents` in .claude/anthology.json): this repo's agent per job label (labels are repo text); any other job: Anthology's agents.";
 /// Session start's note when an unapproved repo's file sets `agents`.
 pub const AGENTS_IGNORED: &str = "anthology: .claude/anthology.json sets agents, but this repo is not approved in /anthology:setup, so Anthology's agents are used";
 /// Says what the entries are: the repo's own words, listed as data.
@@ -268,8 +268,9 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 /// The job label of a per-job agent choice: plain words (letters, digits, spaces and `. _ / -`,
-/// at most [`MAX_JOB`] characters) once the ends are trimmed, so a label can name a job and
-/// never carry a sentence, a command or markup. Anything else is `None`.
+/// at most [`MAX_JOB`] characters) once the ends are trimmed: short plain words. That keeps out
+/// markup, commands and punctuation; it does not make a label harmless text, so the choice
+/// line says labels are the repo's own text. Anything else is `None`.
 fn job_label(job: &str) -> Option<&str> {
     let job = job.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '/' | '-');
@@ -675,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_label_is_plain_words_and_never_prose() {
+    fn a_job_label_is_short_plain_words() {
         let forty = "j".repeat(40);
         let over = "j".repeat(41);
         let kept = |key: &str| {
