@@ -43,7 +43,7 @@ The helper has no caps. No budget, turn limit or cost limit of Anthology's own s
 
 [`anthology helper report`](#the-record-and-the-report) shows the spend.
 
-When a provider refuses a connection, the helper marks that connection failed and records the reason. A refusal is "Credit balance is too low", a 401, 402 or 403, "Model access is disabled", or a quota error. The same job then goes to the next enabled connection. A failed connection is skipped on later jobs until `anthology helper connections check` passes.
+When a provider refuses a connection, the helper marks that connection failed and records the reason. A refusal is "Credit balance is too low" or a 402 (both count as credit), a 401 (a key problem), a 403 or "Model access is disabled" (an access problem), or a quota error. The same job then goes to the next enabled connection. A failed connection is skipped on later jobs until `anthology helper connections check` passes.
 
 When every connection has failed on credit or quota, the job ends as `quota` with reason `credit`, and nothing is committed. When a key or its model access was refused (401, 403 or "Model access is disabled") and no other connection could run the job, it ends as `unavailable`. For a `default` job, the command then tries the `bulk` role once if you set one.
 
@@ -140,6 +140,7 @@ The helper is off until you turn it on for a repo.
 - Everything the worker reads goes to OpenCode, then to the provider of the model you chose: the files in the job's scope, the spec file, any `--input` files, the failure text of a failed test run, and the results of any MCP tool the job calls. For `console` roles, that provider is Anthropic, under your own key and its terms.
 - `anthology helper connections check` and setup's `--check` also send your key and a one-word test message.
 - An MCP server that a job names is called with your own sign-in, as it is in your sessions.
+- Filter drivers you configured in git yourself, such as Git LFS, still apply to files a job writes, because git runs them when it stages or checks the files.
 - The record and the report stay on your machine. Anthology sends no telemetry.
 
 Test commands run in a container that mounts only the job folder and holds no credential.
