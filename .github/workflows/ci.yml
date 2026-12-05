@@ -52,6 +52,9 @@ jobs:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           # The dedicated runner is used only when this is `dedicated` (docs/ci-runners.md).
           SWITCH: ${{ vars.ANTHOLOGY_CI_RUNNER }}
+          # Dependabot's pull requests stay on GitHub-hosted runners.
+          ACTOR: ${{ github.actor }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: ci/jobs/route.sh >>"$GITHUB_OUTPUT"
 
   vendor-check:

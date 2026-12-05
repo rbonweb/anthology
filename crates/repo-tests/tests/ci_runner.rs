@@ -72,12 +72,27 @@ fn workflows() -> Vec<String> {
 
 /// The `runner=` line `route.sh` writes for these inputs.
 fn route(event: &str, repository: &str, head: &str, switch: &str) -> String {
+    route_by(event, repository, head, switch, "someone", "someone")
+}
+
+/// The same, for a run started by `actor` (github.actor) of a pull request written by `author`
+/// (github.event.pull_request.user.login, empty for any other event).
+fn route_by(
+    event: &str,
+    repository: &str,
+    head: &str,
+    switch: &str,
+    actor: &str,
+    author: &str,
+) -> String {
     let out = Command::new("sh")
         .arg(repo::path(ROUTE))
         .env("EVENT_NAME", event)
         .env("REPOSITORY", repository)
         .env("HEAD_REPOSITORY", head)
         .env("SWITCH", switch)
+        .env("ACTOR", actor)
+        .env("PR_AUTHOR", author)
         .output()
         .expect("sh ran");
     assert!(out.status.success(), "{out:?}");
@@ -182,6 +197,39 @@ fn the_default_is_github_and_only_the_word_dedicated_turns_the_runner_on() {
 }
 
 #[test]
+fn a_dependabot_pull_request_stays_on_github() {
+    // Dependabot opens its pull requests from a branch of this repository, but what they run is
+    // a new version of a dependency that nobody here has read: build scripts and tests of other
+    // people's code. They are hosted, whoever re-runs them.
+    const BOT: &str = "dependabot[bot]";
+    for (actor, author) in [
+        (BOT, BOT),
+        // A maintainer re-runs the checks: the author is still the bot.
+        ("someone", BOT),
+        // The bot starts a run on a pull request that is not its own.
+        (BOT, "someone"),
+        (BOT, ""),
+    ] {
+        assert_eq!(
+            route_by("pull_request", REPOSITORY, REPOSITORY, ON, actor, author),
+            HOSTED_JSON,
+            "{actor} {author}"
+        );
+    }
+    // The bot's push (it makes none today) is hosted too.
+    assert_eq!(route_by("push", REPOSITORY, "", ON, BOT, ""), HOSTED_JSON);
+    // A person's pull request and push still go to the runner.
+    assert_eq!(
+        route_by("pull_request", REPOSITORY, REPOSITORY, ON, "me", "me"),
+        DEDICATED_JSON
+    );
+    assert_eq!(
+        route_by("push", REPOSITORY, "", ON, "me", ""),
+        DEDICATED_JSON
+    );
+}
+
+#[test]
 fn route_needs_its_inputs() {
     let out = Command::new("sh")
         .arg(repo::path(ROUTE))
@@ -222,6 +270,8 @@ fn the_route_job_is_a_hosted_job_that_reads_the_event_by_env() {
             "${{ github.event.pull_request.head.repo.full_name }}",
         ),
         ("SWITCH", "${{ vars.ANTHOLOGY_CI_RUNNER }}"),
+        ("ACTOR", "${{ github.actor }}"),
+        ("PR_AUTHOR", "${{ github.event.pull_request.user.login }}"),
     ] {
         assert_eq!(text(&step["env"], key), value, "{key}");
     }
