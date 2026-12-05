@@ -49,13 +49,14 @@ const PUBLIC_DOCS: [&str; 4] = [
 ];
 
 /// The pages the README links under Documentation: the detail the README leaves out.
-const DOC_PAGES: [&str; 11] = [
+const DOC_PAGES: [&str; 12] = [
     "docs/agents.md",
     "docs/atl.md",
     "docs/binary.md",
     "docs/board.md",
     "docs/check-repo.md",
     "docs/guardrails.md",
+    "docs/helper.md",
     "docs/memory.md",
     "docs/mods.md",
     "docs/setup.md",
@@ -469,6 +470,32 @@ mod readme_test {
     #[test]
     fn test_codeowners_example_is_a_placeholder() {
         assert!(repo::read("docs/memory.md").contains("@your-org/reviewers"));
+    }
+
+    /// The helper's disclaimer is word for word on the front page and on the helper page.
+    #[test]
+    fn the_disclaimer_is_in_the_readme_and_the_helper_page() {
+        const DISCLAIMER: &str = "Anthology's authors take no responsibility for them.";
+        let mut failures = Vec::new();
+        for doc in ["README.md", "docs/helper.md"] {
+            if !repo::read(doc).contains(DISCLAIMER) {
+                failures.push(format!("{doc} lacks the helper disclaimer"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// The key responsibility line is word for word in both places.
+    #[test]
+    fn the_key_responsibility_line_is_in_both() {
+        const KEY_LINE: &str = "You are responsible for your own OpenCode key and the Anthropic key you attach to it in OpenCode Console, and for the terms of both.";
+        let mut failures = Vec::new();
+        for doc in ["README.md", "docs/helper.md"] {
+            if !repo::read(doc).contains(KEY_LINE) {
+                failures.push(format!("{doc} lacks the key responsibility line"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }
 
