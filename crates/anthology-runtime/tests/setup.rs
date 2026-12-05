@@ -2776,7 +2776,10 @@ mod project_rules_test {
         let files = at(pr, &["files"]).as_array().unwrap();
         assert_eq!(files, &[Value::Str("CLAUDE.md".into())]);
         assert_eq!(at(pr, &["rules"]), &Value::Null);
-        assert_eq!(text_at(pr, &["default_path"]), ".claude/anthology/project-rules.md");
+        assert_eq!(
+            text_at(pr, &["default_path"]),
+            ".claude/anthology/project-rules.md"
+        );
         assert_eq!(text_at(pr, &["agents"]), "anthology");
     }
 
@@ -2820,7 +2823,14 @@ mod project_rules_test {
         let (code, v, err) = apply_main(
             &f,
             &repo,
-            &["--rules", "docs/overrides.md", "--rules", "CLAUDE.local.md", "--agents", "project"],
+            &[
+                "--rules",
+                "docs/overrides.md",
+                "--rules",
+                "CLAUDE.local.md",
+                "--agents",
+                "project",
+            ],
         );
         assert_eq!((code, err.as_str()), (0, ""), "{v:?}");
         assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));

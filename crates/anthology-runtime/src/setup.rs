@@ -1446,7 +1446,12 @@ fn project_rules_preview(root: &Path) -> Value {
     let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let files: Vec<String> = project_rules::rules_files(root)
         .iter()
-        .filter_map(|f| f.strip_prefix(&canonical).ok()?.to_str().map(str::to_string))
+        .filter_map(|f| {
+            f.strip_prefix(&canonical)
+                .ok()?
+                .to_str()
+                .map(str::to_string)
+        })
         .collect();
     let rules = match project::config(root)
         .as_ref()
