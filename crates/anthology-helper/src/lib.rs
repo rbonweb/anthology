@@ -19,7 +19,10 @@
 //! - [`status`]: which connections are marked failed (`connections-state.json`).
 #![deny(unsafe_code)]
 
+pub mod attempt;
 pub mod config;
+pub mod engine;
+pub mod failover;
 pub mod filter;
 pub mod keyfile;
 pub mod mcp;
@@ -30,3 +33,4 @@ pub mod scripts;
 pub mod spend;
 pub mod status;
 pub mod store;
+pub mod stream;
