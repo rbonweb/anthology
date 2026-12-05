@@ -10,11 +10,9 @@ use std::process::{Command, Stdio};
 use anthology_core::Env;
 use anthology_helper::config::{self, Connection};
 use anthology_pycompat::json::{self, Value};
-use anthology_testkit::http::{Route, TestServer};
 
 const BIN: &str = env!("CARGO_BIN_EXE_anthology");
 const KEY: &str = "test-key-not-real-0123456789";
-const MESSAGES: &str = "/inference/anthropic/v1/messages";
 const NO_LISTING: &str =
     "Console lists no connections; type the provider ids from the Console page";
 
@@ -50,7 +48,8 @@ impl Sandbox {
         self.dir.path()
     }
 
-    fn run(&self, args: &[&str], console: Option<&str>) -> (i32, Value) {
+    /// The exit code, stdout and stderr of one run.
+    fn run_raw(&self, args: &[&str], console: Option<&str>) -> (i32, String, String) {
         let mut cmd = Command::new(BIN);
         cmd.arg("helper")
             .arg("connections")
@@ -64,11 +63,25 @@ impl Sandbox {
             cmd.env("ANTHOLOGY_HELPER_TEST_CONSOLE", url);
         }
         let out = cmd.output().expect("run anthology");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        (
+            out.status.code().expect("exit code"),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn run(&self, args: &[&str], console: Option<&str>) -> (i32, Value) {
+        let (code, stdout, stderr) = self.run_raw(args, console);
         let doc = json::loads(&stdout)
             .unwrap_or_else(|_| panic!("stdout is not JSON: {stdout:?} (stderr: {stderr})"));
-        (out.status.code().expect("exit code"), doc)
+        (code, doc)
+    }
+
+    /// The text of a file in the helper's state folder.
+    #[cfg(debug_assertions)]
+    fn state(&self, name: &str) -> String {
+        let path = self.home().join(".claude/anthology/helper").join(name);
+        std::fs::read_to_string(&path).unwrap_or_default()
     }
 
     fn ids(&self) -> Vec<(String, bool)> {
@@ -207,103 +220,11 @@ fn a_missing_config_or_bad_arguments_fail_with_json() {
     assert_eq!(sb.ids(), [("a".into(), true)]);
 }
 
-fn failed_of<'a>(doc: &'a Value, id: &str) -> &'a Value {
-    let c = listed(doc)
-        .iter()
-        .find(|c| str_of(c, "id") == id)
-        .unwrap_or_else(|| panic!("{id} not listed"));
-    field(c, "failed")
-}
-
-#[test]
-fn check_marks_and_clears() {
-    let sb = Sandbox::new(vec![conn("a", true), conn("b", true), conn("off", false)]);
-    let server = TestServer::http();
-    let console = server.url("/inference/anthropic");
-    server.route(
-        MESSAGES,
-        Route::with_status(
-            401,
-            br#"{"type":"error","error":{"type":"authentication_error","message":"Invalid credential"}}"#,
-        ),
-    );
-
-    // A refusal marks every enabled connection, in config order; the disabled one is not asked.
-    let (code, doc) = sb.run(&["check"], Some(&console));
-    assert_eq!(code, 0, "{doc:?}");
-    let results = field(&doc, "results").as_array().expect("results");
-    let order: Vec<String> = results.iter().map(|r| str_of(r, "id")).collect();
-    assert_eq!(order, ["a", "b"]);
-    assert!(results.iter().all(|r| !bool_of(r, "ok")), "{doc:?}");
-    assert_eq!(server.requests().len(), 2);
-    let reason = str_of(&results[0], "reason");
-    assert!(reason.starts_with("auth"), "{reason}");
-    assert!(!reason.contains(KEY));
-
-    let (_, doc) = sb.run(&["list"], None);
-    for id in ["a", "b"] {
-        let failed = failed_of(&doc, id);
-        assert_eq!(str_of(failed, "reason"), reason, "{id}");
-        assert!(field(failed, "ts").as_i64().is_some_and(|t| t > 0));
-    }
-    assert!(failed_of(&doc, "off").is_null());
-
-    // A pass on one named connection clears only its mark.
-    server.route(MESSAGES, Route::ok(br#"{"type":"message","content":[]}"#));
-    let (code, doc) = sb.run(&["check", "a"], Some(&console));
-    assert_eq!(code, 0, "{doc:?}");
-    assert_eq!(field(&doc, "results").as_array().expect("results").len(), 1);
-    let (_, doc) = sb.run(&["list"], None);
-    assert!(failed_of(&doc, "a").is_null());
-    assert!(!failed_of(&doc, "b").is_null());
-
-    // A full check clears the rest.
-    let (code, doc) = sb.run(&["check"], Some(&console));
-    assert_eq!(code, 0, "{doc:?}");
-    let (_, doc) = sb.run(&["list"], None);
-    assert!(failed_of(&doc, "b").is_null());
-
-    // An id that is not listed is refused.
-    let (code, doc) = sb.run(&["check", "nope"], Some(&console));
-    assert_eq!(code, 1, "{doc:?}");
-}
-
-#[test]
-fn checks_run_at_the_same_time_and_report_in_config_order() {
-    let ids = ["d", "c", "b", "a"];
-    let sb = Sandbox::new(ids.iter().map(|id| conn(id, true)).collect());
-    let server = TestServer::http();
-    // Each reply takes about 1.5 s (5 bytes, 300 ms before each); one after another the four
-    // would take 6 s.
-    server.route(
-        MESSAGES,
-        Route::ok(b"{\"a\":").slow(1, std::time::Duration::from_millis(300)),
-    );
-    let started = std::time::Instant::now();
-    let (code, doc) = sb.run(&["check"], Some(&server.url("/inference/anthropic")));
-    let took = started.elapsed();
-    assert_eq!(code, 0, "{doc:?}");
-    assert!(
-        took.as_secs_f64() < 4.0,
-        "the checks ran one after another: {took:?}"
-    );
-    let results = field(&doc, "results").as_array().expect("results");
-    let order: Vec<String> = results.iter().map(|r| str_of(r, "id")).collect();
-    assert_eq!(order, ids);
-}
-
-#[test]
-fn check_without_a_key_file_fails_and_names_no_key() {
-    let sb = Sandbox::new(vec![conn("a", true)]);
-    std::fs::remove_file(sb.home().join(".config/anthology-helper/test.env")).expect("rm");
-    let (code, doc) = sb.run(&["check"], Some("http://127.0.0.1:9"));
-    assert_eq!(code, 1, "{doc:?}");
-    assert!(str_of(&doc, "error").contains("key file"), "{doc:?}");
-}
-
 #[test]
 fn discover_reports_that_the_console_lists_no_connections_and_changes_nothing() {
     let sb = Sandbox::new(vec![conn("a", true)]);
+    // It does not read the key file, so it answers the same with no key file at all.
+    std::fs::remove_file(sb.home().join(".config/anthology-helper/test.env")).expect("rm");
     for args in [&["discover"][..], &["discover", "--add"]] {
         let (code, doc) = sb.run(args, None);
         assert_eq!(code, 1, "{args:?}: {doc:?}");
@@ -311,4 +232,255 @@ fn discover_reports_that_the_console_lists_no_connections_and_changes_nothing() 
         assert_eq!(str_of(&doc, "error"), NO_LISTING);
     }
     assert_eq!(sb.ids(), [("a".into(), true)]);
+}
+
+#[test]
+fn changes_made_at_the_same_time_lose_nothing() {
+    let sb = Sandbox::new(vec![conn("a", true)]);
+    let ids: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+    std::thread::scope(|scope| {
+        for id in &ids {
+            let sb = &sb;
+            scope.spawn(move || {
+                let (code, doc) = sb.run(&["add", id, "--label", id], None);
+                assert_eq!(code, 0, "{doc:?}");
+            });
+        }
+    });
+    let mut got: Vec<String> = ids_only(&sb);
+    assert_eq!(got.remove(0), "a");
+    got.sort();
+    assert_eq!(got, ids);
+}
+
+/// The tests below send the fake key to a fake console through
+/// `ANTHOLOGY_HELPER_TEST_CONSOLE`, which only a debug build reads. A release build would send
+/// the key to the real console, so these tests do not exist there.
+#[cfg(debug_assertions)]
+mod fake_console {
+    use super::*;
+    use anthology_testkit::http::{Route, TestServer};
+
+    const MESSAGES: &str = "/inference/anthropic/v1/messages";
+
+    /// The timing bounds grow by `ANTHOLOGY_PERF_FACTOR`, a whole number of at least 1.
+    fn perf_factor() -> u64 {
+        std::env::var("ANTHOLOGY_PERF_FACTOR")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or(1)
+    }
+
+    fn failed_of<'a>(doc: &'a Value, id: &str) -> &'a Value {
+        let c = listed(doc)
+            .iter()
+            .find(|c| str_of(c, "id") == id)
+            .unwrap_or_else(|| panic!("{id} not listed"));
+        field(c, "failed")
+    }
+
+    #[test]
+    fn check_marks_and_clears() {
+        let sb = Sandbox::new(vec![conn("a", true), conn("b", true), conn("off", false)]);
+        let server = TestServer::http();
+        let console = server.url("/inference/anthropic");
+        server.route(
+        MESSAGES,
+        Route::with_status(
+            401,
+            br#"{"type":"error","error":{"type":"authentication_error","message":"Invalid credential"}}"#,
+        ),
+    );
+
+        // A refusal marks every enabled connection, in config order; the disabled one is not asked.
+        let (code, doc) = sb.run(&["check"], Some(&console));
+        assert_eq!(code, 0, "{doc:?}");
+        let results = field(&doc, "results").as_array().expect("results");
+        let order: Vec<String> = results.iter().map(|r| str_of(r, "id")).collect();
+        assert_eq!(order, ["a", "b"]);
+        assert!(results.iter().all(|r| !bool_of(r, "ok")), "{doc:?}");
+        assert_eq!(server.requests().len(), 2);
+        // The row carries the word and the server's detail; the stored mark is the bare word.
+        assert_eq!(str_of(&results[0], "reason"), "auth");
+        assert!(str_of(&results[0], "detail").contains("401"), "{doc:?}");
+
+        let (_, doc) = sb.run(&["list"], None);
+        for id in ["a", "b"] {
+            let failed = failed_of(&doc, id);
+            assert_eq!(str_of(failed, "reason"), "auth", "{id}");
+            assert!(field(failed, "ts").as_i64().is_some_and(|t| t > 0));
+        }
+        assert!(failed_of(&doc, "off").is_null());
+
+        // A pass on one named connection clears only its mark.
+        server.route(MESSAGES, Route::ok(br#"{"type":"message","content":[]}"#));
+        let (code, doc) = sb.run(&["check", "a"], Some(&console));
+        assert_eq!(code, 0, "{doc:?}");
+        assert_eq!(field(&doc, "results").as_array().expect("results").len(), 1);
+        let (_, doc) = sb.run(&["list"], None);
+        assert!(failed_of(&doc, "a").is_null());
+        assert!(!failed_of(&doc, "b").is_null());
+
+        // A full check clears the rest.
+        let (code, doc) = sb.run(&["check"], Some(&console));
+        assert_eq!(code, 0, "{doc:?}");
+        let (_, doc) = sb.run(&["list"], None);
+        assert!(failed_of(&doc, "b").is_null());
+
+        // An id that is not listed is refused.
+        let (code, doc) = sb.run(&["check", "nope"], Some(&console));
+        assert_eq!(code, 1, "{doc:?}");
+    }
+
+    #[test]
+    fn checks_run_at_the_same_time_and_report_in_config_order() {
+        let ids = ["d", "c", "b", "a"];
+        let sb = Sandbox::new(ids.iter().map(|id| conn(id, true)).collect());
+        let server = TestServer::http();
+        // Each reply takes about 1.5 s (5 bytes, 300 ms before each); one after another the four
+        // would take 6 s. Both the delay and the bound grow with ANTHOLOGY_PERF_FACTOR, so a slow
+        // machine keeps the gap between parallel and one-by-one.
+        let factor = perf_factor();
+        server.route(
+            MESSAGES,
+            Route::ok(b"{\"a\":").slow(1, std::time::Duration::from_millis(300 * factor)),
+        );
+        let started = std::time::Instant::now();
+        let (code, doc) = sb.run(&["check"], Some(&server.url("/inference/anthropic")));
+        let took = started.elapsed();
+        assert_eq!(code, 0, "{doc:?}");
+        assert!(
+            took.as_secs_f64() < 4.0 * factor as f64,
+            "the checks ran one after another: {took:?}"
+        );
+        let results = field(&doc, "results").as_array().expect("results");
+        let order: Vec<String> = results.iter().map(|r| str_of(r, "id")).collect();
+        assert_eq!(order, ids);
+    }
+
+    #[test]
+    fn check_without_a_key_file_fails_and_names_no_key() {
+        let sb = Sandbox::new(vec![conn("a", true)]);
+        std::fs::remove_file(sb.home().join(".config/anthology-helper/test.env")).expect("rm");
+        let (code, doc) = sb.run(&["check"], Some("http://127.0.0.1:9"));
+        assert_eq!(code, 1, "{doc:?}");
+        assert!(str_of(&doc, "error").contains("key file"), "{doc:?}");
+    }
+
+    #[test]
+    fn a_down_result_leaves_the_marks_alone() {
+        let sb = Sandbox::new(vec![conn("a", true), conn("b", true)]);
+        let server = TestServer::http();
+        let console = server.url("/inference/anthropic");
+        let refused = br#"{"type":"error","error":{"type":"authentication_error","message":"Invalid credential"}}"#;
+        server.route(MESSAGES, Route::with_status(401, refused));
+        let (code, _) = sb.run(&["check", "a"], Some(&console));
+        assert_eq!(code, 0);
+        let before = sb.state("connections-state.json");
+        assert!(before.contains("auth"), "{before}");
+
+        // A 5xx is reported in the row, and the earlier mark is neither replaced nor cleared;
+        // the connection that had none gets none.
+        server.route(MESSAGES, Route::with_status(503, b"upstream is down"));
+        let (code, doc) = sb.run(&["check"], Some(&console));
+        assert_eq!(code, 0, "{doc:?}");
+        let results = field(&doc, "results").as_array().expect("results");
+        assert_eq!(results.len(), 2);
+        for row in results {
+            assert!(!bool_of(row, "ok"), "{doc:?}");
+            assert_eq!(str_of(row, "reason"), "down");
+            assert!(str_of(row, "detail").contains("503"), "{doc:?}");
+        }
+        assert_eq!(sb.state("connections-state.json"), before);
+        let (_, doc) = sb.run(&["list"], None);
+        assert_eq!(str_of(failed_of(&doc, "a"), "reason"), "auth");
+        assert!(failed_of(&doc, "b").is_null());
+
+        // A quota answer, unlike a down one, does set a mark (the bare word).
+        server.route(MESSAGES, Route::with_status(429, b"{}"));
+        let (code, _) = sb.run(&["check", "b"], Some(&console));
+        assert_eq!(code, 0);
+        let (_, doc) = sb.run(&["list"], None);
+        assert_eq!(str_of(failed_of(&doc, "b"), "reason"), "quota");
+    }
+
+    #[test]
+    fn the_key_never_leaves_the_check_even_when_the_server_echoes_it() {
+        let sb = Sandbox::new(vec![conn("a", true), conn("b", true)]);
+        let server = TestServer::http();
+        let echo = format!(
+            r#"{{"type":"error","error":{{"type":"authentication_error","message":"bad key {KEY} sent"}}}}"#
+        );
+        server.route(MESSAGES, Route::with_status(401, echo.as_bytes()));
+        let (code, stdout, stderr) =
+            sb.run_raw(&["check"], Some(&server.url("/inference/anthropic")));
+        assert_eq!(code, 0, "{stdout} {stderr}");
+        // The echo reached the program and came out replaced, so the absence below means
+        // something.
+        assert!(stdout.contains("[redacted]"), "{stdout}");
+        for (what, text) in [
+            ("stdout", stdout),
+            ("stderr", stderr),
+            ("connections-state.json", sb.state("connections-state.json")),
+            ("config.json", sb.state("config.json")),
+        ] {
+            assert!(!text.contains(KEY), "{what} holds the key");
+        }
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        for r in &requests {
+            assert_eq!(r.header("x-api-key"), Some(KEY));
+        }
+    }
+
+    #[test]
+    fn each_check_asks_for_its_own_provider_and_the_default_model() {
+        let sb = Sandbox::new(vec![conn("prov-a", true), conn("prov-b", true)]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let capture = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().expect("accept");
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                // The head and the body arrive within a few reads; stop once the JSON closes.
+                loop {
+                    let n = s.read(&mut buf).expect("read");
+                    raw.extend_from_slice(&buf[..n]);
+                    if n == 0 || raw.ends_with(b"}") {
+                        break;
+                    }
+                }
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .expect("write");
+                seen.push(String::from_utf8_lossy(&raw).into_owned());
+            }
+            seen
+        });
+        let console = format!("http://127.0.0.1:{port}/inference/anthropic");
+        let (code, doc) = sb.run(&["check"], Some(&console));
+        assert_eq!(code, 0, "{doc:?}");
+        let seen = capture.join().expect("capture thread");
+        for raw in &seen {
+            assert!(
+                raw.starts_with("POST /inference/anthropic/v1/messages HTTP/1.1"),
+                "{raw}"
+            );
+            assert!(
+                raw.to_ascii_lowercase()
+                    .contains(&format!("x-api-key: {KEY}")),
+                "{raw}"
+            );
+        }
+        for id in ["prov-a", "prov-b"] {
+            let want = format!(r#""model":"{id}/claude-haiku-5-5""#);
+            assert!(
+                seen.iter().any(|raw| raw.contains(&want)),
+                "{want}: {seen:?}"
+            );
+        }
+    }
 }
