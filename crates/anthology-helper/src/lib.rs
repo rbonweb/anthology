@@ -20,6 +20,7 @@ pub mod keyfile;
 pub mod mcp;
 pub mod pairing;
 pub mod record;
+pub mod scope;
 pub mod scripts;
 pub mod spend;
 pub mod status;
