@@ -23,6 +23,8 @@ A Haiku pilot gets one dispatch. Escalate to Sonnet when: a check fails twice, t
 
 Models are the aliases `opus`, `sonnet` and `haiku`, so agents follow new models automatically.
 
+The helper is an extra worker on top of the three roles above. When a repo turns it on, it runs clear-spec work that routing would give to Haiku, on your own OpenCode key or Go plan. The roster below does not change. See [Helper](helper.md).
+
 ## Agent models
 
 `CLAUDE_CODE_SUBAGENT_MODEL` makes every agent run on one model. It overrides the `model` of each roster agent and the model the main session passes per task, so the tiers above do not apply while it is set.
@@ -87,6 +89,7 @@ The main session may start any agent. A Sonnet or Opus agent (every roster agent
 | `/anthology:check-repo <path or URL>` | Checks a repo or git URL for malicious code before you open it. Reads files only and never runs the repo's code (see [Check a repo](check-repo.md)) |
 | `/anthology:skills list\|find\|inspect\|attach\|detach` | Lists, finds, inspects, attaches and detaches skill packs for this project. `attach` and `detach` run only for a pack you name (see [Skill packs](skill-packs.md)) |
 | `/anthology-status` | Opens a pane with the agents that run, the last few that finished and the permission prompts that wait for you (see [The status pane](mods.md#the-status-pane)) |
+| `anthology helper run\|connections\|setup\|report` | Runs a helper job (`run`, which the lead starts), manages the connections, sets up the roles and shows the spend and quality report (see [Helper](helper.md)) |
 
 These run only when you ask for them.
 
@@ -106,6 +109,7 @@ A repo can switch parts of this off for itself in `.claude/anthology.json` at th
 |---|---|
 | `routing_guide` | Session start leaves out the routing guide, this section and the project-map line below. Memory still loads, and a **safety floor** of guide lines stays: no attribution, tests and builds in containers, no host installs, literal-path deletes, the browser rule and no secrets in repo memory. |
 | `delegation` | The [strict-delegation mod](mods.md#strict-delegation) does nothing in this repo. It asks the installed `anthology switch delegation <folder>`, which applies the same approval rule; with no binary installed the mod stays on. |
+| `helper` | The helper is off unless you set this to `true`, which turns the [helper](helper.md) on in this repo. A missing key, `false` or a bad file all mean off. The switch counts only in an approved repo (see [The per-repo switch](helper.md#the-per-repo-switch)). |
 
 | Key | Value |
 |---|---|

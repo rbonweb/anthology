@@ -16,6 +16,7 @@ Three plugins. Installing `anthology` brings the other two with it.
   - Commits that carry only your name: no `Co-Authored-By` trailer and no "Generated with" line. See [Commit attribution](docs/guardrails.md#commits-carry-only-your-name).
   - A slop gate: an edit whose new text holds a known AI-writing or AI-design tell is refused, with the line and the phrase. See [The slop gate](docs/slop-gate.md).
   - Skill packs: attach a Claude Code skill plugin to one project, or detach it. `attach` shows what the pack brings and asks first when the pack needs your confirmation. See [Skill packs](docs/skill-packs.md).
+  - An optional helper, off until you turn it on for a repo: an extra worker for jobs that do not need Claude-level judgment, run on your own OpenCode key or Go plan. You choose the providers and models the helper uses. Their pricing, limits and data terms (including whether they keep or train on what you send) are between you and that provider. Anthology's authors take no responsibility for them. You are responsible for your own OpenCode key and the Anthropic key you attach to it in OpenCode Console, and for the terms of both. See [Helper](docs/helper.md).
   - The commands `/anthology:setup`, `/anthology:export`, `/anthology:import`, `/anthology:check-repo`, `/anthology:skills` and `/anthology-status`.
 - **`anthology-guardrails`** blocks what agents must not do: install or launch a browser on your machine, touch your Chrome profile, use any browser other than BrowserOS Neo, or write secrets into memory. See [Guardrails](docs/guardrails.md).
 - **`anthology-superpowers`** is the superpowers skills for the main session, renamed so they do not clash with the official copy.
@@ -78,6 +79,7 @@ See [Removing](docs/setup.md#removing) for what it keeps and what to delete by h
 
 - [Setup, updating and removing](docs/setup.md): what `/anthology:setup` changes, what happens at session start, project rules and the agent choice, replacing the official superpowers and design-skills.
 - [Agents, commands and working rules](docs/agents.md): model roles, the roster, the commands and host mode.
+- [Helper](docs/helper.md): the optional helper that runs jobs on your own OpenCode key or Go plan, with its setup, roles, quotas and per-repo switch.
 - [Skill packs](docs/skill-packs.md): attaching and detaching skill plugins, what `attach` asks first, and how project rules rank against skill text.
 - [The board skill](docs/board.md): the rules agents follow for cards on your task board, the nine statuses and the file fallback.
 - [Claude Code mods](docs/mods.md): strict delegation, the after-work check, the status pane, and the switches that turn them off.
