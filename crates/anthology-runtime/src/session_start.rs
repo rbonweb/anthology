@@ -130,6 +130,9 @@ pub const NOT_A_REPO: &str = "anthology: this folder is not a git repo, but git 
 /// Said after the guide for a repo approved in setup. The architect run for a missing project
 /// map is for those repos only, so it is not in the guide itself, which every repo gets.
 pub const MAP_LINE: &str = "This repo is approved in /anthology:setup. Before planning, read `.claude/memory/reference-project-map.md`; missing: dispatch anthology:architect.";
+/// Said after the map line for an approved repo that turned the helper on, when the helper's
+/// config and key file pass [`anthology_helper::gate::config_ready`].
+pub const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path.";
 /// An approved repo turned the routing guide off; the safety floor stays.
 pub const GUIDE_OFF: &str = "anthology: routing guide turned off by .claude/anthology.json (this repo is approved in /anthology:setup); the safety rules stay";
 /// An approved repo turned the delegation mod off.
@@ -1012,7 +1015,8 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
 
 /// What follows the guide for this repo, as blocks separated by a blank line: its own agents
 /// and skills with the agent choice ([`project::section`]), and, for an approved repo,
-/// [`MAP_LINE`]. Empty for none. A choice the repo's file made but is not approved to make is
+/// [`MAP_LINE`] and, when the repo turned the helper on and it is ready, [`HELPER_LINE`]. Empty
+/// for none. A choice the repo's file made but is not approved to make is
 /// ignored, and the note for it goes to `warnings`.
 fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -> String {
     let mut blocks = Vec::new();
@@ -1021,6 +1025,11 @@ fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -
     blocks.extend(project::section(repo, &compat::config_dir(env), &choice));
     if project::repo_approved(env, cwd) {
         blocks.push(MAP_LINE.to_string());
+    }
+    if project::opt_in_state(env, cwd, project::HELPER_KEY) == project::Switch::On
+        && anthology_helper::gate::config_ready(env)
+    {
+        blocks.push(HELPER_LINE.to_string());
     }
     blocks.join("\n\n")
 }
