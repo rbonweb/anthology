@@ -1,0 +1,21 @@
+{
+  "name": "skill-fixtures",
+  "owner": { "name": "anthology tests" },
+  "plugins": [
+    {
+      "name": "fixture-pack",
+      "source": "./plugins/fixture-pack",
+      "description": "Fixture pack: one greeting skill, no hooks."
+    },
+    {
+      "name": "hooked-pack",
+      "source": "./plugins/hooked-pack",
+      "description": "Fixture pack with a hook and an MCP server."
+    },
+    {
+      "name": "remote-pack",
+      "source": { "source": "url", "url": "https://example.invalid/remote-pack.git" },
+      "description": "Fixture pack outside the clone."
+    }
+  ]
+}
