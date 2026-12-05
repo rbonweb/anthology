@@ -1,17 +1,21 @@
 # Dedicated CI runners
 
-A dedicated machine with warm caches can run part of the Rust CI jobs instead of fresh GitHub-hosted runners. It is switched off by default (see [the switch](#the-fallback-switch)): in the last measurement it was not faster. The machine runs four runners, each in a Docker container, and only ever runs this repository's own code.
+A dedicated machine with warm caches can run part of the Rust CI jobs instead of fresh GitHub-hosted runners. It is switched off by default (see [the switch](#the-fallback-switch)). The machine runs eight runners, each in a Docker container, and only ever runs this repository's own code.
 
 ## The trust rule
 
 This repository is public, and a self-hosted runner executes whatever a job tells it to. So a job goes to the dedicated runner only when its code is ours:
 
 - a `push` to this repository, or
-- a `pull_request` whose head branch is in this repository.
+- a `pull_request` whose head branch is in this repository, and which Dependabot neither wrote nor started.
 
-A fork pull request, `pull_request_target`, a manual or scheduled run, any other event, and a run in another repository stay on GitHub-hosted runners. `ci/jobs/route.sh` is the one place that decides, and the only file that names the runner's labels. The `route` job of `ci.yml` runs it and every dedicated job takes its answer with `runs-on: ${{ fromJSON(needs.route.outputs.runner) }}`. `crates/repo-tests/tests/ci_runner.rs` fails the build if any job names a runner label itself, if another workflow can reach the runner, or if any workflow uses `pull_request_target`.
+A fork pull request, `pull_request_target`, a manual or scheduled run, any other event, and a run in another repository stay on GitHub-hosted runners. So do Dependabot's pull requests: they come from a branch of this repository, but they build and test a new version of a dependency that nobody here has read. `route.sh` sends a run to hosted when the actor (`github.actor`) or the pull request's author is `dependabot[bot]`, so a person re-running its checks changes nothing.
 
-That test guards against a mistake, not against a malicious pull request: a pull request changes `ci.yml` along with everything else. The protection against that is the repository setting for fork pull request workflows. It must require approval for all outside collaborators (`all_external_contributors`), so a person reads the workflow change before anything runs:
+Three lines of defense stand between a fork pull request and the machine:
+
+1. **The route job.** `ci/jobs/route.sh` is the one place that decides, and the only file that names the runner's labels. The `route` job of `ci.yml` runs it and every dedicated job takes its answer with `runs-on: ${{ fromJSON(needs.route.outputs.runner) }}`. `crates/repo-tests/tests/ci_runner.rs` fails the build if any job names a runner label itself, if another workflow can reach the runner, or if any workflow uses `pull_request_target`. That guards against a mistake, not against a malicious pull request: a pull request changes `ci.yml` along with everything else, and could ask for the label directly.
+2. **The runner itself.** The job-started hook (`ci/runner/job-started.sh`) runs before the first step of every job on the machine and exits non-zero, which fails the job, unless the event is a `push` to this repository or a `pull_request` whose head repository is this repository. It reads the event from the payload file that the runner writes (`GITHUB_EVENT_PATH`), as JSON, so text that a pull request's author controls, such as a title or a branch name, is never taken for a field. It refuses on anything it cannot read. The hook is part of the runner image and not of the workspace, and a job cannot change the runner's environment, so a fork pull request that names the label itself starts no step. It can still take a runner for a few seconds: that costs time, not code execution.
+3. **The repository setting for fork pull request workflows.** It must require approval for all outside collaborators (`all_external_contributors`), so a person reads the workflow change before anything runs:
 
 ```sh
 gh api -X PUT repos/rbonweb/anthology/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
@@ -19,7 +23,11 @@ gh api -X PUT repos/rbonweb/anthology/actions/permissions/fork-pr-contributor-ap
 
 Read the changes to `.github/` and `ci/` before approving a fork pull request's workflow run: an approved run uses the pull request's own `ci.yml`, so it could ask for the dedicated label.
 
-The machine holds no GitHub token. A runner has only its own registration, in a Docker volume. Jobs that need Docker use the host's Docker socket, which gives them root on the machine. That is acceptable only because of the rule above.
+The machine holds no GitHub token. A runner has only its own registration, in a Docker volume. Jobs that need Docker use the host's Docker socket, which gives them root on the machine. That is acceptable only because of the rules above.
+
+### Why the runners are not ephemeral
+
+An ephemeral runner takes one job and is registered again for the next, and every registration needs a one-time token. Only an identity with admin rights on the repository can make one (`gh api -X POST repos/rbonweb/anthology/actions/runners/registration-token`, or a just-in-time runner configuration), so something on the machine would have to hold a long-lived GitHub token or App key to register a fresh runner after every job. The rule for this machine is that it holds none. So the runners are persistent, and the job-started hook is what keeps one job's leftovers from the next: it removes the containers a canceled job left running, frees idle build volumes when the disk is nearly full, and empties the workspace. What a job could leave behind outside the workspace (the runner's home folder, its volumes) is only ever our own code's, because of the three lines above. If the machine were ever given a way to register a runner without a stored token, ephemeral runners would be the next step.
 
 ## What runs where
 
