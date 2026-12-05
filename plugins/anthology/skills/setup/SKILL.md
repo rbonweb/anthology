@@ -178,16 +178,24 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
 7. Ask whether to run a malicious-code check of this repo now. Say first: "Claude Code is already open in this repo, so its hooks, env settings and MCP servers may have run. The check still reads install scripts, editor tasks and hidden code, which have not run yet. For a repo you did not write, the safest check runs before opening Claude Code in it: /anthology:check-repo <path> from a session in another folder." If yes, invoke the skill `anthology:check-repo` with `--opened '<abs repo path>'` (the same path as `--cwd`, or the current repo).
 8. The helper engine (optional). It lets Anthology hand some work to a model on your own provider account. Never read, print or ask for a key value anywhere in this step: the binary checks the key file itself.
 
-   1. Guard check first. The helper needs rule G7 of the guardrails plugin, which ships after anthology-guardrails 0.2.24. Read the installed version of `anthology-guardrails` from `claude plugin list --json` (the entry whose `id` starts with `anthology-guardrails@`, field `version`), or from the `version` in that plugin's `plugin.json` in the plugin cache. If it is 0.2.24 or older, skip this whole step and say in one line: "The helper step is skipped: it needs a newer anthology-guardrails (rule G7); update that plugin and run /anthology:setup again." If the version cannot be read, skip the step and say that too. Say nothing more about the helper.
-   2. Old key folder. List the names (never the contents) in `~/.config/anthology/` with `ls -1`. If it holds a key file (a name that ends in `.env`), tell the user to move it themselves to `~/.config/anthology-helper/` and set its mode to 600 (`chmod 600`). Never open, print or move it yourself.
-   3. Preview. This writes nothing:
+   1. Guard check first. The helper needs rule G7 of the guardrails plugin, which ships after anthology-guardrails 0.2.24. Read the installed version of `anthology-guardrails` from `claude plugin list --json` (the entry whose `id` starts with `anthology-guardrails@`, field `version`), or from the `version` in that plugin's `plugin.json` in the plugin cache. The version can carry a `-<hash>` suffix (for example `0.2.24-36601a276176`): compare only the part before the first `-` as a dotted version (`0.2.24` here). If that is 0.2.24 or older, skip this whole step and say in one line: "The helper step is skipped: it needs a newer anthology-guardrails (rule G7); update that plugin and run /anthology:setup again." If the version cannot be read, skip the step and say that too. Say nothing more about the helper.
+   2. Preview. This writes nothing:
 
       ```
       "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup preview --cwd '<abs repo path>'
       ```
 
-      Use the same `--cwd` as in step 1 (single-quoted), or leave it out for the current folder. It prints one JSON object. If `offer` is false, say nothing about the helper and stop. Otherwise ask whether to set it up; on no, stop.
-   4. Collect, one question at a time:
+      Use the same `--cwd` as in step 1 (single-quoted), or leave it out for the current folder. It prints one JSON object.
+   3. Old key folder. `stray_key_files` in the preview lists key file names (names only) found in `~/.config/anthology/`, an older location. For each name, print these two commands for the user to run themselves, with the name single-quoted (a name is text from disk: if it contains a quote, a backtick, a `$` or a control character, say so and print no command for it):
+
+      ```
+      mv ~/.config/anthology/'<name>' ~/.config/anthology-helper/'<name>'
+      chmod 600 ~/.config/anthology-helper/'<name>'
+      ```
+
+      Never run them, and never open, print or move the file yourself.
+   4. If `offer` is false, say nothing more about the helper and stop. Otherwise ask whether to set it up; on no, stop.
+   5. Collect, one question at a time:
       - The key file and the variable inside it. Offer the names in `key_files` (names only). Pass `--key-file '<name>' --key-var '<VAR>'`.
       - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each.
       - Whether to use Go: yes or no. Pass `--go` for yes.
@@ -195,8 +203,8 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
       - What to do when a quota runs out: wait, or move to Sonnet. Pass `--quota wait` or `--quota sonnet`.
 
       Every value is text from the user: single-quote it, and if it contains a quote, a backtick, a `$` or a control character, tell the user and do not run it.
-   5. Run the preview again with those arguments and `--check`. Show `connections[].check` for each connection, `roles` with their notes, `errors`, `diffs` as diffs and every line of `says`. If `errors` is not empty, show them, do not apply, and go back to the question that fixes them. Print `disclaimer` verbatim.
-   6. Ask for one confirmation: apply these changes. After it, run apply with the same collected arguments (not `--check`), adding `--repo-on` only when the user approved the repo for memory in step 4 and it was applied:
+   6. Run the preview again with those arguments and `--check`. Show `connections[].check` for each connection, `roles` with their notes, `errors`, `diffs` as diffs and every line of `says`. If `errors` is not empty, show them, do not apply, and go back to the question that fixes them. Print `disclaimer` verbatim.
+   7. Ask for one confirmation: apply these changes. After it, run apply with the same collected arguments (not `--check`), adding `--repo-on` only when the user approved the repo for memory in step 4 and it was applied:
 
       ```
       "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup apply --cwd '<abs repo path>' --key-file '<name>' --key-var '<VAR>' --connection '<id>=<label>'
