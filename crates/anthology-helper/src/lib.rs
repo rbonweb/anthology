@@ -20,7 +20,9 @@
 #![deny(unsafe_code)]
 
 pub mod attempt;
+pub mod commit;
 pub mod config;
+pub mod container;
 pub mod engine;
 pub mod failover;
 pub mod filter;
@@ -34,3 +36,4 @@ pub mod spend;
 pub mod status;
 pub mod store;
 pub mod stream;
+pub mod worktree;
