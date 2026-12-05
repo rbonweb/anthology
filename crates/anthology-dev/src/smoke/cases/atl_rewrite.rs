@@ -63,6 +63,7 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
         cwd: Some(ws),
         extra_env: Some(env),
         variadic: allowed,
+        ..PromptOpts::default()
     };
     let p = ctx.prompt_run(&tmp, prompt, &flags, &opts)?;
     let events = stream_events(&p.out);
