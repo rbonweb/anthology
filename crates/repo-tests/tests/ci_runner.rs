@@ -64,8 +64,34 @@ fn ci() -> Yaml {
 fn workflows() -> Vec<String> {
     repo::list_dir(".github/workflows")
         .into_iter()
-        .filter(|n| n.ends_with(".yml"))
+        .filter(|n| is_workflow(n))
         .collect()
+}
+
+/// GitHub runs a file with either extension as a workflow.
+fn is_workflow(name: &str) -> bool {
+    name.ends_with(".yml") || name.ends_with(".yaml")
+}
+
+/// Every scalar anywhere under `y`, as text.
+fn scalars(y: &Yaml, out: &mut Vec<String>) {
+    match y {
+        Yaml::Hash(h) => h.values().for_each(|v| scalars(v, out)),
+        Yaml::Array(a) => a.iter().for_each(|v| scalars(v, out)),
+        Yaml::String(s) => out.push(s.clone()),
+        _ => {}
+    }
+}
+
+/// The values a label in a matrix can take that would send a job to the runner: the label that
+/// names it (a matrix value reaches `runs-on` through `${{ matrix.x }}`, where no other check
+/// sees it) and the word that every self-hosted label list starts with.
+fn names_the_runner(matrix: &Yaml) -> Option<String> {
+    let mut values = Vec::new();
+    scalars(matrix, &mut values);
+    values
+        .into_iter()
+        .find(|v| ["anthology", "self-hosted"].contains(&v.trim().to_lowercase().as_str()))
 }
 
 // ---- the rule: ci/jobs/route.sh ------------------------------------------------------------
@@ -356,6 +382,48 @@ fn the_runner_label_is_named_in_one_place_only() {
             "{name} uses pull_request_target"
         );
     }
+}
+
+#[test]
+fn no_matrix_value_in_any_workflow_names_the_runner() {
+    for name in workflows() {
+        let wf = yaml::load_file(&format!(".github/workflows/{name}"));
+        for (job, body) in wf["jobs"].as_hash().expect("jobs") {
+            if let Some(v) = names_the_runner(&body["strategy"]["matrix"]) {
+                panic!(
+                    "{name}:{}: a matrix value names the runner: {v:?}",
+                    job.as_str().unwrap_or("?")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_matrix_check_sees_a_bare_label_in_a_list_a_map_and_an_include() {
+    for matrix in [
+        "os: [ubuntu-latest, anthology]",
+        "os:\n  - Anthology",
+        "include:\n  - runner: self-hosted\n    name: x",
+        "os:\n  group:\n    - [linux, anthology]",
+    ] {
+        assert!(names_the_runner(&yaml::load(matrix)).is_some(), "{matrix}");
+    }
+    for matrix in [
+        "os: [ubuntu-latest, macos-15]",
+        "name: [anthology-x]",
+        "n: [1, 2]",
+    ] {
+        assert!(names_the_runner(&yaml::load(matrix)).is_none(), "{matrix}");
+    }
+}
+
+#[test]
+fn workflows_are_found_by_both_yaml_extensions() {
+    // A `.yaml` workflow is a workflow to GitHub: it must not escape the checks above.
+    assert!(is_workflow("ci.yml") && is_workflow("extra.yaml"));
+    assert!(!is_workflow("README.md") && !is_workflow("notes.yml.txt"));
+    assert!(workflows().contains(&"ci.yml".to_string()));
 }
 
 #[test]
@@ -753,8 +821,10 @@ fn hook_docker(dir: &Path) -> std::ffi::OsString {
             aaa:*Name*) echo /anthology-runner-1 ;;
             bbb:*Name*) echo /job-container ;;
             ccc:*Name*) echo /elsewhere ;;
+            eee:*Name*) echo /exact-mount ;;
             aaa:*|bbb:*) echo "$WORK/anthology/anthology" ;;
             ccc:*) echo /somewhere/else ;;
+            eee:*) echo /somewhere/else; echo "$WORK"; echo /and/more ;;
         esac ;;
     *) printf '%s\n' "$*" >>"$CALLS" ;;
 esac"#,
@@ -776,13 +846,19 @@ fn the_job_hook_frees_idle_build_volumes_only_when_the_disk_is_nearly_full() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let volumes = "anthology-cargo anthology-rust-target-1 anthology-atl-target \
-                   anthology-shims-target-2 anthology-rustup-abc anthology-runner-1-state \
-                   anthology-sccache other-volume anthology-atl-release";
+    // The build folders are named by the checksum of the checkout path (scripts/rust-test.sh,
+    // ci/jobs/shims-distros.sh): this runner's own are the two with the checksum of its workspace.
+    let mine = checksum(&format!("{}/anthology/anthology", work.display()));
+    let volumes = format!(
+        "anthology-cargo anthology-rust-target-{mine} anthology-atl-target \
+         anthology-shims-target-{mine} anthology-rust-target-1 anthology-shims-target-2 \
+         anthology-rustup-abc anthology-runner-1-state anthology-sccache other-volume \
+         anthology-atl-release"
+    );
     let calls = |free_kb: &str| {
         let out = hook_command(dir.path(), work.to_str().unwrap())
             .env("PS_IDS", "")
-            .env("VOLUMES", volumes)
+            .env("VOLUMES", &volumes)
             .env("FREE_KB", free_kb)
             .output()
             .unwrap();
@@ -793,18 +869,41 @@ fn the_job_hook_frees_idle_build_volumes_only_when_the_disk_is_nearly_full() {
     };
     // 90 GB free: nothing is removed.
     assert_eq!(calls("90000000"), "");
-    // 5 GB free: the idle build folders go, and no cache, registration or foreign volume.
+    // 5 GB free: this runner's own idle build folders go. No cache, no registration, and no
+    // volume of another runner (a runner between two docker runs has no container on its volume,
+    // but its job is live), nor the atl volumes, which every runner shares.
     let log = calls("5000000");
     let removed: Vec<&str> = log.lines().collect();
     assert_eq!(
         removed,
         [
-            "volume rm anthology-rust-target-1",
-            "volume rm anthology-atl-target",
-            "volume rm anthology-shims-target-2",
-            "volume rm anthology-atl-release",
+            format!("volume rm anthology-rust-target-{mine}"),
+            format!("volume rm anthology-shims-target-{mine}"),
         ]
     );
+}
+
+/// The checksum `cksum` gives a path, as the build scripts name a checkout's volumes.
+fn checksum(path: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("cksum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(path.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 /// The event payloads GitHub writes to GITHUB_EVENT_PATH, cut down to what the hook reads.
@@ -826,13 +925,26 @@ fn hook_command(dir: &Path, work: &str) -> Command {
         .env("ANTHOLOGY_RUNNER_IMAGE", "anthology-ci-runner")
         .env("GITHUB_EVENT_NAME", "push")
         .env("GITHUB_EVENT_PATH", &event)
-        .env("GITHUB_REPOSITORY", REPOSITORY);
+        .env("GITHUB_REPOSITORY", REPOSITORY)
+        .env("GITHUB_ACTOR", "someone")
+        // A refusal kills the process named Runner.Worker among the hook's parents. Tests name a
+        // worker that does not exist, so that a test run on a GitHub-hosted runner, under its own
+        // Runner.Worker, can never kill it.
+        .env("ANTHOLOGY_WORKER_NAME", NO_WORKER);
     cmd
 }
+
+/// A worker name no process has.
+const NO_WORKER: &str = "NoSuchWorker";
 
 /// The hook for a job of this event: whether it let the job start, and whether it called docker.
 /// `payload` is the event file's text; None leaves GITHUB_EVENT_PATH pointing at no file.
 fn hook_for(event_name: &str, repository: &str, payload: Option<&str>) -> (bool, bool) {
+    hook_as("someone", event_name, repository, payload)
+}
+
+/// The same, for a run that `actor` started (GITHUB_ACTOR).
+fn hook_as(actor: &str, event_name: &str, repository: &str, payload: Option<&str>) -> (bool, bool) {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
@@ -843,7 +955,8 @@ fn hook_for(event_name: &str, repository: &str, payload: Option<&str>) -> (bool,
         None => fs::remove_file(&event).unwrap(),
     }
     cmd.env("GITHUB_EVENT_NAME", event_name)
-        .env("GITHUB_REPOSITORY", repository);
+        .env("GITHUB_REPOSITORY", repository)
+        .env("GITHUB_ACTOR", actor);
     let out = cmd.output().unwrap();
     (out.status.success(), dir.path().join("calls").exists())
 }
@@ -907,6 +1020,34 @@ fn the_job_hook_refuses_every_other_event_even_with_a_payload_that_looks_ours() 
 }
 
 #[test]
+fn the_job_hook_refuses_a_dependabot_pull_request_and_a_run_dependabot_started() {
+    // Like route.sh: a pull request the bot wrote, or a run the bot started, never starts here,
+    // even from a branch of this repository.
+    const BOT: &str = "dependabot[bot]";
+    let by = |login: &str| {
+        PR_FROM_THIS_REPOSITORY.replace(
+            r#""pull_request":{"#,
+            &format!(r#""pull_request":{{"user":{{"login":"{login}"}},"#),
+        )
+    };
+    // The bot wrote the pull request.
+    let (started, docker) = hook_for("pull_request", REPOSITORY, Some(&by(BOT)));
+    assert!(!started && !docker);
+    // A person's pull request still starts.
+    assert!(hook_for("pull_request", REPOSITORY, Some(&by("someone"))).0);
+    // The bot started the run: a push, or a re-run of a pull request that someone else wrote.
+    for (name, payload) in [
+        ("push", PUSH_EVENT.to_string()),
+        ("pull_request", by("someone")),
+    ] {
+        let (started, docker) = hook_as(BOT, name, REPOSITORY, Some(&payload));
+        assert!(!started && !docker, "{name}");
+    }
+    // A look-alike login is a person.
+    assert!(hook_for("pull_request", REPOSITORY, Some(&by("dependabot"))).0);
+}
+
+#[test]
 fn the_job_hook_refuses_a_run_in_another_repository() {
     // GITHUB_REPOSITORY says so, or only the payload does.
     assert!(!hook_for("push", "someone/anthology", Some(PUSH_EVENT)).0);
@@ -966,12 +1107,149 @@ fn the_job_hook_removes_stray_job_containers_then_empties_the_workspace_as_root(
     assert_eq!(
         calls[1],
         format!(
-            "run --rm --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh -v {}:/ws anthology-ci-runner /ws",
+            "run --rm --pull never --network none --security-opt no-new-privileges --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh -v {}:/ws anthology-ci-runner /ws",
             work.display()
         )
     );
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(ws.is_dir());
+}
+
+#[test]
+fn the_job_hook_removes_a_container_that_mounts_the_work_folder_itself() {
+    // A job container may mount the work folder as a whole, not a folder below it.
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let out = hook_command(dir.path(), work.to_str().unwrap())
+        .env("PS_IDS", "eee")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let recorded = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(recorded.lines().next(), Some("rm -f eee"), "{recorded}");
+}
+
+/// The runner's `Runner.Worker` is a parent of the hook. A job fails when the hook exits non-zero,
+/// but the runner still runs the later steps whose condition is `always()`, so a refused job has
+/// to die with its worker: nothing after the hook may start. Here a process named like the
+/// worker (a link to sh, which Linux names by the link) runs the hook and then a "step".
+#[cfg(target_os = "linux")]
+mod killing_the_worker {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    const WORKER: &str = "FakeWorkerTest";
+
+    /// Runs the hook under a fake worker with `envs` changed, then a step that writes `step`.
+    /// Returns the worker's exit status and whether the step ran.
+    fn under_a_worker(name: &str, event: &str, payload: &str, actor: &str) -> (Option<i32>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
+        let hook = hook_command(dir.path(), work.to_str().unwrap());
+        fs::write(dir.path().join("event.json"), payload).unwrap();
+        let link = dir.path().join(name);
+        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+        let step = dir.path().join("step");
+        let mut worker = Command::new(&link);
+        for (k, v) in hook.get_envs() {
+            if let Some(v) = v {
+                worker.env(k, v);
+            }
+        }
+        let out = worker
+            .env("ANTHOLOGY_WORKER_NAME", WORKER)
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_ACTOR", actor)
+            .arg("-c")
+            .arg(format!(
+                "sh {} 2>/dev/null; echo ran >{}",
+                repo::path(HOOK).display(),
+                step.display()
+            ))
+            .output()
+            .unwrap();
+        (out.status.signal(), step.exists())
+    }
+
+    #[test]
+    fn a_refused_job_kills_the_worker_so_no_later_step_starts() {
+        // A workflow_dispatch run, a fork's pull request, and a run the bot started.
+        let fork = PR_FROM_THIS_REPOSITORY.replace(
+            r#""head":{"repo":{"full_name":"rbonweb/anthology"}}"#,
+            r#""head":{"repo":{"full_name":"someone/anthology"}}"#,
+        );
+        for (event, payload, actor) in [
+            ("workflow_dispatch", PUSH_EVENT, "someone"),
+            ("pull_request", fork.as_str(), "someone"),
+            ("push", PUSH_EVENT, "dependabot[bot]"),
+            ("push", "not json", "someone"),
+        ] {
+            let (signal, step_ran) = under_a_worker(WORKER, event, payload, actor);
+            assert_eq!(signal, Some(9), "{event} {actor}: the worker was killed");
+            assert!(!step_ran, "{event} {actor}: a step ran after the refusal");
+        }
+    }
+
+    #[test]
+    fn an_accepted_job_keeps_its_worker_and_runs_its_steps() {
+        for (event, payload) in [
+            ("push", PUSH_EVENT),
+            ("pull_request", PR_FROM_THIS_REPOSITORY),
+        ] {
+            let (signal, step_ran) = under_a_worker(WORKER, event, payload, "someone");
+            assert_eq!(signal, None, "{event}");
+            assert!(step_ran, "{event}");
+        }
+    }
+
+    #[test]
+    fn only_the_process_with_the_workers_name_is_killed() {
+        // The hook finds the worker by name: a parent with another name survives, the job still
+        // fails (the hook exits non-zero) and says that it could not stop the worker.
+        let (signal, step_ran) =
+            under_a_worker("OtherParent", "workflow_dispatch", PUSH_EVENT, "someone");
+        assert_eq!(signal, None);
+        assert!(step_ran);
+    }
+
+    #[test]
+    fn any_failure_of_the_hook_kills_the_worker_not_only_a_refusal() {
+        // A hook that cannot do its work (no docker clean-up possible here) fails the job too,
+        // and a job that failed must not go on to its `always()` steps.
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
+        let hook = hook_command(dir.path(), work.to_str().unwrap());
+        fs::write(
+            dir.path().join("docker"),
+            "#!/bin/sh\ncase \"$1\" in ps) ;; *) exit 3 ;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(dir.path().join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join(WORKER);
+        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+        let step = dir.path().join("step");
+        let mut worker = Command::new(&link);
+        for (k, v) in hook.get_envs() {
+            if let Some(v) = v {
+                worker.env(k, v);
+            }
+        }
+        let out = worker
+            .env("ANTHOLOGY_WORKER_NAME", WORKER)
+            .arg("-c")
+            .arg(format!(
+                "sh {} 2>/dev/null; echo ran >{}",
+                repo::path(HOOK).display(),
+                step.display()
+            ))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.signal(), Some(9), "{out:?}");
+        assert!(!step.exists());
+    }
 }
 
 #[test]
@@ -1136,6 +1414,20 @@ fn the_image_is_pinned_and_runs_as_the_runner_user() {
 }
 
 #[test]
+fn contributing_says_the_dedicated_runner_is_off_unless_the_variable_turns_it_on() {
+    let text = repo::read("CONTRIBUTING.md");
+    let para = text
+        .lines()
+        .find(|l| l.contains("docs/ci-runners.md"))
+        .expect("CONTRIBUTING.md links docs/ci-runners.md");
+    assert!(para.contains("ANTHOLOGY_CI_RUNNER"), "{para}");
+    assert!(
+        para.contains("off by default") || para.contains("GitHub-hosted runners by default"),
+        "{para}"
+    );
+}
+
+#[test]
 fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
     let page = repo::read(PAGE);
     for needle in [
@@ -1150,9 +1442,17 @@ fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
         "gh variable set ANTHOLOGY_CI_RUNNER --body dedicated",
         "net.core.fb_tunnels_only_for_init_net",
         "ANTHOLOGY_PERF_FACTOR",
+        // What the runner-side refusal does, and why: a failed hook does not stop later steps.
+        "Runner.Worker",
+        "always()",
     ] {
         assert!(page.contains(needle), "{PAGE} lacks {needle}");
     }
+    // The old claim, that a refused job "starts no step", is false for steps with `always()`.
+    assert!(
+        !page.contains("starts no step"),
+        "{PAGE} still says a refused job starts no step"
+    );
     for line in page.lines() {
         assert!(!line.contains("ssh -i"), "{line}");
         assert!(!line.contains(".ssh/"), "{line}");

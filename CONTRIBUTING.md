@@ -87,7 +87,7 @@ The remote folder is a copy without git history, so checks that read it (for exa
 
 ### What CI runs
 
-The Rust jobs of a push, or of a pull request from a branch of this repository, run on a dedicated machine with warm caches; a fork pull request and everything else runs on GitHub-hosted runners. [docs/ci-runners.md](docs/ci-runners.md) has the rule, how to add or remove a runner, and the one repository variable that sends CI back to GitHub-hosted runners.
+CI runs on GitHub-hosted runners by default. A dedicated machine with warm caches is registered for this repository but off by default: only when the repository variable `ANTHOLOGY_CI_RUNNER` is `dedicated` do some of the Rust jobs of a push, or of a pull request from a branch of this repository, run on it. A fork pull request, a Dependabot pull request and everything else always runs on GitHub-hosted runners. [docs/ci-runners.md](docs/ci-runners.md) has the rule, how to add or remove a runner, and the variable.
 
 | Check | What it proves |
 |---|---|
