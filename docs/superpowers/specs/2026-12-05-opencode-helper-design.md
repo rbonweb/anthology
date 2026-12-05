@@ -275,7 +275,7 @@ No agent can call another, and the command does not call Claude, so every fallba
 | The 5-hour or weekly window is near full, before the job or from an event during it | Prints `quota` with `resets_at`, commits nothing | The lead waits and retries after `resets_at` while it has other work. It dispatches Sonnet only when everything is blocked on the job, or the job was marked `--urgent`. A user setting can make it Sonnet at once. |
 | The role's monthly budget share is used up | Prints `quota` with reason `budget` | The lead dispatches Sonnet, because the reset is weeks away |
 | An API key profile returns 401 or a 5xx | Fails over to the next eligible profile (section 10) | If none is left: `unavailable` |
-| An API key profile reaches its monthly cap, or the run reaches its own cap | Stops, prints `quota` with reason `cap` and the profile name | The lead reports it and does not retry on another profile (Q16) |
+| An API key profile reaches its monthly cap, or the run reaches its own cap | Stops, prints `quota` with reason `cap` and the profile name | The lead reports it, does not retry on another profile, and applies the same rule as for Go quota out: wait if other work can proceed, Sonnet only if blocked or the job is urgent |
 
 The backup applies only when the model is down. A model that wrote code that fails its tests is not down, and the backup gets no second chance at it. A down harder model goes to Sonnet and not to the backup, because the backup has everyday ability and a digest or harder job on it would lower quality. This reads the owner's "backup when the default is down", the lead's "failures escalate to Sonnet" and the lead's wait rule together. The lead agreed to these rules on 2026-12-05.
 
@@ -323,14 +323,14 @@ Key profiles. The user's settings hold named profiles. Each one has:
 - an optional workspace id, needed for an organization-scoped key;
 - the models it may run.
 
-The key itself lives only in `~/.config/anthology/<name>.env`, as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the profile and the variable. Setup does not ask for a key value. It writes the profile description after the user states it, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Planner's proposal: setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the files.
+The key itself lives only in `~/.config/anthology/<name>.env`, as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the profile and the variable. Setup does not ask for a key value. It writes the profile description after the user states it, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the files (the lead's call).
 
-Choosing a profile. Planner's proposal for the order: a mapping from a project folder to a profile, then a mapping from a job type (the mode and level) to a profile, then the first profile in the user's list. The mappings live in the user's settings only. A repo cannot pick a profile, a cap or a key file, for the same reason it cannot pick a model.
+Choosing a profile. The order, set by the lead: a mapping from a project folder to a profile, then a mapping from a job type (the mode and level) to a profile, then the first profile in the user's list. The mappings live in the user's settings only. A repo cannot pick a profile, a cap or a key file, for the same reason it cannot pick a model.
 
 Failover and caps:
 
 - 401 or a 5xx: the command moves to the next profile whose allowed models include the role's model and whose cap is not reached, and retries the job once there. When none is left, the job is `unavailable`.
-- A cap reached, in the month or in this run: the command stops, prints `quota` with reason `cap` and the profile name, and does not move to another profile. The lead reports it (Q16).
+- A cap reached, in the month or in this run: the command stops, prints `quota` with reason `cap` and the profile name, and does not move to another profile. The lead reports it and then applies the same rule as for Go quota out: it waits when other work can proceed, and dispatches Sonnet only when everything is blocked or the job is urgent.
 - 429: limits belong to the organization, and a key has none of its own. A workspace can only lower the organization's limits. So a 429 on one key tells the command nothing that another key in the same organization would change, and it waits and retries as for any rate limit. Moving to a key in a separate organization on 429 would work around a limit, which is a gray area in Anthropic's Usage Policy. The Policy's abuse list includes creating multiple accounts to avoid detection and does not name rate limits ([Usage Policy](https://www.anthropic.com/legal/aup); the builder checks the exact wording on the page before the docs quote it). The Commercial Terms have no rule on multiple keys or accounts. So this failover is off by default, and only an explicit setting by the owner of the keys turns it on. Setup never writes that setting, and the docs quote the Policy line and say the owner decides.
 
 Never a plan login. The helper never runs on a Claude plan: no `claude` login, no OAuth token, no setup token, and no OpenCode `claude-agent` provider. For every run the command forces `ANTHROPIC_API_KEY`, unsets the OAuth and auth-token variables (for example `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN`; the builder lists the full set), and points `CLAUDE_CONFIG_DIR` at a folder used only by the helper. Anthropic's Claude Code legal page says developers using the Agent SDK should use API keys, that Claude.ai logins from third parties are not allowed, and that routing requests through Free, Pro, Max or Ultra credentials for users is not allowed. A key the user provisioned and that bills to the user is fine.
@@ -495,7 +495,7 @@ These are not decided here. The PR that builds each one records the choice and t
 14. The exact model ids for the API path as the Anthropic provider lists them, and whether OpenCode accepts a base URL and a placeholder key for the proxy.
 15. The full list of OAuth and auth-token variables to unset, and what else the helper-only `CLAUDE_CONFIG_DIR` must hold.
 16. How the month is cut for the spend cap, and how the tally is reconciled with the Console.
-17. The settings shape for profiles, the project and job mappings, the per-run cap and the 429 setting, and the profile precedence, which the doc only proposes.
+17. The settings shape for profiles, the project and job mappings, the per-run cap and the 429 setting, while the profile precedence is fixed by the lead (project, then job type, then the first profile).
 18. The wording the docs quote from the Usage Policy, checked on the page, and the plan-credit facts, checked on Anthropic's support page.
 19. The spike for engine 2: the exact test, where it runs, and its report.
 
@@ -511,7 +511,7 @@ Blocking:
 - Q13 (owner, new): may the helper be offered with API keys alone and no Go plan? The first-round rule says Go is required at minimum. The API path could stand on its own, which changes that rule.
 - Q14 (owner, new): are the API keys in one Anthropic organization or several? The answer decides whether a 429 failover is ever relevant, since limits are per organization, and whether the explicit cross-organization setting needs to exist at all.
 - Q15 (owner, new): link the plan's monthly API credit to a Console organization for this engine? Max, Ultra and Team plans include it, and linking is the user's own step.
-- Q16 (lead, new): after a cap stops a job, does the lead only report to the user, as the lead's call says, or does it also dispatch Sonnet as it does for a used-up Go budget share? The doc says report only.
+- Q16 (closed, lead): a cap stop only reports. The lead then applies the same rule as for Go quota out: wait if other work can proceed, Sonnet only if blocked or urgent.
 - Q12 (closed, owner confirmed): the Regions ruling (Europe and US, no DeepSeek) governs only the defaults Anthology ships. The next round (an Anthropic API engine and key pool, after its research) adds per-key spend caps for models that bill outside the Go plan.
 
 Non-blocking:
@@ -527,7 +527,7 @@ Non-blocking:
 
 0. Evaluation, already running: confirms the defaults, the allowance per request and the 70 percent bar on real jobs. Nothing ships before it reports.
 1. The binary: the switch key, role validation, the data-terms table, the preflight, the guard and `helper run`. Then the setup step, the session-start line and the docs. Each is a separate task, with `helper run` and the container the largest. The docs ship with the feature, not after it.
-2. The API path (second round): profiles, the key file checks, the `anthropic-api` path through OpenCode, the proxy, failover and caps, and the docs. It starts after the Go core works, and Q13 to Q16 are answered first.
+2. The API path (second round): profiles, the key file checks, the `anthropic-api` path through OpenCode, the proxy, failover and caps, and the docs. It starts after the Go core works, and Q13 to Q15 (owner) are answered first.
 3. The engine 2 spike (no key). Engine 2 itself only if the spike passes.
 4. P1: the weekly report, the record's offers, the secret scan, the per-job cap and the status pane.
 
