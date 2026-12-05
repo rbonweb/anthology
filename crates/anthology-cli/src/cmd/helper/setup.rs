@@ -8,14 +8,17 @@
 //! a bad argument is the same refusal.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anthology_core::{Env, git, paths};
-use anthology_helper::config::{QuotaBehavior, Role};
+use anthology_helper::config::{self, QuotaBehavior, Role};
 use anthology_helper::pairing::Endpoint;
 use anthology_helper::setup::{self, Repo, SetupArgs};
 use anthology_pycompat::json::{self, Map, Value};
@@ -90,6 +93,12 @@ fn run_with(
     match mode {
         Mode::Preview => reply(0, &setup::preview(env, &parsed, &repo, detect)),
         Mode::Apply => {
+            // Apply loads the saved config, plans and saves it: one lock around all three, so a
+            // `connections add` that runs at the same time is not overwritten.
+            let _lock = match lock_config(env) {
+                Ok(lock) => lock,
+                Err(e) => return refusal(e),
+            };
             let out = setup::apply(env, &parsed, &repo, &write_switch);
             let ok = out
                 .as_object()
@@ -98,6 +107,29 @@ fn run_with(
                 == Some(true);
             reply(if ok { 0 } else { 1 }, &out)
         }
+    }
+}
+
+/// An exclusive lock on `<config>.lock`, held until the guard drops: the same file and method as
+/// `connections.rs` (a copy; the lead merges the two). `None` when the helper folder does not
+/// exist yet: there is no config to lose, and the save creates the folder.
+fn lock_config(env: &Env) -> Result<Option<File>, String> {
+    let mut name = config::config_path(env).into_os_string();
+    name.push(".lock");
+    let opened = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&name);
+    match opened {
+        Ok(file) => {
+            file.lock()
+                .map_err(|e| format!("cannot lock the helper config: {e}"))?;
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
     }
 }
 
@@ -215,30 +247,36 @@ fn opencode_lists_go(env: &Env) -> bool {
         let _ = child.wait();
         return false;
     };
-    let reader = thread::spawn(move || {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout.take(DETECT_MAX_BYTES).read_to_end(&mut bytes);
-        bytes
+        let _ = sender.send(bytes);
     });
     let start = Instant::now();
-    let finished = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
+            Ok(Some(status)) if status.success() => break,
             Ok(None) if start.elapsed() < DETECT_TIMEOUT => {
                 thread::sleep(Duration::from_millis(50));
             }
             _ => {
+                // Failed or too slow: kill it and leave the reader thread to end on its own when
+                // the pipe closes. A program that left a child holding the pipe open would block
+                // a join forever, so nothing here joins it.
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return false;
             }
         }
+    }
+    // The output is already in the pipe; the wait only guards against a child that kept it open.
+    let Ok(bytes) = receiver.recv_timeout(Duration::from_secs(2)) else {
+        return false;
     };
-    let bytes = reader.join().unwrap_or_default();
-    finished
-        && String::from_utf8_lossy(&bytes)
-            .lines()
-            .any(|l| l.trim_start().starts_with("opencode-go/"))
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .any(|l| l.trim_start().starts_with("opencode-go/"))
 }
 
 #[cfg(test)]
@@ -344,5 +382,121 @@ mod tests {
         let (_dir, env) = home();
         let env = env.with("PATH", "/nonexistent");
         assert!(!opencode_lists_go(&env));
+    }
+
+    /// An `opencode` on the PATH that runs `script` under `sh`.
+    fn fake_opencode(env: Env, script: &str) -> (tempfile::TempDir, Env) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().expect("tmp");
+        let path = bin.path().join("opencode");
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let env = env.with("PATH", &format!("{}:/usr/bin:/bin", bin.path().display()));
+        (bin, env)
+    }
+
+    #[test]
+    fn go_is_seen_only_when_opencode_lists_a_go_model() {
+        let (_home, env) = home();
+        let (_bin, listed) = fake_opencode(
+            env.clone(),
+            "echo opencode/big-pickle; echo opencode-go/glm-5.3-flash",
+        );
+        assert!(opencode_lists_go(&listed));
+        let (_bin, other) = fake_opencode(env.clone(), "echo opencode/big-pickle");
+        assert!(!opencode_lists_go(&other));
+        let (_bin, failing) = fake_opencode(env, "echo opencode-go/glm-5.3-flash; exit 1");
+        assert!(!opencode_lists_go(&failing));
+    }
+
+    const VAR: &str = "OPENCODE_API_KEY";
+
+    /// A key folder (700) with `k.env` (600), and a saved config without connections.
+    fn with_key_and_config(env: &Env) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = anthology_helper::keyfile::key_dir(env);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let file = dir.join("k.env");
+        fs::write(&file, format!("{VAR}=not-a-real-key\n")).expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("chmod");
+        config::save(env, &config::defaults("k.env", VAR, Vec::new(), false)).expect("save");
+    }
+
+    fn all_paths(dir: &Path, into: &mut std::collections::BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            into.insert(path.clone());
+            if path.is_dir() {
+                all_paths(&path, into);
+            }
+        }
+    }
+
+    #[test]
+    fn apply_waits_for_the_config_lock_and_keeps_a_change_made_meanwhile() {
+        let (dir, env) = home();
+        with_key_and_config(&env);
+        let lock = lock_config(&env).expect("lock").expect("a lock file");
+        let (sender, receiver) = mpsc::channel();
+        let (thread_env, cwd) = (env.clone(), dir.path().to_path_buf());
+        let worker = thread::spawn(move || {
+            let result = call(
+                &["apply", "--connection", "acct-1=Main"],
+                &thread_env,
+                &cwd,
+                false,
+            );
+            let _ = sender.send(result);
+        });
+        // What a `connections add` that held the lock first would have saved.
+        let mut cfg = config::load(&env).expect("load").expect("config");
+        cfg.connections.push(config::Connection {
+            id: "other".to_string(),
+            label: "Other".to_string(),
+            enabled: true,
+        });
+        config::save(&env, &cfg).expect("save");
+        assert!(
+            receiver.recv_timeout(Duration::from_millis(500)).is_err(),
+            "apply ran while the lock was held"
+        );
+        drop(lock);
+        let (code, out) = receiver
+            .recv_timeout(Duration::from_secs(30))
+            .expect("apply finished once the lock was free");
+        worker.join().expect("worker");
+        assert_eq!(code, 0, "{out}");
+        let ids: Vec<String> = config::load(&env)
+            .expect("load")
+            .expect("config")
+            .connections
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["other", "acct-1"]);
+    }
+
+    #[test]
+    fn apply_leaves_only_the_config_and_its_lock_under_home() {
+        let (dir, env) = home();
+        with_key_and_config(&env);
+        let mut before = std::collections::BTreeSet::new();
+        all_paths(dir.path(), &mut before);
+        let (code, out) = call(
+            &["apply", "--connection", "acct-1=Main"],
+            &env,
+            dir.path(),
+            false,
+        );
+        assert_eq!(code, 0, "{out}");
+        let mut after = std::collections::BTreeSet::new();
+        all_paths(dir.path(), &mut after);
+        let new: Vec<&PathBuf> = after.difference(&before).collect();
+        assert_eq!(
+            new,
+            [&anthology_helper::config::helper_dir(&env).join("config.json.lock")]
+        );
+        assert!(!out.contains("not-a-real-key"));
     }
 }

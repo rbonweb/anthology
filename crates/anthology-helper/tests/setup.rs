@@ -448,8 +448,63 @@ fn a_failed_check_names_the_reason_not_the_key() {
     let out = preview(&env, &a, &repo(&f, false), &no_go);
     let check = get(&list(&out, "connections")[0], "check");
     assert_eq!(get(check, "ok").as_bool(), Some(false));
-    assert!(get(check, "reason").as_str().unwrap().starts_with("auth:"));
+    assert_eq!(get(check, "reason").as_str(), Some("auth"));
+    let detail = get(check, "detail").as_str().expect("detail");
+    assert!(
+        detail.contains("401") && detail.contains("Invalid credential"),
+        "{detail}"
+    );
     assert!(!text(&out).contains(&f.key));
+}
+
+#[test]
+fn a_check_with_no_usable_key_says_unchecked() {
+    let f = with_key_file();
+    put_key(&f, 0o644);
+    let mut a = args(&f);
+    a.check = true;
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    let check = get(&list(&out, "connections")[0], "check");
+    assert_eq!(get(check, "ok").as_bool(), Some(false));
+    assert_eq!(get(check, "reason").as_str(), Some("unchecked"));
+    assert!(get(check, "detail").as_str().unwrap().contains("600"));
+}
+
+/// A key file left in the old folder, `~/.config/anthology/`.
+fn put_stray(f: &Fixture, name: &str, body: &str) {
+    let dir = f.home.join(".config").join("anthology");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn a_stray_key_file_is_listed_by_name_and_counts_toward_the_offer() {
+    let f = bare();
+    put_stray(&f, "old.env", &format!("{VAR}={}\n", f.key));
+    put_stray(&f, "other.env", "SOMETHING_ELSE=1\n");
+    let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
+    assert_eq!(get(&out, "offer").as_bool(), Some(true));
+    assert_eq!(strings(&out, "stray_key_files"), ["old.env"]);
+    assert!(list(&out, "key_files").is_empty());
+    assert!(
+        !text(&out).contains(&f.key),
+        "the stray key value is in the JSON"
+    );
+    // Nothing in the preview moves or reads the file's value into errors.
+    assert!(
+        fs::read_to_string(f.home.join(".config/anthology/old.env"))
+            .unwrap()
+            .contains(&f.key)
+    );
+}
+
+#[test]
+fn no_stray_key_files_is_an_empty_list() {
+    let f = with_key_file();
+    let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
+    assert!(list(&out, "stray_key_files").is_empty());
 }
 
 #[test]
@@ -471,7 +526,251 @@ fn terms_rows_match_on_the_model_name_only() {
     }
     assert!(terms::note("claude-sonnet-5-5").is_none());
     assert!(terms::note("hy4-flash").is_none());
-    for model in ["glm-5.3-flash", "claude-haiku-5-5"] {
-        assert!(terms::note(model).unwrap().chars().count() <= 60);
+    for model in [
+        "glm-5.3-flash",
+        "glm-5.4",
+        "kimi-k3.1-pro",
+        "hy4",
+        "claude-haiku-5-5",
+    ] {
+        assert!(terms::note(model).unwrap().chars().count() <= 60, "{model}");
     }
+}
+
+fn write_repo_file(f: &Fixture, body: &str) {
+    fs::create_dir_all(f.repo.join(".claude")).unwrap();
+    fs::write(f.repo.join(".claude/anthology.json"), body).unwrap();
+}
+
+#[test]
+fn a_malformed_repo_file_blocks_apply_before_the_config_is_saved() {
+    let f = with_key_file();
+    write_repo_file(&f, "this is not json");
+    let mut a = args(&f);
+    a.repo_on = true;
+    let out = apply(&f.env, &a, &repo(&f, true), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(false), "{}", text(&out));
+    let errors = strings(&out, "errors");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("not a JSON object") && e.contains("nothing written")),
+        "{errors:?}"
+    );
+    assert!(
+        !config::config_path(&f.env).exists(),
+        "the config was saved anyway"
+    );
+    // The preview names the same problem, with or without --repo-on.
+    for repo_on in [true, false] {
+        a.repo_on = repo_on;
+        let shown = preview(&f.env, &a, &repo(&f, true), &no_go);
+        let errors = strings(&shown, "errors");
+        assert!(
+            errors.iter().any(|e| e.contains("not a JSON object")),
+            "{repo_on}: {errors:?}"
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|e| e.contains("not a JSON object"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_repo_file_that_is_a_link_or_has_two_links_blocks_apply() {
+    use std::os::unix::fs::symlink;
+    let f = with_key_file();
+    let mut a = args(&f);
+    a.repo_on = true;
+    // The file is a link.
+    fs::create_dir_all(f.repo.join(".claude")).unwrap();
+    let target = f.home.join("elsewhere.json");
+    fs::write(&target, "{}").unwrap();
+    symlink(&target, f.repo.join(".claude/anthology.json")).unwrap();
+    let out = apply(&f.env, &a, &repo(&f, true), &never_written);
+    assert!(
+        strings(&out, "errors")
+            .iter()
+            .any(|e| e.contains("it is a link")),
+        "{}",
+        text(&out)
+    );
+    // The file has a second hard link.
+    fs::remove_file(f.repo.join(".claude/anthology.json")).unwrap();
+    write_repo_file(&f, "{}");
+    fs::hard_link(
+        f.repo.join(".claude/anthology.json"),
+        f.home.join("twin.json"),
+    )
+    .unwrap();
+    let out = apply(&f.env, &a, &repo(&f, true), &never_written);
+    assert!(
+        strings(&out, "errors")
+            .iter()
+            .any(|e| e.contains("more than one hard link")),
+        "{}",
+        text(&out)
+    );
+    // The .claude folder is a link.
+    fs::remove_file(f.home.join("twin.json")).unwrap();
+    fs::remove_dir_all(f.repo.join(".claude")).unwrap();
+    let real = f.home.join("real-claude");
+    fs::create_dir_all(&real).unwrap();
+    symlink(&real, f.repo.join(".claude")).unwrap();
+    let out = apply(&f.env, &a, &repo(&f, true), &never_written);
+    assert!(
+        strings(&out, "errors")
+            .iter()
+            .any(|e| e.contains("the .claude folder is a link")),
+        "{}",
+        text(&out)
+    );
+    assert!(!config::config_path(&f.env).exists());
+}
+
+#[test]
+fn a_bad_repo_file_does_not_matter_when_the_switch_is_not_asked_for() {
+    let f = with_key_file();
+    write_repo_file(&f, "this is not json");
+    let out = apply(&f.env, &args(&f), &repo(&f, true), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+}
+
+#[test]
+fn the_repo_diff_is_empty_when_the_switch_is_already_on() {
+    let f = with_key_file();
+    write_repo_file(&f, "{\n  \"helper\": true\n}\n");
+    let mut on = repo(&f, true);
+    on.helper = true;
+    let out = preview(&f.env, &args(&f), &on, &no_go);
+    assert_eq!(get(get(&out, "diffs"), "repo").as_str(), Some(""));
+}
+
+#[test]
+fn the_config_diff_is_against_the_file_as_it_is_on_disk() {
+    let f = with_key_file();
+    let cfg = config::defaults("k.env", VAR, Vec::new(), false);
+    config::save(&f.env, &cfg).unwrap();
+    // Same config, written with four-space indentation.
+    let old = config::to_json(&cfg).replace("  ", "    ");
+    fs::write(config::config_path(&f.env), &old).unwrap();
+    let mut a = args(&f);
+    a.connections = Vec::new();
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    let diff = get(get(&out, "diffs"), "config")
+        .as_str()
+        .expect("config diff");
+    assert!(
+        diff.starts_with("--- a/config.json\n+++ b/config.json\n"),
+        "{diff}"
+    );
+    assert!(diff.contains("-    \"key_file\": \"k.env\","), "{diff}");
+    assert!(diff.contains("+  \"key_file\": \"k.env\","), "{diff}");
+}
+
+#[test]
+fn a_one_line_change_is_one_removed_and_one_added_line_and_a_huge_file_is_not_diffed() {
+    let f = with_key_file();
+    let cfg = config::defaults("k.env", VAR, Vec::new(), false);
+    config::save(&f.env, &cfg).unwrap();
+    let mut a = args(&f);
+    a.connections = Vec::new();
+    a.quota = Some(config::QuotaBehavior::SonnetNow);
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    let diff = get(get(&out, "diffs"), "config").as_str().expect("diff");
+    let body: Vec<&str> = diff.lines().skip(3).collect();
+    let removed = body.iter().filter(|l| l.starts_with('-')).count();
+    let added = body.iter().filter(|l| l.starts_with('+')).count();
+    assert_eq!((removed, added), (1, 1), "{diff}");
+    assert!(diff.contains("-  \"quota\": \"wait\","), "{diff}");
+    assert!(diff.contains("+  \"quota\": \"sonnet\","), "{diff}");
+    assert!(
+        body.iter().filter(|l| l.starts_with(' ')).count() > 10,
+        "{diff}"
+    );
+    // A saved file of 6,000 different lines is refused, not diffed.
+    let mut big = String::new();
+    for i in 0..6000 {
+        big.push_str(&format!("line {i}\n"));
+    }
+    fs::write(config::config_path(&f.env), &big).unwrap();
+    let out = preview(&f.env, &a, &repo(&f, false), &no_go);
+    // The file no longer parses, so the plan reports it; the diff is the refusal text.
+    assert_eq!(
+        get(get(&out, "diffs"), "config").as_str(),
+        Some("file too large to diff")
+    );
+    assert!(!strings(&out, "errors").is_empty());
+}
+
+#[test]
+fn go_adds_bulk_to_an_existing_config_but_keeps_one_the_user_set() {
+    let f = with_key_file();
+    let cfg = config::defaults("k.env", VAR, Vec::new(), false);
+    config::save(&f.env, &cfg).unwrap();
+    let mut a = args(&f);
+    a.go = true;
+    let out = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    let saved = config::load(&f.env).unwrap().unwrap();
+    assert_eq!(saved.roles[&Role::Bulk].model, "glm-5.3-flash");
+    // A bulk role the user chose stays when --go is passed again.
+    a.roles = vec![(Role::Bulk, Endpoint::Go, "glm-5.4".to_string())];
+    assert_eq!(
+        get(&apply(&f.env, &a, &repo(&f, false), &never_written), "ok").as_bool(),
+        Some(true)
+    );
+    a.roles = Vec::new();
+    assert_eq!(
+        get(&apply(&f.env, &a, &repo(&f, false), &never_written), "ok").as_bool(),
+        Some(true)
+    );
+    let saved = config::load(&f.env).unwrap().unwrap();
+    assert_eq!(saved.roles[&Role::Bulk].model, "glm-5.4");
+    assert_eq!(saved.roles[&Role::Default].model, "claude-haiku-5-5");
+    // The first run kept the saved limits as well.
+    assert_eq!(saved.stall_secs, config::DEFAULT_STALL_SECS);
+}
+
+#[test]
+fn apply_adds_nothing_under_home_but_the_helper_folder_and_the_repo_file() {
+    use std::collections::BTreeSet;
+    fn walk(dir: &Path, into: &mut BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            into.insert(path.clone());
+            if path.is_dir() {
+                walk(&path, into);
+            }
+        }
+    }
+    let f = with_key_file();
+    let mut before = BTreeSet::new();
+    walk(&f.home, &mut before);
+    let mut a = args(&f);
+    a.repo_on = true;
+    let root = f.repo.clone();
+    let write = move |_: &Path| -> Result<bool, String> {
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        fs::write(root.join(".claude/anthology.json"), "{\"helper\": true}\n").unwrap();
+        Ok(true)
+    };
+    let out = apply(&f.env, &a, &repo(&f, true), &write);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    let mut after = BTreeSet::new();
+    walk(&f.home, &mut after);
+    // The lock file is the CLI's: the library adds the config and the folders on the way to it.
+    let config_path = config::config_path(&f.env);
+    let new: Vec<&PathBuf> = after.difference(&before).collect();
+    for path in &new {
+        assert!(config_path.starts_with(path), "{} appeared", path.display());
+    }
+    assert!(new.contains(&&config_path), "{new:?}");
+    // Nothing that was there before went away.
+    assert!(before.is_subset(&after));
+    assert!(f.repo.join(".claude/anthology.json").exists());
 }

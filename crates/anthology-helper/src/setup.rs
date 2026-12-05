@@ -21,7 +21,8 @@ use anthology_core::Env;
 use anthology_pycompat::json::{self, DumpOpts, Map, Value};
 
 use crate::config::{self, Connection, EngineKind, HelperConfig, QuotaBehavior, Role, RoleSpec};
-use crate::http::{self, CheckResult, Endpoints, Failure};
+use crate::failover::Failure;
+use crate::http::{self, CheckResult, Endpoints};
 use crate::keyfile;
 use crate::pairing::Endpoint;
 use crate::terms;
@@ -30,8 +31,15 @@ use crate::terms;
 #[cfg(debug_assertions)]
 const TEST_CONSOLE: &str = "ANTHOLOGY_HELPER_TEST_CONSOLE";
 
-/// The most bytes read from a repo's `.claude/anthology.json` for the diff.
-const MAX_REPO_FILE: u64 = 1 << 20;
+/// The most bytes read from a repo's `.claude/anthology.json`: the runtime reads 64 KiB of it
+/// (`project::config`), and a file that is longer does not parse there, so it does not here.
+const MAX_REPO_FILE: u64 = 65536;
+/// The most bytes read from the saved `config.json` for the diff.
+const MAX_CONFIG_FILE: u64 = 1 << 20;
+/// A diff is refused when a file, after the common start and end are cut, has more lines.
+const MAX_DIFF_LINES: usize = 5000;
+/// The repo file the switch lives in, relative to the repo root.
+const REPO_FILE_REL: &str = ".claude/anthology.json";
 
 /// What the user is told before they agree, word for word.
 const SAYS: [&str; 8] = [
@@ -109,9 +117,29 @@ struct Plan {
     /// The key file and variable the config names; `None` when they could not be settled.
     key: Option<(String, String)>,
     cfg: HelperConfig,
-    /// The config as saved now, `None` when there is no file.
-    old: Option<HelperConfig>,
+    /// The saved file's own text, the base of the diff: re-printing the parsed config would hide
+    /// a change that only touches how the file is written.
+    old_text: Option<String>,
     errors: Vec<String>,
+}
+
+/// The text of the saved `config.json`; `None` when there is none or it cannot be read as text
+/// (`config::load` has already reported that).
+fn read_config_text(env: &Env) -> Option<String> {
+    let path = config::config_path(env);
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let bytes = read_prefix(&path, MAX_CONFIG_FILE).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// At most `max` bytes of a file.
+fn read_prefix(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(max).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The key file and variable to use: the two arguments, else the saved config's, else the only
@@ -141,7 +169,7 @@ fn settle_key(
     }
 }
 
-fn plan(env: &Env, a: &SetupArgs) -> Plan {
+fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
     let mut errors = Vec::new();
     let old = match config::load(env) {
         Ok(old) => old,
@@ -197,13 +225,21 @@ fn plan(env: &Env, a: &SetupArgs) -> Plan {
     if key.is_some() {
         errors.extend(config::validate(&cfg));
         if let Err(e) = keyfile::check_key_file(env, &file, &var) {
-            errors.push(format!("key file {file}: {e}"));
+            errors.push(format!("key file {file:?}: {e}"));
         }
+    }
+    // Whatever would make the switch write refuse is an error now, so the config is never saved
+    // when the switch that goes with it would fail.
+    if a.repo_on
+        && repo.approved
+        && let Err(e) = repo_file_state(&repo.root)
+    {
+        errors.push(e);
     }
     Plan {
         key,
         cfg,
-        old,
+        old_text: read_config_text(env),
         errors,
     }
 }
@@ -241,18 +277,25 @@ fn key_file_rows(env: &Env, found: &[(String, String)]) -> Value {
     )
 }
 
-#[cfg(debug_assertions)]
+/// The HTTPS proxy the environment names (`HTTPS_PROXY`, else `https_proxy`), if any.
+fn proxy(env: &Env) -> Option<String> {
+    ["HTTPS_PROXY", "https_proxy"]
+        .iter()
+        .filter_map(|name| env.get(name))
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 fn endpoints(env: &Env) -> Endpoints {
-    let mut ep = Endpoints::default();
+    let mut ep = Endpoints {
+        proxy: proxy(env),
+        ..Endpoints::default()
+    };
+    #[cfg(debug_assertions)]
     if let Some(url) = env.get(TEST_CONSOLE) {
         ep.console = url.to_string();
     }
     ep
-}
-
-#[cfg(not(debug_assertions))]
-fn endpoints(_env: &Env) -> Endpoints {
-    Endpoints::default()
 }
 
 fn failure_word(f: &Failure) -> &'static str {
@@ -265,24 +308,30 @@ fn failure_word(f: &Failure) -> &'static str {
     }
 }
 
-fn check_row(ok: bool, reason: Option<String>) -> Value {
-    let mut pairs = vec![("ok", Value::Bool(ok))];
-    if let Some(reason) = reason {
-        pairs.push(("reason", Value::Str(reason)));
+/// `{ok:true}`, or `{ok:false, reason, detail}`: `reason` is one bare word (`credit`, `auth`,
+/// `access`, `quota` or `down` from a call, `unchecked` when no call could be made) and `detail`
+/// the sentence behind it.
+fn check_row(failed: Option<(&str, String)>) -> Value {
+    match failed {
+        None => object(vec![("ok", Value::Bool(true))]),
+        Some((reason, detail)) => object(vec![
+            ("ok", Value::Bool(false)),
+            ("reason", text(reason)),
+            ("detail", Value::Str(detail)),
+        ]),
     }
-    object(pairs)
 }
 
 /// One check call per enabled connection, each on its own thread (a call can take 30 seconds),
 /// answered in config order; a disabled connection is `null`.
 fn run_checks(env: &Env, plan: &Plan) -> Vec<Value> {
     let cfg = &plan.cfg;
-    let all = |ok: bool, why: &str| -> Vec<Value> {
+    let unchecked = |why: &str| -> Vec<Value> {
         cfg.connections
             .iter()
             .map(|c| {
                 if c.enabled {
-                    check_row(ok, Some(why.to_string()))
+                    check_row(Some(("unchecked", why.to_string())))
                 } else {
                     Value::Null
                 }
@@ -290,18 +339,18 @@ fn run_checks(env: &Env, plan: &Plan) -> Vec<Value> {
             .collect()
     };
     let Some((file, var)) = &plan.key else {
-        return all(false, "there is no key file to check with");
+        return unchecked("there is no key file to check with");
     };
     let key = match keyfile::read_key(env, file, var) {
-        Ok(secret) => http::Secret::new(secret.expose()),
-        Err(e) => return all(false, &format!("cannot use the key file {file}: {e}")),
+        Ok(secret) => secret,
+        Err(e) => return unchecked(&format!("cannot use the key file {file:?}: {e}")),
     };
     let Some(spec) = cfg
         .roles
         .get(&Role::Default)
         .filter(|s| s.endpoint == Endpoint::Console)
     else {
-        return all(false, "there is no console default role to check with");
+        return unchecked("there is no console default role to check with");
     };
     let ep = endpoints(env);
     thread::scope(|scope| {
@@ -320,11 +369,14 @@ fn run_checks(env: &Env, plan: &Plan) -> Vec<Value> {
                     return Value::Null;
                 };
                 match call.join() {
-                    Ok(CheckResult::Ok) => check_row(true, None),
+                    Ok(CheckResult::Ok) => check_row(None),
                     Ok(CheckResult::Failed { failure, detail }) => {
-                        check_row(false, Some(format!("{}: {detail}", failure_word(&failure))))
+                        check_row(Some((failure_word(&failure), detail)))
                     }
-                    Err(_) => check_row(false, Some("down: the check call stopped".to_string())),
+                    Err(_) => check_row(Some((
+                        "down",
+                        "the check call stopped unexpectedly".to_string(),
+                    ))),
                 }
             })
             .collect()
@@ -348,7 +400,9 @@ fn role_rows(roles: &BTreeMap<Role, RoleSpec>) -> Value {
 }
 
 /// A unified diff of one whole file as a single hunk; `old` is `None` for a file that is new.
-/// Empty when nothing changes.
+/// Empty when nothing changes. The lines both files start and end with are cut first, so only
+/// the changed middle is compared; a middle of more than [`MAX_DIFF_LINES`] lines in either file
+/// is not diffed at all.
 fn unified(name: &str, old: Option<&str>, new: &str) -> String {
     let old_text = old.unwrap_or("");
     if old.is_some() && old_text == new {
@@ -356,11 +410,22 @@ fn unified(name: &str, old: Option<&str>, new: &str) -> String {
     }
     let a: Vec<&str> = old_text.lines().collect();
     let b: Vec<&str> = new.lines().collect();
-    // Longest common run, by table: these files are a few dozen lines.
-    let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            table[i][j] = if a[i] == b[j] {
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (mid_a, mid_b) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    if mid_a.len() > MAX_DIFF_LINES || mid_b.len() > MAX_DIFF_LINES {
+        return "file too large to diff".to_string();
+    }
+    // Longest common run of the middle, by table (a length is at most 5,000, so it fits `u16`).
+    let mut table = vec![vec![0u16; mid_b.len() + 1]; mid_a.len() + 1];
+    for i in (0..mid_a.len()).rev() {
+        for j in (0..mid_b.len()).rev() {
+            table[i][j] = if mid_a[i] == mid_b[j] {
                 table[i + 1][j + 1] + 1
             } else {
                 table[i + 1][j].max(table[i][j + 1])
@@ -368,19 +433,25 @@ fn unified(name: &str, old: Option<&str>, new: &str) -> String {
         }
     }
     let mut body = String::new();
+    for line in &a[..head] {
+        body.push_str(&format!(" {line}\n"));
+    }
     let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            body.push_str(&format!(" {}\n", a[i]));
+    while i < mid_a.len() || j < mid_b.len() {
+        if i < mid_a.len() && j < mid_b.len() && mid_a[i] == mid_b[j] {
+            body.push_str(&format!(" {}\n", mid_a[i]));
             i += 1;
             j += 1;
-        } else if j < b.len() && (i == a.len() || table[i][j + 1] >= table[i + 1][j]) {
-            body.push_str(&format!("+{}\n", b[j]));
+        } else if j < mid_b.len() && (i == mid_a.len() || table[i][j + 1] >= table[i + 1][j]) {
+            body.push_str(&format!("+{}\n", mid_b[j]));
             j += 1;
         } else {
-            body.push_str(&format!("-{}\n", a[i]));
+            body.push_str(&format!("-{}\n", mid_a[i]));
             i += 1;
         }
+    }
+    for line in &a[a.len() - tail..] {
+        body.push_str(&format!(" {line}\n"));
     }
     let from = match old {
         Some(_) => format!("a/{name}"),
@@ -396,44 +467,58 @@ fn unified(name: &str, old: Option<&str>, new: &str) -> String {
     )
 }
 
-/// The repo's `.claude/anthology.json` as text, or `None` when there is none.
-fn read_repo_file(path: &Path) -> Result<Option<String>, String> {
-    use std::io::Read;
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        Ok(m) if !m.file_type().is_file() => {
-            return Err(format!("{} is not a regular file", path.display()));
-        }
+/// The repo's switch file as the runtime's `write_setting` would meet it: its raw text (`None`
+/// when there is no file) and its object. The error is what `write_setting` refuses on, in its
+/// words: a `.claude` folder that is a link, a file that is a link or has more than one hard
+/// link, or one that is not a JSON object (the runtime reads at most 64 KiB of it).
+fn repo_file_state(root: &Path) -> Result<(Option<String>, Map), String> {
+    use std::os::unix::fs::MetadataExt;
+    let refuse = |why: &str| Err(format!("{REPO_FILE_REL}: {why}; nothing written"));
+    let is_link = |m: &fs::Metadata| m.file_type().is_symlink();
+    if fs::symlink_metadata(root.join(".claude")).is_ok_and(|m| is_link(&m)) {
+        return refuse("the .claude folder is a link");
+    }
+    let path = root.join(REPO_FILE_REL);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Map::new())),
+        Err(_) => return refuse("it cannot be read"),
+        Ok(m) if is_link(&m) => return refuse("it is a link"),
+        Ok(m) if m.nlink() > 1 => return refuse("it has more than one hard link"),
+        Ok(m) if !m.file_type().is_file() => return refuse("it is not a JSON object"),
         Ok(_) => {}
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|f| f.take(MAX_REPO_FILE).read_to_end(&mut bytes))
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| format!("{} is not valid UTF-8", path.display()))
+    let Ok(bytes) = read_prefix(&path, MAX_REPO_FILE) else {
+        return refuse("it cannot be read");
+    };
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    match json::loads(&raw).ok().and_then(Value::into_object) {
+        Some(map) => Ok((Some(raw), map)),
+        None => refuse("it is not a JSON object"),
+    }
 }
 
-/// The diff the repo switch would make, as the runtime's `write_setting` would write it.
+/// The diff the repo switch would make, as `write_setting` would write it, against the file's
+/// raw text.
 fn repo_diff(root: &Path) -> Result<String, String> {
-    let path = root.join(".claude").join("anthology.json");
-    let old = read_repo_file(&path)?;
-    let mut map = match &old {
-        None => Map::new(),
-        Some(doc) => json::loads(doc)
-            .ok()
-            .and_then(Value::into_object)
-            .ok_or_else(|| format!("{} is not a JSON object", path.display()))?,
-    };
+    let (old, mut map) = repo_file_state(root)?;
     map.insert("helper".to_string(), Value::Bool(true));
     let opts = DumpOpts {
         ensure_ascii: false,
         ..json::INDENT2
     };
     let new = json::dumps(&Value::Object(map), &opts) + "\n";
-    Ok(unified(".claude/anthology.json", old.as_deref(), &new))
+    Ok(unified(REPO_FILE_REL, old.as_deref(), &new))
+}
+
+/// File names in the old key folder `~/.config/anthology/` that look like key files, names only.
+/// Only the names leave this function, never what is in the files.
+fn stray_key_files(env: &Env) -> Vec<String> {
+    let dir = anthology_core::paths::home(env)
+        .join(".config")
+        .join("anthology");
+    let mut names: Vec<String> = keyfile::find_in(&dir).into_iter().map(|(f, _)| f).collect();
+    names.dedup();
+    names
 }
 
 /// What setup would do, as JSON. `repo` is what the CLI knows of the repo; `detect` reports
@@ -445,7 +530,8 @@ fn repo_diff(root: &Path) -> Result<String, String> {
 pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool) -> Value {
     let found = keyfile::find_key_files(env);
     let go_seen = detect();
-    let offer = !found.is_empty() || go_seen;
+    let stray = stray_key_files(env);
+    let offer = !found.is_empty() || go_seen || !stray.is_empty();
     if !offer {
         return object(vec![
             ("offer", Value::Bool(false)),
@@ -454,7 +540,7 @@ pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool)
             ("says", Value::Array(Vec::new())),
         ]);
     }
-    let mut plan = plan(env, a);
+    let mut plan = plan(env, a, repo);
     let checks = if a.check {
         run_checks(env, &plan)
     } else {
@@ -474,29 +560,33 @@ pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool)
             ])
         })
         .collect();
-    let config_diff = match (&plan.key, config::to_json(&plan.cfg)) {
-        (Some(_), new) => {
-            let old = plan.old.as_ref().map(config::to_json);
-            Value::Str(unified("config.json", old.as_deref(), &new))
-        }
-        (None, _) => Value::Null,
+    let config_diff = if plan.key.is_some() {
+        let new = config::to_json(&plan.cfg);
+        Value::Str(unified("config.json", plan.old_text.as_deref(), &new))
+    } else {
+        Value::Null
     };
-    let repo_diff = if repo.approved {
+    // The switch is shown for any approved repo, since the skill previews before it knows
+    // whether the user wants it; a file `write_setting` would refuse is an error then too (with
+    // `--repo-on` the plan has already reported it).
+    let repo_diff = if !repo.approved {
+        Value::Null
+    } else {
         match repo_diff(&repo.root) {
+            Ok(_) if repo.helper => Value::Str(String::new()),
             Ok(diff) => Value::Str(diff),
             Err(e) => {
-                if a.repo_on {
+                if !a.repo_on {
                     plan.errors.push(e);
                 }
                 Value::Null
             }
         }
-    } else {
-        Value::Null
     };
     object(vec![
         ("offer", Value::Bool(true)),
         ("key_files", key_file_rows(env, &found)),
+        ("stray_key_files", strings(&stray)),
         ("go_seen", Value::Bool(go_seen)),
         ("connections", Value::Array(connections)),
         ("roles", role_rows(&plan.cfg.roles)),
@@ -527,7 +617,7 @@ pub fn apply(
     repo: &Repo,
     write_switch: &dyn Fn(&Path) -> Result<bool, String>,
 ) -> Value {
-    let plan = plan(env, a);
+    let plan = plan(env, a, repo);
     if !plan.errors.is_empty() {
         return refused(&plan.errors);
     }

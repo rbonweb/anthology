@@ -1150,9 +1150,7 @@ impl<'a, 'd> Run<'a, 'd> {
     /// One line in `go-usage.jsonl`: the windows as the Go meter shows them now, and this job's
     /// tokens. Best effort, written for the report, never read to decide anything.
     fn snapshot_go_usage(&self, now: i64) {
-        // SWAP(Task 18): `http::Secret` becomes `keyfile::Secret`; pass `self.deps.key` as is.
-        let key = crate::http::Secret::new(self.deps.key.expose());
-        let Ok(usage) = go_usage(self.deps.http, &key) else {
+        let Ok(usage) = go_usage(self.deps.http, self.deps.key) else {
             return;
         };
         let count = |n: u64| Value::Int(Int::Small(i64::try_from(n).unwrap_or(i64::MAX)));
