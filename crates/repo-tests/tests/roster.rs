@@ -1320,6 +1320,7 @@ mod roster_test {
         for needle in [
             "**Model:** haiku | sonnet | opus",
             "sonnet; opus only when the problem is large or open",
+            "in rounds 1-3, a fix round touching 1-2 files; a scoped re-review of a non-security fix diff",
             "ends with a real check the agent must run before it reports done",
             "then one fresh reviewer on Sonnet (Opus only when the branch is large or open)",
         ] {
