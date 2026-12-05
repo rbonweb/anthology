@@ -40,6 +40,8 @@ use fake_engine::{FakeEngine, fixture_lines};
 const NOW: i64 = 1_796_464_800;
 const KEY_VALUE: &str = "sk-test-canary-0123456789abcdef";
 const FIXTURE_MODEL: &str = "spike-provider/claude-haiku-5-5";
+/// The reset time written in the text of the `quota-429` fixture.
+const QUOTA_RESET: &str = "2026-12-05T18:00:00Z";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -103,6 +105,21 @@ fn failure(name: &str, model: &str) -> Script {
     Script::new(FakeEngine::from_lines(&lines_for(name, model)))
 }
 
+/// A 429 whose first sign is the error message that names the time the limit lifts: the capture's
+/// `api_retry` lines (which name no time, and which Claude Code prints first) are left out.
+fn quota_naming(model: &str, when: &str) -> Script {
+    let lines: Vec<String> = lines_for("quota-429", model)
+        .into_iter()
+        .filter(|l| !l.contains("\"subtype\":\"api_retry\""))
+        .map(|l| l.replace(QUOTA_RESET, when))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains(when)),
+        "the fixture changed"
+    );
+    Script::new(FakeEngine::from_lines(&lines))
+}
+
 /// The worker starts, then says nothing for ever.
 fn hangs_before_working(model: &str) -> Script {
     Script::new(
@@ -114,7 +131,14 @@ fn hangs_before_working(model: &str) -> Script {
 
 /// The worker starts, sends one model message, then says nothing for ever.
 fn stalls_while_working(model: &str) -> Script {
-    let lines: Vec<String> = lines_for("ok", model).into_iter().take(2).collect();
+    let mut lines: Vec<String> = Vec::new();
+    for line in lines_for("ok", model) {
+        let model_message = line.starts_with("{\"type\":\"assistant\"");
+        lines.push(line);
+        if model_message {
+            break;
+        }
+    }
     Script::new(FakeEngine::from_lines(&lines).without_end().hang())
 }
 
@@ -509,6 +533,7 @@ impl Fx {
         Endpoints {
             console: "http://127.0.0.1:9/inference/anthropic".to_string(),
             go_usage: "http://127.0.0.1:9/inference/go/v1/usage".to_string(),
+            ..Endpoints::default()
         }
     }
 
@@ -566,7 +591,8 @@ fn a_clean_write_job_commits_and_reports_done() {
     assert_eq!(r.attempts, 1);
     assert_eq!(r.changed_lines, Some(2));
     assert_eq!(r.cost_basis, "list");
-    assert_eq!(r.cost_usd, Some(0.01003556));
+    let cost = r.cost_usd.expect("a cost on a Console run");
+    assert!((cost - 3.5e-6).abs() < 1e-12, "{cost}");
     assert!(r.tokens.output > 0);
     assert_eq!(engine.starts(), 1);
     assert_eq!(tests.calls(), 1);
@@ -734,6 +760,40 @@ fn all_connections_dead_falls_to_bulk_once() {
 }
 
 #[test]
+fn a_go_run_books_no_cost_whatever_its_result_says() {
+    let fx = fx();
+    let lines: Vec<String> = lines_for("ok", "glm-5.3-flash")
+        .into_iter()
+        .map(|l| {
+            l.replace(
+                "\"total_cost_usd\":0.0000035000000000000004",
+                "\"total_cost_usd\":9.87",
+            )
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("9.87")),
+        "the fixture changed"
+    );
+    let engine = ScriptEngine::new(vec![
+        Script::new(FakeEngine::from_lines(&lines)).writing("src/lib.rs", "two\n"),
+    ]);
+    let args = JobArgs {
+        role: Role::Bulk,
+        ..fx.args()
+    };
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(r.cost_basis, "go-tokens");
+    assert_eq!(r.cost_usd, None);
+    assert!(!r.to_json().contains("9.87"));
+    // Tokens are counted, and nothing is booked in the spend store or the record.
+    assert!(r.tokens.output > 0);
+    assert!(spend::totals(&fx.env).is_empty());
+    assert_eq!(record::load(&fx.env)[0].cost_usd, None);
+}
+
+#[test]
 fn a_dead_bulk_ends_the_chain_as_unavailable() {
     let fx = fx();
     let engine = ScriptEngine::new(vec![
@@ -810,13 +870,7 @@ fn a_go_401_ends_unavailable() {
 fn the_earliest_quota_reset_is_reported() {
     let mut fx = fx();
     fx.cfg.roles.remove(&Role::Bulk);
-    let at = |model: &str, when: &str| {
-        let lines: Vec<String> = lines_for("quota-429", model)
-            .into_iter()
-            .map(|l| l.replace("2026-12-06T03:00:00Z", when))
-            .collect();
-        Script::new(FakeEngine::from_lines(&lines))
-    };
+    let at = quota_naming;
     // The first connection frees up first; the one seen last frees up later.
     let engine = ScriptEngine::new(vec![
         at("conn-a/claude-haiku-5-5", "2026-12-05T20:00:00Z"),
@@ -864,14 +918,14 @@ fn no_enabled_connection_and_no_bulk_is_quota_credit_without_a_start() {
 #[test]
 fn a_go_quota_returns_resets_at() {
     let fx = fx();
-    let engine = ScriptEngine::new(vec![failure("quota-429", "glm-5.3-flash")]);
+    let engine = ScriptEngine::new(vec![quota_naming("glm-5.3-flash", QUOTA_RESET)]);
     let args = JobArgs {
         role: Role::Bulk,
         ..fx.args()
     };
     let r = fx.run(&args, &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
-    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00Z"));
+    assert_eq!(r.resets_at.as_deref(), Some(QUOTA_RESET));
     assert_eq!(r.endpoint, Some(Endpoint::Go));
     assert_eq!(r.cost_basis, "go-tokens");
     assert_eq!(engine.starts(), 1);
@@ -909,8 +963,20 @@ fn a_harder_job_never_falls_to_bulk() {
 #[test]
 fn a_worker_that_is_not_ours_is_unavailable_with_no_failover() {
     let fx = fx();
-    let mut lines = lines_for("ok", "conn-a/claude-haiku-5-5");
-    lines[0] = lines[0].replace("apiKeyHelper", "claude.ai");
+    let lines: Vec<String> = lines_for("ok", "conn-a/claude-haiku-5-5")
+        .into_iter()
+        .map(|l| {
+            if l.contains("\"subtype\":\"init\"") {
+                l.replace("apiKeyHelper", "claude.ai")
+            } else {
+                l
+            }
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("claude.ai")),
+        "the fixture changed"
+    );
     let engine = ScriptEngine::new(vec![Script::new(FakeEngine::from_lines(&lines))]);
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Unavailable);
@@ -1159,7 +1225,7 @@ fn a_read_job_writes_the_answer_to_out() {
     assert_eq!(r.changed_lines, None);
     let out = r.out.clone().expect("an out path");
     assert_eq!(out, fx.side.path().join("answer.md"));
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "Done.");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ok");
     assert_eq!(tests.calls(), 0);
     assert_eq!(fx.helper_worktrees(), 0);
     // The worker works in the folder it was given, with read tools only.
@@ -1198,7 +1264,11 @@ fn an_empty_read_answer_is_a_failure() {
     let fx = fx();
     let mut lines = lines_for("ok", "conn-a/claude-haiku-5-5");
     let last = lines.len() - 1;
-    lines[last] = lines[last].replace("\"result\":\"Done.\"", "\"result\":\"\"");
+    lines[last] = lines[last].replace("\"result\":\"ok\"", "\"result\":\"\"");
+    assert!(
+        lines[last].contains("\"result\":\"\""),
+        "the fixture changed"
+    );
     let engine = ScriptEngine::new(vec![Script::new(FakeEngine::from_lines(&lines))]);
     let r = fx.run(&fx.read_args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Failed);
@@ -1235,6 +1305,7 @@ fn huge_seeded_spend_and_full_go_windows_stop_nothing() {
     let http = Endpoints {
         console: server.url("/inference/anthropic"),
         go_usage: server.url("/usage"),
+        ..Endpoints::default()
     };
 
     let engine = ScriptEngine::new(vec![

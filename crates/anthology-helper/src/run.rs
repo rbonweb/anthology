@@ -909,6 +909,12 @@ impl<'a, 'd> Run<'a, 'd> {
         // The worker and everything it started end before the folder is read.
         run.stop();
         drop(run);
+        // The Go route reports a cost it cannot price: it is dropped here, so it is never booked.
+        let end = if cand.spec.endpoint == Endpoint::Go {
+            end.ignoring_cost()
+        } else {
+            end
+        };
         // A test container the worker started through `run-tests` outlives the worker.
         self.kill_test_containers();
         if let AttemptEnd::Completed {
@@ -930,9 +936,7 @@ impl<'a, 'd> Run<'a, 'd> {
         t.cache_read = t.cache_read.saturating_add(tokens.cache_read);
         t.cache_write = t.cache_write.saturating_add(tokens.cache_write);
         t.output = t.output.saturating_add(tokens.output);
-        if cand.spec.endpoint != Endpoint::Console {
-            return;
-        }
+        // A Go run arrives here with no cost: `run_engine` dropped it.
         if let Some(usd) = cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.res.cost_usd = Some(self.res.cost_usd.unwrap_or(0.0) + usd);
             if let Some(conn) = &cand.conn {
@@ -1235,9 +1239,7 @@ impl<'a, 'd> Run<'a, 'd> {
     /// One line in `go-usage.jsonl`: the windows as the Go meter shows them now, and this job's
     /// tokens. Best effort, written for the report, never read to decide anything.
     fn snapshot_go_usage(&self, now: i64) {
-        // SWAP(Task 18): `http::Secret` becomes `keyfile::Secret`; pass `self.deps.key` as is.
-        let key = crate::http::Secret::new(self.deps.key.expose());
-        let Ok(usage) = go_usage(self.deps.http, &key) else {
+        let Ok(usage) = go_usage(self.deps.http, self.deps.key) else {
             return;
         };
         let count = |n: u64| Value::Int(Int::Small(i64::try_from(n).unwrap_or(i64::MAX)));
