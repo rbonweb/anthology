@@ -8,7 +8,7 @@ use anthology_guard::data::{PREFIX_VARIANTS, PROFILE_ROOTS};
 use anthology_pycompat::json::{Map, Value};
 use anthology_pycompat::path::realpath;
 
-use crate::scanner::py;
+use crate::scanner::{descend, is_blank, parse, py};
 use crate::validate::validate_plugin_root;
 
 /// `BYPASS_NOTE` (GC-8).
@@ -37,11 +37,17 @@ pub const OPS_VERSION: i64 = 1;
 pub const SUBAGENT_MODEL_PATH: [&str; 2] = ["env", "CLAUDE_CODE_SUBAGENT_MODEL"];
 /// `REDACTED`.
 pub const REDACTED: &str = "<redacted>";
+/// `CROSS_SESSION_KEY`: the top-level key that says whether other Claude Code sessions may send
+/// this one messages (`accept`, `hold` or `refuse`).
+pub const CROSS_SESSION_KEY: &str = "crossSessionInbound";
+/// The value [`cross_session_op`] writes: other sessions' messages are delivered.
+pub const CROSS_SESSION_ACCEPT: &str = "accept";
 /// `SHOWN_PATHS`: the only places whose values a diff shows.
-pub const SHOWN_PATHS: [&[&str]; 3] = [
+pub const SHOWN_PATHS: [&[&str]; 4] = [
     &["permissions", "allow"],
     &["permissions", "deny"],
     &["worktree", "baseRef"],
+    &[CROSS_SESSION_KEY],
 ];
 
 /// A settings op (GC-8): `{"op": "add" | "set", "path": [...], "value": v[, "tag": t]}`, or
@@ -209,6 +215,25 @@ pub fn subagent_model_op() -> Op {
     Op::Unset {
         path: SUBAGENT_MODEL_PATH.iter().map(|s| s.to_string()).collect(),
     }
+}
+
+/// `cross_session_op(text)`: the op that sets `crossSessionInbound` to `accept` in the user's
+/// settings.json `text`, or `None` when the key is already there with any value (a value the user
+/// set is never overwritten). It is kept out of [`setup_ops`], so the ops version and the session
+/// start check do not change with it: setup adds it to the plan itself.
+pub fn cross_session_op(text: &str) -> Result<Option<Op>, String> {
+    if !is_blank(text) {
+        let doc = parse(text)?;
+        let chain = descend(&doc, &[Value::Str(CROSS_SESSION_KEY.into())])?;
+        if chain.len() - 1 == 1 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Op::Set {
+        path: vec![CROSS_SESSION_KEY.into()],
+        value: Value::Str(CROSS_SESSION_ACCEPT.into()),
+        tag: None,
+    }))
 }
 
 /// `setup_ops(plugin_root, env=env)`: everything `/anthology:setup` changes in settings.json.

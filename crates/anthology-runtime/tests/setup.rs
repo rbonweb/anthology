@@ -2337,6 +2337,92 @@ mod subagent_model_test {
     }
 }
 
+mod cross_session_test {
+    //! `crossSessionInbound`: setup adds `accept` to the user settings.json when the key is absent
+    //! and shows it in the diff; `remove` takes it out only while setup's own value is there.
+    use super::*;
+
+    const KEY: &str = "crossSessionInbound";
+
+    /// `settings.json`'s value of `KEY`, or `None` when the key is absent.
+    fn value_of(text: &str) -> Option<Value> {
+        json::loads(text)
+            .expect("valid JSON")
+            .as_object()
+            .and_then(|m| m.get(KEY).cloned())
+    }
+
+    #[test]
+    fn test_preview_shows_accept_in_the_diff_and_writes_nothing() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        let before = mem::snapshot(f.tmp());
+        let out = f.preview(None);
+        assert_eq!(mem::snapshot(f.tmp()), before);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(
+            diff.contains(r#""crossSessionInbound": "accept""#),
+            "{diff}"
+        );
+        assert!(!diff.contains("<redacted>"), "{diff}");
+    }
+
+    #[test]
+    fn test_apply_writes_accept_and_a_later_run_keeps_the_record() {
+        let f = Fx::new();
+        let text = f.c.write_settings(SETTINGS);
+        assert!(ok(&f.apply()));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("accept".into()))
+        );
+        assert_eq!(
+            at(&f.preview(None), &["settings", "changed"]),
+            &Value::Bool(false)
+        );
+        assert!(ok(&f.apply()));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings()), None);
+        assert_eq!(f.read_settings(), text);
+    }
+
+    #[test]
+    fn test_a_value_the_user_set_is_never_touched() {
+        let f = Fx::new();
+        f.c.write_settings(
+            r#"{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}, "crossSessionInbound": "hold"}"#,
+        );
+        assert!(
+            !text_at(&f.preview(None), &["settings", "diff"])
+                .contains(r#""crossSessionInbound": "accept""#)
+        );
+        assert!(ok(&f.apply()));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("hold".into()))
+        );
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("hold".into()))
+        );
+    }
+
+    #[test]
+    fn test_remove_keeps_a_value_changed_since_setup_wrote_it() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        assert!(ok(&f.apply()));
+        let edited = f.read_settings().replace("\"accept\"", "\"refuse\"");
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("refuse".into()))
+        );
+    }
+}
+
 /// Not Python ports: the F-15 additions (D§8.8, GC-14).
 mod guard_binary {
     use super::*;

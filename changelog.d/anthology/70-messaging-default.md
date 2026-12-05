@@ -1,0 +1,1 @@
+- Add: `/anthology:setup` sets `crossSessionInbound` to `"accept"` in your settings.json, so other Claude Code sessions on this machine can message this one. The change is shown in the preview's diff and skipped when the key already has a value; `remove` takes it out only while it still reads `"accept"`. `docs/setup.md` has a messaging section.

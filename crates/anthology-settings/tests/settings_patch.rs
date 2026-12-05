@@ -1099,6 +1099,102 @@ fn test_not_part_of_the_setup_ops_or_their_version() {
     );
 }
 
+mod cross_session_op_test {
+    //! `crossSessionInbound`: setup writes `accept` only when the key is absent, and a revert takes
+    //! it out only while it still reads `accept`.
+    use super::*;
+
+    const KEY: &str = "crossSessionInbound";
+
+    fn accept_op() -> Op {
+        cross_session_op("{}")
+            .unwrap()
+            .expect("an absent key gives an op")
+    }
+
+    #[test]
+    fn test_op_sets_accept_only_when_the_key_is_absent() {
+        let expected = v(r#"{"op": "set", "path": ["crossSessionInbound"], "value": "accept"}"#);
+        for text in ["", "{}", r#"{"model": "opus"}"#] {
+            assert_eq!(
+                cross_session_op(text).unwrap().map(|o| o.to_value()),
+                Some(expected.clone()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_any_value_already_set_is_kept() {
+        for text in [
+            r#"{"crossSessionInbound": "hold"}"#,
+            r#"{"crossSessionInbound": "refuse"}"#,
+            r#"{"crossSessionInbound": "accept"}"#,
+            r#"{"crossSessionInbound": null}"#,
+        ] {
+            assert_eq!(cross_session_op(text).unwrap(), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_apply_then_revert_restores_the_original_bytes() {
+        for text in [
+            "{}",
+            r#"{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}}"#,
+        ] {
+            let planned = plan(text, &[accept_op()]).unwrap();
+            assert_eq!(planned.stored.len(), 1, "{text}");
+            assert_eq!(
+                at(&planned.stored[0], &["previous"]),
+                &v(r#"{"present": false}"#),
+                "{text}"
+            );
+            let (new, _) = apply(text, &planned.ops).unwrap();
+            assert_eq!(at(&v(&new), &[KEY]), &Value::Str("accept".into()), "{text}");
+            assert!(
+                plan(&new, &[accept_op()]).unwrap().stored.is_empty(),
+                "{text}"
+            );
+            assert_eq!(revert(&new, &planned.stored).unwrap(), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_the_diff_shows_the_value_not_a_redaction() {
+        let (_, diff) = apply(r#"{"model": "opus"}"#, &[accept_op()]).unwrap();
+        assert!(
+            diff.contains(r#""crossSessionInbound": "accept""#),
+            "{diff}"
+        );
+        assert!(
+            !diff.contains(r#""crossSessionInbound": "<redacted>""#),
+            "{diff}"
+        );
+    }
+
+    #[test]
+    fn test_a_value_set_again_since_is_left_alone_on_revert() {
+        let planned = plan("{}", &[accept_op()]).unwrap();
+        let (new, _) = apply("{}", &planned.ops).unwrap();
+        let edited = new.replace("\"accept\"", "\"refuse\"");
+        assert_ne!(edited, new);
+        let (back, diff) = revert_with_diff(&edited, &planned.stored).unwrap();
+        assert_eq!(back, edited);
+        assert_eq!(diff, "");
+    }
+
+    #[test]
+    fn test_not_part_of_the_setup_ops_or_their_version() {
+        let key = [KEY.to_string()];
+        assert!(!ops().iter().any(|o| o.path() == key.as_slice()));
+    }
+
+    #[test]
+    fn test_key_is_on_a_shown_path() {
+        assert!(SHOWN_PATHS.contains(&[KEY].as_slice()));
+    }
+}
+
 // --- InvalidInputTest ----------------------------------------------------------------------
 
 #[test]
