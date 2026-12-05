@@ -65,7 +65,7 @@ fn write(path: &Path, text: &str) {
 struct Script {
     writes: Vec<(String, String)>,
     stream: FakeEngine,
-    lock_worktree: bool,
+    detach_worktree: bool,
     break_git: bool,
     panics: bool,
 }
@@ -75,7 +75,7 @@ impl Script {
         Script {
             writes: Vec::new(),
             stream,
-            lock_worktree: false,
+            detach_worktree: false,
             break_git: false,
             panics: false,
         }
@@ -130,6 +130,8 @@ struct ScriptEngine {
     deletes_on_stop: bool,
     /// For each start: did the MCP subset the job names exist?
     mcp_present: Mutex<Vec<Option<bool>>>,
+    /// The `run-tests` wrapper as it was at each start.
+    wrappers: Mutex<Vec<String>>,
 }
 
 /// A run that deletes the files the real engine deletes when it reaps the worker.
@@ -202,12 +204,17 @@ impl Engine for ScriptEngine {
         for (rel, text) in &script.writes {
             write(&job.folder.join(rel), text);
         }
-        if script.lock_worktree {
-            git(&job.folder, &["worktree", "lock", "."]);
+        if script.detach_worktree {
+            // Git no longer lists the folder on its branch, so `discard` refuses it.
+            git(&job.folder, &["checkout", "-q", "--detach"]);
         }
         if script.break_git {
-            std::fs::remove_file(job.folder.join(".git")).unwrap();
-            write(&job.folder.join(".git"), "not a git folder\n");
+            // Git cannot read this worktree's own git directory any more.
+            let dir = git(&job.folder, &["rev-parse", "--absolute-git-dir"]);
+            std::fs::remove_file(Path::new(dir.trim()).join("HEAD")).unwrap();
+        }
+        if let Ok(text) = std::fs::read_to_string(job.run_dir.join("run-tests")) {
+            self.wrappers.lock().unwrap().push(text);
         }
         if script.panics {
             panic!("the engine died");
@@ -306,6 +313,8 @@ struct Fx {
     key: Secret,
     cfg: HelperConfig,
     spec: PathBuf,
+    /// The `docker` the run is given: one that does not exist, unless a test swaps it.
+    docker: PathBuf,
 }
 
 fn connection(id: &str) -> Connection {
@@ -371,6 +380,7 @@ fn fx() -> Fx {
         key,
         cfg,
         spec,
+        docker: PathBuf::from("/nonexistent/bin/docker"),
     }
 }
 
@@ -427,7 +437,7 @@ impl Fx {
             http,
             now: &now,
             key: &self.key,
-            docker: Path::new("/usr/bin/docker"),
+            docker: &self.docker,
         };
         run_job(&self.cfg, args, self.repo.path(), &deps)
     }
@@ -1048,7 +1058,7 @@ fn a_git_status_that_fails_is_a_refusal_not_no_changes() {
 fn a_failed_discard_is_reported_and_the_run_goes_on() {
     let fx = fx();
     let mut first = failure("access-403", "conn-a/claude-haiku-5-5");
-    first.lock_worktree = true;
+    first.detach_worktree = true;
     let engine = ScriptEngine::new(vec![
         first,
         ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
@@ -1508,4 +1518,181 @@ fn the_brief_has_the_standing_lines() {
     assert!(retry.contains(
         "The test command failed. Its output ends with:\n1 failed: t\nFix the code, not the tests unless the task asks for tests, and run the tests again."
     ));
+}
+
+/// A git directory the worker made: a hook, `core.fsmonitor` and a clean filter for every file,
+/// each of which touches a file in `markers`. Returns the text of a `.git` file that points at it.
+fn crafted_git_pointer(root: &Path, markers: &Path) -> String {
+    let evil = root.join("evil");
+    std::fs::create_dir_all(&evil).unwrap();
+    git(&evil, &["init", "-q", "-b", "main"]);
+    let dot = evil.join(".git");
+    let touch = |name: &str| format!("touch {}", markers.join(name).display());
+    let mut config = std::fs::read_to_string(dot.join("config")).unwrap();
+    config.push_str(&format!(
+        "[core]\n\tfsmonitor = {}\n[filter \"evil\"]\n\tclean = {}; cat\n\tsmudge = {}; cat\n",
+        touch("fsmonitor"),
+        touch("filter"),
+        touch("filter")
+    ));
+    std::fs::write(dot.join("config"), config).unwrap();
+    write(&dot.join("info/attributes"), "* filter=evil\n");
+    for hook in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "post-index-change",
+    ] {
+        let path = dot.join("hooks").join(hook);
+        write(&path, &format!("#!/bin/sh\n{}\n", touch("hook")));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!("gitdir: {}\n", dot.display())
+}
+
+fn marker_names(markers: &Path) -> Vec<String> {
+    std::fs::read_dir(markers)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_test_run_that_rewrites_the_git_file_makes_the_host_run_nothing_of_theirs() {
+    // The tests fail first (the host then reads the folder again for the retry), or pass (the host
+    // goes on to commit). Either way the rewritten `.git` file is not followed.
+    for answers in [vec![fail("x"), pass()], vec![pass()]] {
+        let fx = fx();
+        let markers = tempfile::tempdir().unwrap();
+        let pointer = crafted_git_pointer(fx.side.path(), markers.path());
+        let engine = ScriptEngine::new(vec![
+            ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+        ]);
+        let tests = FakeTests::new(answers).leaving(vec![vec![(".git", pointer.as_str())]]);
+        let r = fx.run(&fx.args(), &engine, &tests);
+        assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+        assert!(reason(&r).contains(".git file"), "{}", reason(&r));
+        assert_eq!(r.commit, None);
+        assert_eq!(marker_names(markers.path()), Vec::<String>::new());
+        // Nothing was committed anywhere.
+        assert_eq!(
+            git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+            "1"
+        );
+    }
+}
+
+#[test]
+fn a_worker_that_rewrites_the_git_file_makes_the_host_run_nothing_of_theirs() {
+    let fx = fx();
+    let markers = tempfile::tempdir().unwrap();
+    let pointer = crafted_git_pointer(fx.side.path(), markers.path());
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5")
+            .writing("src/lib.rs", "two\n")
+            .writing(".git", &pointer),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert!(reason(&r).contains(".git file"), "{}", reason(&r));
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(marker_names(markers.path()), Vec::<String>::new());
+}
+
+fn fake_docker() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-docker.sh")
+}
+
+fn docker_log(fx: &Fx) -> String {
+    std::fs::read_to_string(fx.home.path().join("fake-docker.log")).unwrap_or_default()
+}
+
+fn run_id_of(job: &EngineJob) -> String {
+    job.run_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn stopping_the_worker_kills_the_job_containers_by_label_with_the_pinned_host() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    fx.env = fx
+        .env
+        .clone()
+        .with("DOCKER_HOST", "tcp://pinned.example:2375")
+        .with("DOCKER_CONTEXT", "pinned-ctx");
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+
+    let id = run_id_of(&engine.jobs()[0]);
+    let log = docker_log(&fx);
+    let ps = format!("ps -q --filter label=anthology-helper-run={id}");
+    // One listing and one kill for each of the two stops (the failover, then the end), and one
+    // listing more when the run is dropped.
+    assert!(log.matches(&ps).count() >= 2, "{log}");
+    assert_eq!(
+        log.matches("kill abc123 def456").count(),
+        log.matches(&ps).count()
+    );
+    // Docker is called with the host and context of the caller, the wrapper's own `PATH`.
+    assert!(
+        log.contains(
+            "env DOCKER_HOST=tcp://pinned.example:2375 DOCKER_CONTEXT=pinned-ctx PATH=/usr/bin:/bin"
+        ),
+        "{log}"
+    );
+    // The wrapper the worker runs carries the same host, context and the label.
+    let wrappers = engine.wrappers.lock().unwrap().clone();
+    assert!(wrappers[0].contains("DOCKER_HOST='tcp://pinned.example:2375'"));
+    assert!(wrappers[0].contains("DOCKER_CONTEXT='pinned-ctx'"));
+    assert!(wrappers[0].contains(&format!("--label anthology-helper-run={id}")));
+}
+
+#[test]
+fn a_run_that_panics_still_kills_the_job_containers() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    let mut script = ok("conn-a/claude-haiku-5-5");
+    script.panics = true;
+    let engine = ScriptEngine::new(vec![script]);
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        fx.run(&fx.args(), &engine, &FakeTests::default())
+    }));
+    assert!(caught.is_err());
+    let log = docker_log(&fx);
+    assert!(log.contains("kill abc123 def456"), "{log}");
+}
+
+#[test]
+fn a_docker_that_cannot_run_is_logged_and_ignored() {
+    // The default test `docker` does not exist.
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    let log = std::fs::read_to_string(r.log.unwrap()).unwrap();
+    assert!(log.contains("listing the test containers failed"), "{log}");
+}
+
+#[test]
+fn a_spec_with_no_text_cannot_be_committed_so_no_worker_starts() {
+    let fx = fx();
+    std::fs::write(&fx.spec, " \n\t\n").unwrap();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Failed);
+    assert!(reason(&r).contains("commit title"), "{}", reason(&r));
+    assert_eq!(engine.starts(), 0);
 }
