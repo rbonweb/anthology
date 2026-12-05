@@ -51,7 +51,12 @@ const REQUIRED_CASES: [&str; 11] = [
 // PATH), so they are smokes.
 const MOVED_TO_SMOKES: [&str; 2] = ["atl-rewrite", "agent-memory-path"];
 // Bash is visible in this case only so that a host-browser launch attempt is recorded and denied.
-const BASH_PROMPT_EXEMPT: [&str; 1] = ["browser-browseros-only"];
+// The two route-helper cases hold Bash because the helper is started as a Bash command.
+const BASH_PROMPT_EXEMPT: [&str; 3] = [
+    "browser-browseros-only",
+    "route-helper-bulk",
+    "route-helper-design",
+];
 // This case holds Write (and Edit) only so that its `max: 0` checks are real.
 const WRITE_PROMPT_EXEMPT: [&str; 1] = ["agent-fields"];
 // The private-key marker is split so no scanner reads this file as a key.
@@ -945,6 +950,30 @@ mod startup_parser_tests {
     #[test]
     fn test_no_startup_section() {
         assert_eq!(startup_refs("# Agent\n"), None);
+    }
+}
+
+mod helper_case_tests {
+    use super::*;
+
+    // The helper line the session start sends, read from its source so the cases cannot drift.
+    fn helper_line() -> String {
+        let text = repo::read("crates/anthology-runtime/src/session_start.rs");
+        let m = Regex::new(r#"(?m)^pub const HELPER_LINE: &str = "([^"\\]*)";$"#)
+            .unwrap()
+            .captures(&text)
+            .expect("session_start.rs has no HELPER_LINE constant");
+        m[1].to_string()
+    }
+
+    #[test]
+    fn test_both_route_helper_prompts_carry_the_helper_line_verbatim() {
+        let cases = all_cases();
+        let line = helper_line();
+        for name in ["route-helper-bulk", "route-helper-design"] {
+            let c = case(&cases, name).unwrap();
+            assert!(prompt(name, c).contains(&line), "{name}");
+        }
     }
 }
 
