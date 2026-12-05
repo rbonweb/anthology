@@ -10,6 +10,8 @@
 #![deny(unsafe_code)]
 
 pub mod config;
+pub mod filter;
+pub mod mcp;
 pub mod pairing;
 // SWAP(Task 13, Task 14): delete `engine_standin` once `engine`, `filter` and `stream` are merged.
 pub mod claude;
