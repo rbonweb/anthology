@@ -2809,6 +2809,66 @@ mod project_own {
         assert!(context(&out).contains("# Anthology routing guide"));
     }
 
+    const IGNORED_HELPER: &str = "anthology: .claude/anthology.json turns the helper on, but this repo is not approved in /anthology:setup, so it is ignored";
+
+    #[test]
+    fn the_helper_switch_on_in_an_unapproved_repo_is_told_about() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        let out = f.go_cwd(&other);
+        assert!(lines(&out).iter().any(|l| l == IGNORED_HELPER), "{out:?}");
+        // the guide stays: the helper switch turns nothing off
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn the_helper_switch_on_in_an_approved_repo_adds_no_note() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        let out = f.go_cwd(&repo);
+        assert!(
+            !lines(&out).iter().any(|l| l.contains("the helper on")),
+            "{out:?}"
+        );
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn a_helper_value_that_is_not_true_is_off() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        for text in [
+            r#"{"helper": false}"#,
+            r#"{"helper": "yes"}"#,
+            r#"{"helper": 1}"#,
+        ] {
+            off_file(&other, text);
+            let out = f.go_cwd(&other);
+            assert!(
+                !lines(&out).iter().any(|l| l.contains("the helper on")),
+                "{text}: {out:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_switch_is_read_at_the_git_top_from_a_subfolder() {
         if !needs_git() {
