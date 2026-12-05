@@ -104,7 +104,7 @@ The remote folder is a copy without git history, so checks that read it (for exa
 | gitleaks | No secrets in the history, using `.gitleaks.toml` |
 | `memory-diff` (`scripts/dev.sh memory-diff`, pull requests) | Lists changed files under `.claude/memory/` and `.claude/agent-memory/` in the job summary, so a memory note is reviewed like code |
 | `startup-budget` (`scripts/dev.sh startup-budget`, then the budget tests) | The per-agent startup budgets and the session-start output budget (9,000 characters) hold |
-| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code. No model is called |
+| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code, and the `skill-packs` smoke attaches, lists, confirms and detaches the fixture packs with the built `anthology skills`. No model is called |
 
 ### What a pull request runs
 

@@ -211,13 +211,19 @@ fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
     assert_ne!(meta["disable-model-invocation"].as_bool(), Some(true));
     let want = format!("{ANTHOLOGY} skills ");
     let cmds = commands(&body);
-    for sub in ["list", "find", "attach", "detach"] {
+    for sub in ["list", "find", "inspect", "attach", "detach"] {
         assert!(
             cmds.iter().any(|c| c.starts_with(&format!("{want}{sub}"))),
             "{sub}"
         );
     }
     assert!(cmds.iter().all(|c| c.starts_with(&want)), "{cmds:?}");
+    // A pack name can come from a dependency list in the pack's own files: always quoted.
+    for c in cmds.iter().filter(|c| c.contains("<pack>")) {
+        assert!(c.contains("'<pack>'"), "unquoted pack name: {c}");
+    }
+    // Wording is pinned on the text with its line breaks folded.
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
     for needle in [
         "explicitly asked",
         "--confirm",
@@ -226,12 +232,20 @@ fn skills_skill_runs_the_wrapper_and_attaches_only_on_request() {
         "dependencies",
         "inspect each dependency",
         "attach only checks the named pack",
+        "which dependencies were not read",
+        "covers them unread",
+        "duplicate_entries",
+        "is not the yes",
+        "ask again",
+        "reuse an earlier digest",
         "third-party data",
+        "output of any command below",
+        "at most one `@`",
         "marketplace updates",
         "--just-me",
         "marketplace add",
     ] {
-        assert!(body.contains(needle), "{needle}");
+        assert!(flat.contains(needle), "{needle}");
     }
     assert!(!body.contains("--yes"), "--yes was replaced by --confirm");
     assert!(!body.to_lowercase().contains("python"), "python");
