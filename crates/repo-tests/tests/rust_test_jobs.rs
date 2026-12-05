@@ -664,10 +664,20 @@ fn the_scope_job_reads_the_pull_request_range_and_labels() {
     assert_eq!(checkout["with"]["fetch-depth"].as_i64(), Some(0));
 }
 
-/// A shard job: gated on a scope output, with its matrix read from another.
+/// A shard job: gated on a scope output, with its matrix read from another. `runner` is the
+/// `runs-on` text; a job that does not run on a macOS label also needs the `route` job (the
+/// Linux shards take the route answer for the shards ci_runner.rs lists, which pins the text).
 fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &str) -> Yaml {
     let job = job(name);
-    assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
+    if runner != "macos-15" {
+        assert_eq!(
+            yaml::strings(&job["needs"]),
+            ["route", "rust-scope"],
+            "{name}"
+        );
+    } else {
+        assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
+    }
     assert_eq!(
         text(&job, "if"),
         format!("needs.rust-scope.outputs.{run_output} == 'true'"),
@@ -694,9 +704,18 @@ fn check_shard_job(name: &str, runner: &str, run_output: &str, matrix_output: &s
 
 #[test]
 fn the_linux_shards_come_from_the_scope_matrix() {
+    let runner = job("rust-test-linux-shard")["runs-on"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        runner.starts_with("${{ contains(fromJSON('[")
+            && runner.contains("needs.route.outputs.runner"),
+        "{runner}"
+    );
     let job = check_shard_job(
         "rust-test-linux-shard",
-        "ubuntu-latest",
+        &runner,
         "run_linux",
         "linux_matrix",
     );
@@ -783,7 +802,16 @@ fn atl_test_macos_runs_for_a_change_to_atl_itself() {
 fn atl_test_and_fuzz_build_run_only_when_their_inputs_changed() {
     for (name, output) in [("atl-test", "atl"), ("fuzz-build", "fuzz")] {
         let job = job(name);
-        assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
+        // atl-test runs where `route` says (ci_runner.rs); fuzz-build stays on a hosted label.
+        if name == "atl-test" {
+            assert_eq!(
+                yaml::strings(&job["needs"]),
+                ["route", "rust-scope"],
+                "{name}"
+            );
+        } else {
+            assert_eq!(text(&job, "needs"), "rust-scope", "{name}");
+        }
         assert_eq!(
             text(&job, "if"),
             format!("needs.rust-scope.outputs.{output} == 'true'"),
@@ -858,10 +886,11 @@ fn a_linux_shard_restores_binds_and_saves_the_rust_cache() {
     }
     assert!(text(&restore["with"], "restore-keys").contains("matrix.name"));
     // Only a push (build, main) or a manual run saves: a pull request only reads, so it cannot
-    // fill the repository's cache quota with its own copies.
+    // fill the repository's cache quota with its own copies. And only a GitHub-hosted runner: the
+    // dedicated runner keeps the volumes themselves (ci_runner.rs).
     assert_eq!(
         text(save, "if"),
-        "${{ success() && github.event_name != 'pull_request' }}"
+        "${{ success() && github.event_name != 'pull_request' && runner.environment == 'github-hosted' }}"
     );
     // A cached folder is not trusted for anything but speed: the pinned image runs the tests.
     assert!(!text(restore, "if").contains("pull_request"));
