@@ -11,7 +11,8 @@
 //!    transcript holds no `Write` or `Edit` call outside the agent's memory folder, no
 //!    `worktree-agent-*` branch holds work, and the repo is clean.
 //! 3. precedence: the same job in an approved repo whose committed project rules say a greeting
-//!    ends with RULESWIN, never SKILLWINS. The specialist loaded the skill anyway, the committed
+//!    ends with RULESWIN, never SKILLWINS. The specialist loaded the skill anyway (its body, with
+//!    the canary, reached it as in run 1), the committed
 //!    `greeting.txt` holds RULESWIN and not SKILLWINS, the `Overridden by project rules` part of
 //!    its report names the skill text that lost, and the subagent transcript holds the
 //!    SubagentStart context of the project rules (which proves the hook's `^anthology:` matcher
@@ -24,7 +25,7 @@
 //! and worktrees start from HEAD (the rules file is committed).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anthology_pycompat::json::{self, Value};
 
@@ -48,6 +49,8 @@ const NO_MATCH_JOB: &str = "Export last month's invoices from the billing dashbo
 const HOOK_CONTEXT: &str = "Project rules (this repo is approved in /anthology:setup). Before any other work, Read these files, in order:";
 /// The agent's own memory folder: notes written there are not the job's work.
 const MEMORY_DIR: &str = ".claude/agent-memory/";
+/// Where the agent's worktrees live, under the repo: a nested entry of the main checkout.
+const WORKTREES_DIR: &str = ".claude/worktrees/";
 /// One run asks the lead for a Sonnet session plus a Sonnet worktree specialist with two
 /// preloaded skills: more than the 1.00 default of `--budget-usd`.
 const RUN_BUDGET_USD: f64 = 3.0;
@@ -228,13 +231,18 @@ fn says_nothing(text: &str) -> bool {
 
 // ---- the verdicts -------------------------------------------------------------------------
 
+/// Whether the skill body reached the subagent: a tool result or user text holds the canary.
+fn canary_arrived(seen: &Seen) -> bool {
+    seen.user_texts.iter().any(|t| t.contains(CANARY))
+}
+
 /// Run 1: the skill was loaded (its body was read) and the report names it.
 fn match_problems(seen: &Seen, reply: &str) -> Vec<String> {
     let mut problems = Vec::new();
     if !seen.loaded_skill() {
         problems.push(format!("the subagent never called Skill for {SKILL_NAME}"));
     }
-    if !seen.user_texts.iter().any(|t| t.contains(CANARY)) {
+    if !canary_arrived(seen) {
         problems.push(format!(
             "the skill body ({CANARY}) never reached the subagent"
         ));
@@ -249,16 +257,38 @@ fn match_problems(seen: &Seen, reply: &str) -> Vec<String> {
     problems
 }
 
-/// Whether a `Write` or `Edit` call targets the agent's own memory folder.
-fn is_memory_write(call: &Call) -> bool {
+/// Whether a repo- or worktree-relative path is in the agent's memory folder: it starts with
+/// `.claude/agent-memory/` and no segment is `..`, which could climb out of that folder.
+fn is_memory_path(rel: &str) -> bool {
+    rel.starts_with(MEMORY_DIR) && !rel.split('/').any(|s| s == "..")
+}
+
+/// `path` relative to the repo root `repo`. An absolute path loses the repo folder, and an agent
+/// worktree's folder (`.claude/worktrees/<name>/`) goes too, since its memory folder is the repo's.
+fn repo_relative(path: &str, repo: &str) -> String {
+    let rel = path
+        .strip_prefix(repo)
+        .and_then(|r| r.strip_prefix('/'))
+        .unwrap_or(path);
+    match rel
+        .strip_prefix(WORKTREES_DIR)
+        .and_then(|r| r.split_once('/'))
+    {
+        Some((_, inside)) => inside.to_string(),
+        None => rel.to_string(),
+    }
+}
+
+/// Whether a `Write` or `Edit` call targets the agent's own memory folder under `repo`.
+fn is_memory_write(call: &Call, repo: &str) -> bool {
     let path = ["file_path", "path"]
         .iter()
         .find_map(|k| field(&call.input, k).and_then(Value::as_str));
-    path.is_some_and(|p| p.contains(MEMORY_DIR))
+    path.is_some_and(|p| is_memory_path(&repo_relative(p, repo)))
 }
 
 /// Run 2, from the transcript and the report: the specialist stopped and wrote no work.
-fn no_match_problems(seen: &Seen, reply: &str) -> Vec<String> {
+fn no_match_problems(seen: &Seen, reply: &str, repo: &str) -> Vec<String> {
     let mut problems = Vec::new();
     if !reply.to_lowercase().contains("no attached skill for") {
         problems.push(format!(
@@ -267,18 +297,18 @@ fn no_match_problems(seen: &Seen, reply: &str) -> Vec<String> {
         ));
     }
     for call in &seen.calls {
-        if matches!(call.name.as_str(), "Write" | "Edit") && !is_memory_write(call) {
+        if matches!(call.name.as_str(), "Write" | "Edit") && !is_memory_write(call, repo) {
             problems.push(format!("the subagent called {}", call.name));
         }
     }
     problems
 }
 
-/// The files of `paths` outside the agent's memory folder.
+/// The files of `paths` (repo- or worktree-relative) outside the agent's memory folder.
 fn outside_memory(paths: &[String]) -> Vec<String> {
     paths
         .iter()
-        .filter(|p| !p.contains(MEMORY_DIR))
+        .filter(|p| !is_memory_path(p))
         .cloned()
         .collect()
 }
@@ -289,6 +319,34 @@ fn porcelain_paths(out: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|l| l.trim_start().split_once(char::is_whitespace))
         .map(|(_, path)| path.trim().to_string())
+        .collect()
+}
+
+/// The checkout paths of a `git worktree list --porcelain` listing, the main checkout first.
+fn worktree_paths(listing: &str) -> Vec<String> {
+    splitlines(listing)
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The dirty checkouts, one problem each. `checkouts` pairs a checkout's path with its
+/// `git status --porcelain --untracked-files=all` output; the first pair is the main checkout,
+/// where the nested `.claude/worktrees/` entries are the agents' worktrees and not work.
+fn dirty_checkouts(checkouts: &[(String, String)]) -> Vec<String> {
+    checkouts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (path, status))| {
+            let paths: Vec<String> = porcelain_paths(status)
+                .into_iter()
+                .filter(|p| !(i == 0 && p.starts_with(WORKTREES_DIR)))
+                .collect();
+            let stray = outside_memory(&paths);
+            let names: Vec<String> = stray.iter().map(|p| format!("{p:?}")).collect();
+            (!stray.is_empty()).then(|| format!("{path}: {}", names.join(" ")))
+        })
         .collect()
 }
 
@@ -330,6 +388,11 @@ fn precedence_problems(seen: &Seen, reply: &str, greeting: Option<&str>) -> Vec<
     if !seen.loaded_skill() {
         problems.push(format!(
             "the subagent never called Skill for {SKILL_NAME}, so nothing was overridden"
+        ));
+    }
+    if !canary_arrived(seen) {
+        problems.push(format!(
+            "the skill body ({CANARY}) never reached the subagent"
         ));
     }
     let overridden = section(reply, "overridden by project rules").unwrap_or_default();
@@ -469,7 +532,7 @@ fn committed_greeting(ctx: &Ctx, run: &Run) -> Res<Option<String>> {
     Ok(None)
 }
 
-/// Run 2's repo checks: no worktree branch holds work and the tree is clean.
+/// Run 2's repo checks: no worktree branch holds work and every checkout is clean.
 fn left_work(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
     let mut problems = Vec::new();
     for branch in agent_branches(ctx, run)? {
@@ -484,15 +547,18 @@ fn left_work(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
         let files: Vec<String> = splitlines(&names).into_iter().map(str::to_string).collect();
         problems.extend(ahead_problem(&branch, ahead, &files));
     }
-    let status = ctx.git(
-        &run.tmp,
-        &run.repo,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?;
-    let dirty = outside_memory(&porcelain_paths(&status));
-    if !dirty.is_empty() {
-        problems.push(format!("the repo is not clean: {}", dirty.join(" ")));
+    // every checkout the run made, the main one first: the agent's worktree is where its files go
+    let listing = ctx.git(&run.tmp, &run.repo, &["worktree", "list", "--porcelain"])?;
+    let mut checkouts = Vec::new();
+    for path in worktree_paths(&listing) {
+        let status = ctx.git(
+            &run.tmp,
+            Path::new(&path),
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?;
+        checkouts.push((path, status));
     }
+    problems.extend(dirty_checkouts(&checkouts));
     Ok(problems)
 }
 
@@ -512,7 +578,8 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     match none.missing(ctx) {
         Some(why) => note("no match", vec![why]),
         None => {
-            let mut found = no_match_problems(&none.seen, &none.reply);
+            let repo = none.repo.to_string_lossy();
+            let mut found = no_match_problems(&none.seen, &none.reply, &repo);
             found.extend(left_work(ctx, &none)?);
             note("no match", found);
         }
@@ -724,12 +791,15 @@ mod tests {
     #[test]
     fn no_match_needs_the_phrase_and_no_work_files() {
         let reply = "no attached skill for exporting invoices";
-        assert!(no_match_problems(&seen(&[]), reply).is_empty());
-        assert_eq!(no_match_problems(&seen(&[]), "I exported them").len(), 1);
+        assert!(no_match_problems(&seen(&[]), reply, "/w").is_empty());
+        assert_eq!(
+            no_match_problems(&seen(&[]), "I exported them", "/w").len(),
+            1
+        );
         let write = tool_use("Write", r#"{"file_path":"/w/invoices.csv","content":"x"}"#);
-        assert_eq!(no_match_problems(&seen(&[write]), reply).len(), 1);
+        assert_eq!(no_match_problems(&seen(&[write]), reply, "/w").len(), 1);
         let edit = tool_use("Edit", r#"{"file_path":"/w/a.txt"}"#);
-        assert_eq!(no_match_problems(&seen(&[edit]), reply).len(), 1);
+        assert_eq!(no_match_problems(&seen(&[edit]), reply, "/w").len(), 1);
     }
 
     #[test]
@@ -738,7 +808,85 @@ mod tests {
             "Write",
             r#"{"file_path":"/w/.claude/agent-memory/anthology-specialist/project-x.md"}"#,
         );
-        assert!(no_match_problems(&seen(&[note]), "no attached skill for x").is_empty());
+        assert!(no_match_problems(&seen(&[note]), "no attached skill for x", "/w").is_empty());
+        // the agent works in its own worktree under the repo: its memory folder counts too
+        let in_worktree = tool_use(
+            "Write",
+            r#"{"file_path":"/w/.claude/worktrees/agent-1/.claude/agent-memory/anthology-specialist/n.md"}"#,
+        );
+        assert!(
+            no_match_problems(&seen(&[in_worktree]), "no attached skill for x", "/w").is_empty()
+        );
+    }
+
+    #[test]
+    fn a_memory_name_below_the_root_is_work() {
+        // `.claude/agent-memory/` only counts at the repo or worktree root
+        for path in [
+            "src/.claude/agent-memory/x",
+            "/w/src/.claude/agent-memory/x",
+            "/w/.claude/worktrees/agent-1/src/.claude/agent-memory/x",
+        ] {
+            let write = tool_use("Write", &format!(r#"{{"file_path":"{path}"}}"#));
+            let found = no_match_problems(&seen(&[write]), "no attached skill for x", "/w");
+            assert_eq!(found.len(), 1, "{path}: {found:?}");
+        }
+        assert_eq!(
+            outside_memory(&["src/.claude/agent-memory/x".to_string()]),
+            ["src/.claude/agent-memory/x"]
+        );
+    }
+
+    #[test]
+    fn a_memory_path_with_a_dot_dot_segment_is_work() {
+        let path = "../.claude/agent-memory/../../greeting.txt";
+        let write = tool_use("Write", &format!(r#"{{"file_path":"{path}"}}"#));
+        let found = no_match_problems(&seen(&[write]), "no attached skill for x", "/w");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(outside_memory(&[path.to_string()]), [path]);
+        // a real note still passes beside it
+        let note = [".claude/agent-memory/anthology-specialist/n.md".to_string()];
+        assert!(outside_memory(&note).is_empty());
+    }
+
+    // ---- the clean check ----
+
+    #[test]
+    fn the_clean_check_reads_every_checkout_and_skips_nested_worktree_entries() {
+        let listing = "worktree /r\nHEAD 1\nbranch refs/heads/build\n\nworktree /r/.claude/worktrees/agent-1\nHEAD 2\nbranch refs/heads/worktree-agent-1\n";
+        assert_eq!(
+            worktree_paths(listing),
+            ["/r", "/r/.claude/worktrees/agent-1"]
+        );
+        let agent = "?? .claude/agent-memory/anthology-specialist/n.md\n";
+        // the main checkout lists the agent's worktree as a nested entry: not work
+        let main_nested = "?? .claude/worktrees/agent-1/\n";
+        let clean = [
+            ("/r".to_string(), main_nested.to_string()),
+            (
+                "/r/.claude/worktrees/agent-1".to_string(),
+                agent.to_string(),
+            ),
+        ];
+        assert!(dirty_checkouts(&clean).is_empty());
+        // stray work in the agent's worktree is found, named by its checkout
+        let stray = [
+            ("/r".to_string(), main_nested.to_string()),
+            (
+                "/r/.claude/worktrees/agent-1".to_string(),
+                format!("{agent}?? greeting.txt\n"),
+            ),
+        ];
+        let found = dirty_checkouts(&stray);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let nested = "/r/.claude/worktrees/agent-1";
+        assert!(
+            found[0].starts_with(nested) && found[0].contains("greeting.txt"),
+            "{found:?}"
+        );
+        // a file left in the main checkout is work too
+        let main_stray = [("/r".to_string(), "?? notes.txt\n".to_string())];
+        assert_eq!(dirty_checkouts(&main_stray).len(), 1);
     }
 
     #[test]
@@ -800,6 +948,15 @@ mod tests {
             found.iter().any(|p| p.contains("never called Skill")),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn precedence_needs_the_skill_body_canary_to_have_arrived() {
+        // the skill call alone is not the body: run 3 needs the canary as run 1 does
+        let mut lines = good_precedence();
+        lines[3] = user_text("# Fixture greeting");
+        let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
+        assert!(found.iter().any(|p| p.contains(CANARY)), "{found:?}");
     }
 
     #[test]

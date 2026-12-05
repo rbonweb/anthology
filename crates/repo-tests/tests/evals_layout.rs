@@ -1353,7 +1353,7 @@ mod workflow_tests {
             set_of(&["max_cost_usd", "smoke_budget_usd"])
         );
         assert_eq!(inputs["max_cost_usd"]["default"].as_str(), Some("20"));
-        assert_eq!(inputs["smoke_budget_usd"]["default"].as_str(), Some("10"));
+        assert_eq!(inputs["smoke_budget_usd"]["default"].as_str(), Some("20"));
     }
 
     #[test]
@@ -1448,7 +1448,7 @@ mod workflow_tests {
         assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"].as_str(), Some("0"));
         assert!(text_of(&env["MAX_COST_USD"]).contains("inputs.max_cost_usd"));
         assert!(text_of(&run_step["run"]).contains(r#"--max-cost-usd "$MAX_COST_USD""#));
-        // the smokes' own ceiling is a dispatch input too: the model smokes outgrew the 10 default
+        // the smokes' own ceiling is a dispatch input too: the model smokes outgrew 10, so 20 is the default
         assert!(text_of(&env["SMOKE_BUDGET_USD"]).contains("inputs.smoke_budget_usd"));
         assert!(
             text_of(&run_step["run"]).contains(r#"--smoke-total-budget-usd "$SMOKE_BUDGET_USD""#)
