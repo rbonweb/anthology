@@ -2831,7 +2831,10 @@ mod project_rules_test {
         let many: Vec<String> = (0..12).map(|i| format!("\"r{i}.md\"")).collect();
         write_config(&repo, &format!("{{\"rules\": [{}]}}", many.join(", ")));
         let v = f.preview_d(Some(&repo), &f.deps());
-        let shown = at(&v, &["project_rules", "rules"]).as_array().unwrap().len();
+        let shown = at(&v, &["project_rules", "rules"])
+            .as_array()
+            .unwrap()
+            .len();
         assert_eq!(shown, 8);
     }
 
@@ -2871,7 +2874,10 @@ mod project_rules_test {
             ],
         );
         assert_eq!((code, err.as_str()), (0, ""), "{v:?}");
-        assert!(f.approved(FAKE_REPO_KEY), "the file is written in an approved repo");
+        assert!(
+            f.approved(FAKE_REPO_KEY),
+            "the file is written in an approved repo"
+        );
         assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
         assert_eq!(
             fs::read_to_string(repo.join(CONFIG)).unwrap(),

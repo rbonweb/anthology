@@ -13,8 +13,8 @@ use anthology_core::git::RealGit;
 use anthology_pycompat::json::{self, Value};
 use anthology_runtime::project::{self, AGENTS_IGNORED, AgentChoice, GUIDE_KEY, Switch};
 use anthology_runtime::project_rules::{
-    DEFAULT_RULES_REL, MAX_RULE_LEN, MAX_RULES, MAX_RULES_BYTES, PRECEDENCE, RULES_HEAD,
-    RULES_KEY, context, rules_entry_ok, rules_files, run, write_setting,
+    DEFAULT_RULES_REL, MAX_RULE_LEN, MAX_RULES, MAX_RULES_BYTES, PRECEDENCE, RULES_HEAD, RULES_KEY,
+    context, rules_entry_ok, rules_files, run, write_setting,
 };
 use anthology_testkit::mem::{MemCase, needs_git};
 
@@ -513,13 +513,30 @@ fn rules_entry_ok_takes_plain_paths_and_files_not_yet_made() {
     write(&repo, "docs/real.md", "x\n");
     write(&repo, "big.md", &"x".repeat(MAX_RULES_BYTES as usize + 1));
     fs::create_dir_all(repo.join("adir")).unwrap();
-    for good in ["docs/real.md", "./docs/real.md", "not-yet.md", "docs/new/x.md"] {
+    for good in [
+        "docs/real.md",
+        "./docs/real.md",
+        "not-yet.md",
+        "docs/new/x.md",
+    ] {
         assert!(rules_entry_ok(&repo, good), "{good:?}");
     }
     let long = "a".repeat(MAX_RULE_LEN + 1);
     for bad in [
-        "", "/etc/x", "../x", "a/../../x", "a`b", "a\nb", "a\u{202e}b", "a\u{fffd}", "out.md",
-        "dangling.md", "big.md", "adir", ".", &long,
+        "",
+        "/etc/x",
+        "../x",
+        "a/../../x",
+        "a`b",
+        "a\nb",
+        "a\u{202e}b",
+        "a\u{fffd}",
+        "out.md",
+        "dangling.md",
+        "big.md",
+        "adir",
+        ".",
+        &long,
     ] {
         assert!(!rules_entry_ok(&repo, bad), "{bad:?}");
     }
