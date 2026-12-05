@@ -30,6 +30,7 @@ pub mod stream;
 pub mod worktree;
 
 pub mod claude;
+pub mod pgid;
 pub mod settings;
 
 pub mod brief;

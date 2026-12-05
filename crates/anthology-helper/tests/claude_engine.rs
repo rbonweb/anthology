@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use anthology_core::Env;
 use anthology_helper::claude::{
-    ClaudeCodeEngine, EXPECTED_API_KEY_SOURCE, argv, find_claude, worker_env,
+    ClaudeCodeEngine, EXPECTED_API_KEY_SOURCE, argv, find_claude, sweep_stale, worker_env,
 };
 use anthology_helper::engine::{Engine, EngineJob, EngineRun, Event, Next};
 use anthology_helper::filter::Filter;
 use anthology_helper::pairing::{CONSOLE_URL, Endpoint, GO_URL};
+use anthology_helper::pgid::process_start_epoch;
 use anthology_helper::settings::{EMPTIED_VARS, run_settings, write_settings};
 use anthology_pycompat::json::{self, Map, Value};
 
@@ -115,7 +116,8 @@ impl Rig {
 
     fn job(&self, endpoint: Endpoint, model_id: &str, mode: &str) -> EngineJob {
         let folder = self.p("job");
-        let glob = format!("//{}/**", folder.display());
+        // The spelling of Task 13: `//<absolute path>/**`.
+        let glob = format!("/{}/**", folder.display());
         let rules = vec![
             format!("Read({glob})"),
             format!("Edit({glob})"),
@@ -367,7 +369,8 @@ fn a_user_gateway_in_settings_is_overridden_by_the_run_settings() {
     let settings = rig.captured_settings();
     let env = settings_env(&settings);
 
-    assert_eq!(EMPTIED_VARS.len(), 24);
+    // The 24 measured names, and the 7 that close proxy and runtime routes.
+    assert_eq!(EMPTIED_VARS.len(), 31);
     for var in [
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_API_KEY",
@@ -377,6 +380,13 @@ fn a_user_gateway_in_settings_is_overridden_by_the_run_settings() {
         "CLAUDE_CODE_USE_FOUNDRY",
         "AWS_BEARER_TOKEN_BEDROCK",
         "ANTHROPIC_CUSTOM_HEADERS",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "NODE_OPTIONS",
     ] {
         assert!(EMPTIED_VARS.contains(&var), "{var} is not in EMPTIED_VARS");
     }
@@ -422,10 +432,55 @@ fn the_run_settings_hold_the_filter_rules_and_the_always_denied_tools() {
     for tool in R4_TOOLS.iter().chain(&["WebFetch", "WebSearch", "Skill"]) {
         assert!(deny.iter().any(|d| d == tool), "{tool} is not denied");
     }
+    // Claude Code's own configuration is out of reach, in both spellings, for reading and editing.
+    for rule in [
+        "Edit(**/.claude/settings.json)",
+        "Read(**/.claude/settings.local.json)",
+        "Edit(//**/.claude/hooks/**)",
+        "Read(//**/.claude/skills/**)",
+        "Edit(**/.claude.json)",
+    ] {
+        assert!(deny.iter().any(|d| d == rule), "{rule} is not denied");
+    }
+    // But not the whole `.claude` folder: write jobs run in `<repo>/.claude/worktrees/helper-*`.
+    assert!(
+        !deny.iter().any(|d| d.ends_with(".claude/**)")),
+        "a rule would deny the job folder itself"
+    );
+    assert_eq!(
+        perms.get("defaultMode").and_then(Value::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        perms
+            .get("disableBypassPermissionsMode")
+            .and_then(Value::as_str),
+        Some("disable")
+    );
     let mut seen = deny.clone();
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), deny.len(), "a deny rule is listed twice");
+}
+
+#[test]
+fn a_bare_bash_is_denied_unless_the_filter_allows_a_command() {
+    let rig = Rig::new();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    let denies_bash = |job: &EngineJob| {
+        let v = run_settings(job);
+        let perms = v.as_object().unwrap().get("permissions").unwrap();
+        strings(perms.as_object().unwrap().get("deny").unwrap())
+            .iter()
+            .any(|d| d == "Bash")
+    };
+    // No wrapper: a user's own `allow: ["Bash"]` must not give the job a shell.
+    assert!(denies_bash(&job));
+    // With the test wrapper allowed, the shell stays for it (a deny rule would win over its allow).
+    job.filter
+        .allow_rules
+        .push("Bash(/runs/r1/run-tests)".to_string());
+    assert!(!denies_bash(&job));
 }
 
 #[test]
@@ -482,8 +537,6 @@ fn a_parent_secret_never_reaches_the_worker() {
         "LANG",
         "LC_ALL",
         "CLAUDE_CONFIG_DIR",
-        "DOCKER_HOST",
-        "DOCKER_CONTEXT",
         "ENABLE_TOOL_SEARCH",
         "CLAUDE_CODE_SKIP_PROMPT_HISTORY",
         "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
@@ -543,8 +596,6 @@ fn the_worker_environment_keeps_only_the_listed_names_and_absolute_path_entries(
         ("LANG", "C"),
         ("LC_ALL", "C"),
         ("CLAUDE_CONFIG_DIR", "/cfg"),
-        ("DOCKER_HOST", "unix:///d.sock"),
-        ("DOCKER_CONTEXT", "ctx"),
         ("ENABLE_TOOL_SEARCH", "true"),
         ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1"),
         ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"),
@@ -553,8 +604,32 @@ fn the_worker_environment_keeps_only_the_listed_names_and_absolute_path_entries(
     }
     assert_eq!(got.get("FOO"), None);
     assert_eq!(got.get("ANTHOLOGY_HOST_MODE"), None);
+    // The test wrapper owns the Docker variables: the worker never gets them.
+    assert_eq!(got.get("DOCKER_HOST"), None);
+    assert_eq!(got.get("DOCKER_CONTEXT"), None);
     // A name that is unset stays unset.
     assert_eq!(worker_env(&Env::default()).get("HOME"), None);
+}
+
+#[test]
+fn a_relative_path_variable_is_not_copied() {
+    let parent = Env::default()
+        .with("HOME", "home/u")
+        .with("TMPDIR", "tmp")
+        .with("SHELL", "bin/sh")
+        .with("CLAUDE_CONFIG_DIR", "cfg")
+        .with("USER", "u");
+    let got = worker_env(&parent);
+    for name in ["HOME", "TMPDIR", "SHELL", "CLAUDE_CONFIG_DIR"] {
+        assert_eq!(got.get(name), None, "{name} was copied");
+    }
+    // Names that are not paths do not need to be absolute.
+    assert_eq!(got.get("USER"), Some("u"));
+    // An empty value is not an absolute path either.
+    assert_eq!(
+        worker_env(&Env::default().with("HOME", "")).get("HOME"),
+        None
+    );
 }
 
 #[test]
@@ -604,6 +679,7 @@ fn the_settings_file_is_private_and_gone_after_the_run() {
 
     assert_eq!(rig.captured("settings.mode").trim(), "-rw-------");
     assert!(!rig.p("run/settings.json").exists());
+    assert!(!rig.p("run/worker.pgid").exists());
     assert!(!mcp.exists());
     // The log stays: the caller reads it.
     assert!(rig.p("run/log.jsonl").exists());
@@ -691,6 +767,25 @@ fn stop_kills_the_whole_group() {
         run.next(Duration::from_millis(50)),
         Next::Ended(_)
     ));
+}
+
+#[test]
+fn stop_also_ends_what_a_tool_put_in_a_group_of_its_own() {
+    let rig = Rig::new();
+    let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:tool");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+    let tool = rig.captured_pid("sleep.pid");
+    assert!(alive(tool));
+
+    run.stop();
+
+    assert!(gone_within(claude, 5));
+    assert!(
+        gone_within(tool, 5),
+        "the tool's process survived the stop: it leads a group of its own"
+    );
 }
 
 #[test]
@@ -851,4 +946,371 @@ fn an_empty_allow_list_leaves_out_the_flag() {
         .collect();
     assert_eq!(value_after(&text, "--settings"), "/run/settings.json");
     assert!(!text.iter().any(|a| a == "--allowedTools"));
+}
+
+// ---- skills, rules, folders and lines ----
+
+fn name_a_skill(job: &mut EngineJob) {
+    job.filter.allow_rules.push("Skill(review)".to_string());
+    job.filter.allowed_tools.push("Skill(review)".to_string());
+}
+
+#[test]
+fn a_named_skill_leaves_slash_commands_on_and_a_missing_one_turns_them_off() {
+    let rig = Rig::new();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    let off = |job: &EngineJob| {
+        argv(job, Path::new("/run/settings.json"))
+            .iter()
+            .any(|a| a == "--disable-slash-commands")
+    };
+    assert!(off(&job), "no skill named: slash commands are off");
+    name_a_skill(&mut job);
+    assert!(!off(&job), "a skill is named: slash commands stay on");
+    // The bare deny and the flag follow the same answer.
+    let deny = strings(
+        run_settings(&job)
+            .as_object()
+            .unwrap()
+            .get("permissions")
+            .and_then(Value::as_object)
+            .unwrap()
+            .get("deny")
+            .unwrap(),
+    );
+    assert!(!deny.iter().any(|d| d == "Skill"));
+    let args: Vec<String> = argv(&job, Path::new("/s"))
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let disallowed = value_after(&args, "--disallowedTools");
+    assert!(!disallowed.split(',').any(|d| d == "Skill"));
+}
+
+#[test]
+fn a_brief_that_starts_with_a_slash_is_refused_when_a_skill_is_named() {
+    let rig = Rig::new();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    name_a_skill(&mut job);
+    for brief in ["/review the change", "  \n\t/review", "/"] {
+        job.brief = brief.to_string();
+        let err = rig.engine().start(&job).err().unwrap();
+        assert!(err.contains("starts with `/`"), "{err}");
+    }
+    // Nothing was written or started.
+    assert!(!rig.p("run/settings.json").exists());
+    // A slash inside the brief is fine.
+    job.brief = "MODE:ok\nrename a/b to c/d\n".to_string();
+    run_to_end(&rig, &job);
+}
+
+#[test]
+fn a_brief_that_starts_with_a_slash_is_fine_when_no_skill_is_named() {
+    let rig = Rig::new();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    // The flag is on, so the slash is not a command.
+    job.brief = "/not-a-command\nMODE:ok\n".to_string();
+    let (events, code) = run_to_end(&rig, &job);
+    assert_eq!((events.len(), code), (3, 0));
+    assert!(
+        args_of(&rig)
+            .iter()
+            .any(|a| a == "--disable-slash-commands")
+    );
+}
+
+#[test]
+fn a_rule_with_a_comma_is_refused() {
+    let rig = Rig::new();
+    for which in [0, 1] {
+        let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+        if which == 0 {
+            job.filter.allowed_tools.push("Read(//a,b/**)".to_string());
+        } else {
+            job.filter.disallowed_tools.push("Bash(a,b:*)".to_string());
+        }
+        let err = rig.engine().start(&job).err().unwrap();
+        assert!(err.contains("comma"), "{err}");
+        assert!(!rig.p("run/settings.json").exists());
+    }
+}
+
+#[test]
+fn a_run_folder_inside_a_folder_the_worker_may_use_is_refused() {
+    let rig = Rig::new();
+
+    // Inside the job folder.
+    let inside = rig.p("job/run");
+    fs::create_dir_all(&inside).unwrap();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    job.run_dir = inside.clone();
+    job.log = inside.join("log.jsonl");
+    let err = rig.engine().start(&job).err().unwrap();
+    assert!(err.contains("inside"), "{err}");
+    assert!(!inside.join("settings.json").exists());
+
+    // Reached through a link.
+    let link = rig.p("runlink");
+    symlink(&inside, &link).unwrap();
+    job.run_dir = link;
+    assert!(rig.engine().start(&job).is_err());
+
+    // Inside an inputs folder that an allow rule opens for reading.
+    let inputs = rig.p("inputs");
+    let run_in_inputs = inputs.join("run");
+    fs::create_dir_all(&run_in_inputs).unwrap();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    job.filter
+        .allow_rules
+        .push(format!("Read(/{}/**)", inputs.display()));
+    job.run_dir = run_in_inputs.clone();
+    job.log = run_in_inputs.join("log.jsonl");
+    let err = rig.engine().start(&job).err().unwrap();
+    assert!(err.contains("inside"), "{err}");
+
+    // A run folder next to them is fine.
+    let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    run_to_end(&rig, &job);
+}
+
+#[test]
+fn write_settings_replaces_a_link_and_never_writes_through_it() {
+    let rig = Rig::new();
+    let victim = rig.p("victim.txt");
+    fs::write(&victim, "precious").unwrap();
+    symlink(&victim, rig.p("run/settings.json")).unwrap();
+    let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    let at = write_settings(&rig.p("run"), &run_settings(&job)).unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+    let meta = fs::symlink_metadata(&at).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_line_over_four_mebibytes_becomes_a_marker_event() {
+    let rig = Rig::new();
+    let job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:long");
+    let (events, code) = run_to_end(&rig, &job);
+    assert_eq!(code, 0);
+    assert_eq!(events.len(), 4, "three stream lines and the marker");
+    assert_eq!(events[3], Event::Other);
+    let log = fs::read_to_string(rig.p("run/log.jsonl")).unwrap();
+    assert!(log.len() < 100_000, "the long line was not kept");
+    assert!(log.contains("\"subtype\":\"line_too_long\",\"bytes\":5000001"));
+}
+
+// ---- the memory folder ----
+
+#[test]
+fn a_long_folder_name_is_matched_by_its_first_two_hundred_characters() {
+    let rig = Rig::new();
+    let long = rig.p("job").join("d".repeat(240));
+    fs::create_dir_all(&long).unwrap();
+    let real = long.canonicalize().unwrap();
+    let key = project_key(&real);
+    assert!(key.len() > 200, "the folder is too short: {}", key.len());
+    let prefix = format!("{}-", &key[..200]);
+    let projects = rig.p("cfg/projects");
+    // A folder of another hash from before, and an unrelated one: both stay.
+    let old = projects.join(format!("{prefix}0ld0"));
+    let other = projects.join("-somewhere-else");
+    for d in [&old, &other] {
+        fs::create_dir_all(d.join("memory")).unwrap();
+    }
+
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    job.folder = long;
+    run_to_end(&rig, &job);
+
+    let names: Vec<String> = fs::read_dir(&projects)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.ends_with("-h4sh")),
+        "the new folder is still there: {names:?}"
+    );
+    assert!(old.join("memory").is_dir());
+    assert!(other.join("memory").is_dir());
+}
+
+#[test]
+fn the_memory_folder_stays_until_the_last_run_in_the_folder_ends() {
+    let rig = Rig::new();
+    let key = project_key(&rig.p("job").canonicalize().unwrap());
+    let project = rig.p("cfg/projects").join(&key);
+
+    // Run B stays up, then run A starts in the same folder and ends first.
+    let b = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:hang");
+    let mut run_b = rig.engine().start(&b).unwrap();
+    assert!(matches!(
+        run_b.next(Duration::from_secs(20)),
+        Next::Event(_)
+    ));
+    let run2 = rig.p("run2");
+    fs::create_dir_all(&run2).unwrap();
+    let mut a = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", "MODE:ok");
+    a.run_dir = run2.clone();
+    a.log = run2.join("log.jsonl");
+    let mut run_a = rig.engine().start(&a).unwrap();
+    drain(run_a.as_mut());
+    assert!(
+        project.join("memory").is_dir(),
+        "A removed what B still uses"
+    );
+
+    run_b.stop();
+    assert!(!project.exists(), "the last run left the folder behind");
+}
+
+// ---- the record of the worker's group and the sweep ----
+
+/// The id of a process that has ended.
+fn dead_pid() -> u32 {
+    let mut child = Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+/// A job whose run folder is where `sweep_stale` looks: `<config>/anthology/helper/runs/<name>`.
+fn swept_job(rig: &Rig, name: &str, mode: &str) -> EngineJob {
+    let dir = rig.p("cfg/anthology/helper/runs").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let mut job = rig.job(Endpoint::Console, "p1/claude-haiku-5-5", mode);
+    job.log = dir.join("log.jsonl");
+    job.run_dir = dir;
+    job
+}
+
+/// The four numbers of a full worker record: group, worker start, helper pid, helper start.
+fn read_record(run_dir: &Path) -> Vec<u64> {
+    let text = fs::read_to_string(run_dir.join("worker.pgid")).unwrap();
+    text.split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+fn write_record(run_dir: &Path, nums: &[u64]) {
+    let line: Vec<String> = nums.iter().map(u64::to_string).collect();
+    fs::write(run_dir.join("worker.pgid"), format!("{}\n", line.join(" "))).unwrap();
+}
+
+#[test]
+fn a_running_worker_has_a_record_and_a_sweep_leaves_it_alone() {
+    let rig = Rig::new();
+    let job = swept_job(&rig, "r1", "MODE:hang");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+
+    let rec = read_record(&job.run_dir);
+    assert_eq!(rec.len(), 4, "{rec:?}");
+    assert_eq!(rec[0], u64::from(claude));
+    let started = process_start_epoch(claude).unwrap();
+    assert!(rec[1].abs_diff(started) <= 2);
+    assert_eq!(rec[2], u64::from(std::process::id()));
+    assert_eq!(
+        fs::metadata(job.run_dir.join("worker.pgid"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // This helper is alive: the sweep touches nothing.
+    assert_eq!(sweep_stale(&rig.parent()), 0);
+    assert!(alive(claude));
+    assert!(job.run_dir.join("worker.pgid").exists());
+
+    run.stop();
+    assert!(!job.run_dir.join("worker.pgid").exists());
+}
+
+#[test]
+fn a_sweep_ends_the_group_of_a_helper_that_is_gone() {
+    let rig = Rig::new();
+    let job = swept_job(&rig, "r1", "MODE:hang");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+    let child = rig.captured_pid("sleep.pid");
+
+    // The helper "died": its number now belongs to no process.
+    let mut rec = read_record(&job.run_dir);
+    rec[2] = u64::from(dead_pid());
+    write_record(&job.run_dir, &rec);
+
+    assert_eq!(sweep_stale(&rig.parent()), 1);
+    assert!(gone_within(claude, 5), "the worker survived the sweep");
+    assert!(
+        gone_within(child, 5),
+        "the worker's child survived the sweep"
+    );
+    assert!(!job.run_dir.join("worker.pgid").exists());
+    assert!(!job.run_dir.join("settings.json").exists());
+    drop(run);
+}
+
+#[test]
+fn a_sweep_also_ends_what_a_tool_put_in_a_group_of_its_own() {
+    let rig = Rig::new();
+    let job = swept_job(&rig, "r1", "MODE:tool");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+    let tool = rig.captured_pid("sleep.pid");
+
+    let mut rec = read_record(&job.run_dir);
+    rec[2] = u64::from(dead_pid());
+    write_record(&job.run_dir, &rec);
+
+    assert_eq!(sweep_stale(&rig.parent()), 1);
+    assert!(gone_within(claude, 5));
+    assert!(
+        gone_within(tool, 5),
+        "the tool's process survived the sweep"
+    );
+    drop(run);
+}
+
+#[test]
+fn a_helper_number_that_another_process_took_counts_as_gone() {
+    let rig = Rig::new();
+    let job = swept_job(&rig, "r1", "MODE:hang");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+
+    // The number is ours and alive, but the recorded start is another process's.
+    let mut rec = read_record(&job.run_dir);
+    rec[3] -= 1000;
+    write_record(&job.run_dir, &rec);
+
+    assert_eq!(sweep_stale(&rig.parent()), 1);
+    assert!(gone_within(claude, 5));
+    drop(run);
+}
+
+#[test]
+fn a_sweep_never_signals_a_group_whose_start_time_differs() {
+    let rig = Rig::new();
+    let job = swept_job(&rig, "r1", "MODE:hang");
+    let mut run = rig.engine().start(&job).unwrap();
+    assert!(matches!(run.next(Duration::from_secs(20)), Next::Event(_)));
+    let claude = rig.captured_pid("claude.pid");
+
+    // The helper is gone, but the number now leads another process: it started long after.
+    let mut rec = read_record(&job.run_dir);
+    rec[1] -= 1000;
+    rec[2] = u64::from(dead_pid());
+    write_record(&job.run_dir, &rec);
+
+    assert_eq!(sweep_stale(&rig.parent()), 0);
+    assert!(alive(claude), "an unrelated group was signaled");
+    // The stale record is removed anyway.
+    assert!(!job.run_dir.join("worker.pgid").exists());
+    run.stop();
 }
