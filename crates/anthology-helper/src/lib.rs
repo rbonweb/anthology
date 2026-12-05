@@ -38,3 +38,6 @@ pub mod settings;
 pub mod brief;
 pub mod result;
 pub mod run;
+
+pub mod setup;
+pub mod terms;

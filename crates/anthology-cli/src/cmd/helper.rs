@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn each_subcommand_reaches_its_own_stub() {
-        for sub in ["run", "setup", "report"] {
+        for sub in ["run", "report"] {
             let out = call(&[sub]);
             assert_eq!(out.code, 70, "{sub}");
             assert_eq!(
