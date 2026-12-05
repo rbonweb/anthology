@@ -121,15 +121,17 @@ The agent's own model is read from the frontmatter of the installed `agents/*.md
 
 ### The subagent guard
 
-A Sonnet or Opus agent may start Haiku helpers (see [Who may start whom](agents.md#who-may-start-whom)). Claude Code ignores an `Agent(type)` allowlist inside a subagent, so this hook is the only enforcement. It acts on an `Agent` call that carries an `agentId`, that is, one made by a subagent:
+A Sonnet or Opus agent may start Haiku helpers (see [Who may start whom](agents.md#who-may-start-whom)). Claude Code ignores an `Agent(type)` allowlist inside a subagent, so this hook is the only enforcement. It judges two things, each with the same rules. First, an `Agent` call that carries an `agentId`, that is, one made by a subagent. Second, every `agent.spawn` whose `parentAgentId` is set, which also covers what the Agent tool call does not: a resume of a finished agent through `SendMessage`, a fork and a workflow `agent()` (measured on Claude Code 2.1.332: a `SendMessage` from a subagent to a finished agent raises `agent.spawn` with `resume` and the sender's id as `parentAgentId`, and no `Agent` call). `agent.spawn` can refuse and rewrite a start, so there is no gap; a resume can only be refused, so a resumed helper keeps the model it started on. The main session's own starts and resumes are never touched.
 
 | The subagent starts | Result |
 |---|---|
-| `anthology:scout`, `anthology:ops`, `anthology:docs-writer` or the built-in `Explore` | Allowed. A missing `model`, or any `model` that is not `haiku` (the alias or a `claude-haiku-` id), is rewritten to `haiku`; the other fields are copied unchanged. |
+| `anthology:scout`, `anthology:ops` or the built-in `Explore` | Allowed. A missing `model`, or any `model` that is not the alias `haiku` (matched without case or edge spaces; a full id such as `claude-haiku-5-5` too), is rewritten to `haiku`; the other fields are copied unchanged. |
 | `anthology:reviewer` or `anthology:ui-reviewer` | Refused: "never start a reviewer from a subagent: the lead runs reviews", with the allowed list. |
-| Any other type, including `general-purpose`, a missing type, another plugin's agent and any other spelling (wrong case, extra space) | Refused with the allowed list; the subagent is told to do the work itself or hand it back to the lead. |
+| Any other type, including `anthology:docs-writer` (it works in its own worktree, so an edit never lands in the caller's tree), `general-purpose`, `fork`, a missing type, another plugin's agent and any other spelling (wrong case, extra space) | Refused with the allowed list; the subagent is told to do the work itself or hand it back to the lead. |
 
-The guard holds in an embedded host too, since the agents no longer drop the `Agent` tool. `ANTHOLOGY_DISPATCH_CHECK=0` or `ANTHOLOGY_MODS=0` turns it off with the rest of the mod; set one for a run where a general-purpose orchestrator subagent dispatches implementers and reviewers (the opt-in pattern in the superpowers `claude-code-tools` notes). It fails open: any error lets the call through as it was. The three Haiku agents have no `Agent` tool, so nesting stops at two levels.
+Every refusal ends with "The lead may disable this with ANTHOLOGY_DISPATCH_CHECK=0." The guard holds in an embedded host too, since the agents no longer drop the `Agent` tool. `ANTHOLOGY_DISPATCH_CHECK=0` or `ANTHOLOGY_MODS=0` turns it off with the rest of the mod; set one for a run where a general-purpose orchestrator subagent dispatches implementers and reviewers (the opt-in pattern in the superpowers `claude-code-tools` notes). The lead's checks above fail open, but the guard is a refusal and fails closed: a switch that cannot be read leaves it on, and an error while judging or passing on a subagent's start refuses it ("the subagent guard failed"). The three Haiku agents have no `Agent` tool, so nesting stops at two levels.
+
+The coordinator text of [strict delegation](#strict-delegation) is not added to a subagent: Claude Code composes the system prompt once for the session (measured: `prompt.compose` fired once for a main session and two nested subagents), and a subagent runs on its own agent prompt.
 
 ## Switches
 

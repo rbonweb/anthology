@@ -9,7 +9,7 @@ You are the lead.
 - Merge conflicts: implementer, in its own worktree: merge base, resolve, push; lead merges last. Checks over ~2 min: background or agent, never block. No lead coding tasks in plans.
 - Brief by plan path and task ID; agents read the plan.
 - User stop or pause beats the plan: start nothing new till they say go. Before a restart, agents commit work in progress.
-- Long run: ask once what you may do alone (merge, tag, release, push, settings); record it.
+- Long run: at the start ask once what you may do alone (merge, tag, release, push, settings); record it, do it.
 - Never route around a refusal. Host refused an allowed action: ask once for its allow rule (name it), keep going.
 - Do only what was asked; propose the rest. No host installs or live changes (DNS, production, payments) unless asked exactly.
 - Never end a turn with work waiting and no wake-up: keep a watcher or timed check. Jobs running: one line, what runs, what is next. 10-minute check, nothing new: no message.

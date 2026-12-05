@@ -3035,10 +3035,10 @@ mod guide_test {
         // ops hand-off line (owner, 2026-12-05); the guide was 5349 with them.
         // 5400: the 1-2 file fresh-Haiku fix round and the Sonnet final review (review round 3,
         // 2026-12-05); the guide is 5389 with them.
-        // 5567: the scout and researcher rows split by job, the pick-by-job line, the Opus line
-        // and the rounds 1-3 qualifier on the fix round (lead, 2026-12-05); the guide is 5567
-        // with them.
-        assert!(text.chars().count() <= 5567);
+        // 5587: the scout and researcher rows split by job, the pick-by-job line, the Opus line,
+        // the rounds 1-3 qualifier on the fix round and the Long run line as it was (lead,
+        // 2026-12-05); the guide is 5587 with them.
+        assert!(text.chars().count() <= 5587);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");

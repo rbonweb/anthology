@@ -478,7 +478,7 @@ mod roster_test {
 
     /// The delegation rule, the same line in the `Do` section of every Sonnet agent (owner,
     /// 2026-12-05). The threshold is provisional: the lead may tune it after the session-time report.
-    const HELPERS_RULE: &str = "- Helpers: hand sub-work to a Haiku helper (`anthology:scout`, `anthology:ops` or `anthology:docs-writer`) only when a spawn pays: a search across many files, a test command run and summarized, or a mechanical edit in a file you are not editing. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.";
+    const HELPERS_RULE: &str = "- Helpers: hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) only when a spawn pays: lookups across many files, or a test command run and summarized. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.";
 
     #[test]
     fn test_sonnet_agents_carry_the_delegation_rule_and_haiku_agents_do_not() {
