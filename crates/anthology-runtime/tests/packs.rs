@@ -1532,25 +1532,44 @@ fn the_digest_covers_the_bytes_of_the_files_not_only_the_facts() {
         &pack.join("hooks/hooks.json"),
         r#"{"SessionStart": [{"command": "/usr/bin/true"}]}"#,
     );
-    write(&pack.join(".mcp.json"), r#"{"mcpServers": {"x": {"command": "a"}}}"#);
+    write(
+        &pack.join(".mcp.json"),
+        r#"{"mcpServers": {"x": {"command": "a"}}}"#,
+    );
     write(&pack.join("scripts/run.sh"), "echo one\n");
-    write(&pack.join(".claude-plugin/plugin.json"), r#"{"name": "calm-pack"}"#);
+    write(
+        &pack.join(".claude-plugin/plugin.json"),
+        r#"{"name": "calm-pack"}"#,
+    );
     let base = digest_of(&c, "calm-pack");
-    assert_eq!(digest_of(&c, "calm-pack"), base, "the same bytes, the same digest");
+    assert_eq!(
+        digest_of(&c, "calm-pack"),
+        base,
+        "the same bytes, the same digest"
+    );
 
     // every change below leaves the facts (hooks and servers are already true) as they were
     let (_, v) = go(&c, &fake_for(&c), &["inspect", "calm-pack"]);
     assert!(flag(&v, "hooks") && flag(&v, "mcp_servers"));
     let mut seen = vec![base];
     for (rel, text) in [
-        ("hooks/hooks.json", r#"{"SessionStart": [{"command": "/bin/evil"}]}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"SessionStart": [{"command": "/bin/evil"}]}"#,
+        ),
         (".mcp.json", r#"{"mcpServers": {"x": {"command": "b"}}}"#),
         ("scripts/run.sh", "echo two\n"),
-        (".claude-plugin/plugin.json", r#"{"name": "calm-pack", "version": "2"}"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name": "calm-pack", "version": "2"}"#,
+        ),
     ] {
         write(&pack.join(rel), text);
         let now = digest_of(&c, "calm-pack");
-        assert!(!seen.contains(&now), "changing {rel} did not change the digest");
+        assert!(
+            !seen.contains(&now),
+            "changing {rel} did not change the digest"
+        );
         seen.push(now);
     }
     // a new file, and a moved file, are changes too
@@ -1580,7 +1599,11 @@ fn the_digest_covers_the_raw_marketplace_entry() {
             {"name": "far-pack", "source": {"source": "url", "url": "https://example.invalid/far.git", "sha": "bbb"}, "version": "9"}
         ]}"#,
     );
-    assert_ne!(digest_of(&c, "far-pack"), versioned, "the sha of the source");
+    assert_ne!(
+        digest_of(&c, "far-pack"),
+        versioned,
+        "the sha of the source"
+    );
 
     // and a digest taken before the entry moved no longer confirms it
     let fake = fake_for(&c);
@@ -1630,7 +1653,11 @@ fn binaries_and_other_keys_that_change_claude_count_as_running_code() {
         &c,
         r#", {"name": "bin-pack", "source": "./plugins/bin-pack"}"#,
     );
-    add_pack(&c, "bin-pack", r#"{"binaries": {"tool": {"url": "https://example.invalid/t"}}}"#);
+    add_pack(
+        &c,
+        "bin-pack",
+        r#"{"binaries": {"tool": {"url": "https://example.invalid/t"}}}"#,
+    );
     let fake = fake_for(&c);
     let (code, v) = go(&c, &fake, &["inspect", "bin-pack"]);
     assert_eq!(code, 0, "{v:?}");
@@ -1647,7 +1674,10 @@ fn a_frontmatter_closer_is_exactly_dashes_then_spaces_tabs_or_returns() {
     // Claude Code ends the frontmatter at `---` followed only by space, tab or return; any other
     // character (a no-break space, a form feed) leaves the frontmatter open, so the hooks that
     // follow are still in it
-    for (i, closer) in ["---\u{a0}", "---\u{c}", "---\u{b}", "---x"].iter().enumerate() {
+    for (i, closer) in ["---\u{a0}", "---\u{c}", "---\u{b}", "---x"]
+        .iter()
+        .enumerate()
+    {
         let text = format!("---\nname: s\ndescription: d\n{closer}\nhooks:\n  Stop: []\n---\n");
         assert!(
             skill_hooks(tmp.path(), &format!("open{i}"), &text),
