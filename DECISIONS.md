@@ -1105,7 +1105,7 @@ Programs other than a person at a terminal drive Claude Code through its SDK. Su
 
 - A session is an embedded host when `ANTHOLOGY_HOST_MODE` is not `full` and either `CLAUDE_CODE_SESSION_ATTENDED` is `0` or `CLAUDE_CODE_ENTRYPOINT` starts with `sdk-`. With no such variable set, there is no host mode.
 - In a host, Anthology adds no lead context: no guide, no memory, no superpowers bootstrap and no coordinator section, and the delegation mod refuses nothing. Guard verdicts do not change, and the G0 message drops its `/plugin disable` line.
-- `ANTHOLOGY_HOST_MODE=full` opts back in to everything. The evals set it.
+- `ANTHOLOGY_HOST_MODE=full` opts back in to everything. The evals set it: the smokes in their own environment, and the eval cases through the `eval-seed.sh` wrapper that runs each SessionStart hook (`plugin eval` passes its children only `EVAL_*` variables).
 - One predicate, three readers: the delegation mod (`isEmbeddedHost` in `hooks/mods/delegation.ts`), the `anthology-superpowers` session-start hook (a patch in `vendor/patches/superpowers.patch`) and the Rust side (session start and the G0 message).
 - Why these signals: Claude Code recomputes the attended flag for each session, and an interactive `cli` or IDE session reads attended as `1`, so a person at a terminal is never taken for a host.
 - Ruling: the check changes what Anthology says, never what it blocks. Guard verdicts are the same in a host. Cost if wrong: a session that Claude Code reports as unattended or as an `sdk-*` entrypoint, though a person uses it, gets no guide, memory or coordinator section until `ANTHOLOGY_HOST_MODE=full` is set. Its safety checks are unchanged.

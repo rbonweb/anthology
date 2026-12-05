@@ -44,6 +44,12 @@ if mkdir -p "$bin_dir" 2>/dev/null; then
         fi
     done
 fi
+# `plugin eval` gives its children only EVAL_* variables from the operator's shell, so the
+# ANTHOLOGY_HOST_MODE that scripts/run-evals.sh exports never reaches a hook. A child is an
+# unattended sdk session, which anthology reads as an embedded host and sends no routing guide:
+# the guide cases would then test nothing. Ask for the full session start here.
+ANTHOLOGY_HOST_MODE=full
+export ANTHOLOGY_HOST_MODE
 exec sh "$@"
 "#;
 
