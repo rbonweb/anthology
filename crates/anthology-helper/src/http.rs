@@ -327,9 +327,9 @@ pub fn console_check(ep: &Endpoints, key: &Secret, provider: &str, model: &str) 
 ///
 /// Measured (R2): the Console's `/v1/models` lists only bare model ids, never a `<provider>/`
 /// prefix, so the ids cannot be found there. This makes no call and always says so; setup asks
-/// the user to type the ids from the Console page. `ep` and `key` stay in the signature for the
-/// day the Console lists its connections.
-pub fn list_provider_ids(_ep: &Endpoints, _key: &Secret) -> Result<Vec<String>, String> {
+/// the user to type the ids from the Console page. `ep` stays in the signature for the day the
+/// Console lists its connections; a call then needs the key, and the signature gains it again.
+pub fn list_provider_ids(_ep: &Endpoints) -> Result<Vec<String>, String> {
     Err("Console lists no connections; type the provider ids from the Console page".into())
 }
 
