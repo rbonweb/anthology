@@ -1510,30 +1510,47 @@ fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
 /// fingerprint ([`walk_pack`]) of the folder at the install path `claude plugin list` gives.
 /// `Ok(true)` when they match. `Ok(false)` when there is nothing to compare with: the pack's
 /// folder could not be read before the install (a source `claude` fetches itself), the name was
-/// listed more than once, or the walk stopped at a limit and the fingerprint is partial. A copy
-/// that differs, or that cannot be found, is uninstalled and comes back as exit 3: the files the
-/// user confirmed are not the files that were installed. Measured on Claude Code 2.1.332, the
-/// installed copy of a relative-path source is a byte-for-byte copy without a top-level `.git`.
+/// listed more than once in the marketplace, the walk stopped at a limit and the fingerprint is
+/// partial, or `claude plugin list` holds two copies at this scope and project (there is no
+/// telling which one the user confirmed). A copy that differs, or that cannot be found or
+/// checked, is uninstalled and comes back as exit 3: the files the user confirmed are not the
+/// files that were installed. Measured on Claude Code 2.1.332, the installed copy of a
+/// relative-path source is a byte-for-byte copy without a top-level `.git`.
 fn verify_install(ctx: &Ctx, top: &Path, pack: &Inspected, scope: &str) -> Result<bool, Fail> {
     if !pack.inspectable || pack.duplicate || pack.contents.truncated {
         return Ok(false);
     }
     let id = pack.id();
-    let now = ctx
-        .installed(top)
-        .ok()
-        .and_then(|all| {
-            all.into_iter()
-                .find(|e| e.id == id && e.scope == scope && e.attached_to(top))
-        })
-        .and_then(|e| e.install_path)
-        .map(|path| walk_pack(&path));
-    let problem = match now {
-        Some(w) if !w.truncated && w.fingerprint == pack.contents.fingerprint => {
-            return Ok(true);
+    let (problem, retry) = match ctx.installed(top) {
+        Err(_) => (
+            "claude plugin list failed after the install, so the installed copy was not checked",
+            "",
+        ),
+        Ok(all) => {
+            let mut mine = all
+                .into_iter()
+                .filter(|e| e.id == id && e.scope == scope && e.attached_to(top));
+            let (first, second) = (mine.next(), mine.next());
+            if second.is_some() {
+                return Ok(false);
+            }
+            match first.and_then(|e| e.install_path) {
+                None => (
+                    "could not find the installed copy to check it against the pack that was inspected",
+                    "",
+                ),
+                Some(path) => {
+                    let now = walk_pack(&path);
+                    if !now.truncated && now.fingerprint == pack.contents.fingerprint {
+                        return Ok(true);
+                    }
+                    (
+                        "the installed copy differs from the pack that was inspected",
+                        " Running attach again with --confirm will not help: the copy claude installs does not match the inspected pack.",
+                    )
+                }
+            }
         }
-        Some(_) => "the installed copy differs from the pack that was inspected",
-        None => "could not find the installed copy to check it against the pack that was inspected",
     };
     let undone = ctx.claude(
         &["plugin", "uninstall", &id, "--scope", scope, "--json"],
@@ -1545,7 +1562,7 @@ fn verify_install(ctx: &Ctx, top: &Path, pack: &Inspected, scope: &str) -> Resul
         format!("Removing it failed: run claude plugin uninstall {id} --scope {scope} yourself.")
     };
     let mut pairs = pack.pairs();
-    pairs.push(("error", text(&format!("{problem}. {outcome}"))));
+    pairs.push(("error", text(&format!("{problem}. {outcome}{retry}"))));
     pairs.push(("confirm", text(CONFIRM)));
     Err(Fail {
         code: 3,

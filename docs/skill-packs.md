@@ -81,9 +81,9 @@ A dependency may not be readable. If no marketplace you added holds it, `inspect
 
 ### After the install
 
-When the install finishes, `attach` reads the installed copy and compares it with the files you confirmed. `verified` is `true` when the two match. It is `false` when there was nothing to compare: the pack's source was not on disk before the install (`inspectable` is `false`), the marketplace lists the name more than once, or the pack is too large to read in full. In those cases the pack stays installed, and `verified` tells you the copy was not checked.
+When the install finishes, `attach` reads the installed copy and compares it with the files you confirmed. `verified` is `true` when the two match. It is `false` when there was nothing to compare: the pack's source was not on disk before the install (`inspectable` is `false`), the marketplace lists the name more than once, Claude Code lists more than one copy of the pack at this scope, or the pack is too large to read in full. In those cases the pack stays installed, and `verified` tells you the copy was not checked.
 
-If the installed copy differs from what you confirmed, or cannot be found, `attach` uninstalls it and exits 3 with an `error` line. The output says whether the uninstall worked. If it did not, the output gives the `claude plugin uninstall` command to run yourself.
+If the installed copy differs from what you confirmed, or cannot be found or checked (for example, `claude plugin list` fails after the install), `attach` uninstalls it and exits 3 with an `error` line. For a copy that differs, the line says that confirming again will not help. The output says whether the uninstall worked. If it did not, the output gives the `claude plugin uninstall` command to run yourself.
 
 ### What the check does not cover
 

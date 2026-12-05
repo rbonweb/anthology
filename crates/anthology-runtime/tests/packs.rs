@@ -977,6 +977,7 @@ fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
     assert_eq!(code, 3, "{v:?}");
     assert!(text(&v, "error").contains("differs"), "{v:?}");
     assert!(text(&v, "error").contains("uninstalled"), "{v:?}");
+    assert!(text(&v, "error").contains("will not help"), "{v:?}");
     assert_eq!(text(&v, "confirm"), CONFIRM);
     assert_eq!(fake.lines().last().unwrap(), uninstall);
 
@@ -1005,6 +1006,127 @@ fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
     let error = text(&v, "error");
     assert!(error.contains("Removing it failed"), "{error}");
     assert!(error.contains("claude plugin uninstall"), "{error}");
+}
+
+/// Only the copy this install made is compared: one of the same pack at another scope, or listed
+/// for another project, is not it.
+#[test]
+fn verification_compares_only_the_copy_this_install_made() {
+    let c = case();
+    let install = "plugin install fixture-pack@skill-fixtures --scope project --json";
+    let elsewhere = c.base().join("elsewhere");
+    let decoy = c.base().join("decoy-copy");
+    copy_dir(&c.pack("fixture-pack"), &decoy);
+    write(
+        &decoy.join("skills/fixture-greeting/SKILL.md"),
+        "another copy\n",
+    );
+    let list = format!(
+        "[{}, {}, {}]",
+        entry(FIXTURE, "local", Some(&c.repo), Some(&decoy)),
+        entry(FIXTURE, "project", Some(&elsewhere), Some(&decoy)),
+        entry(
+            FIXTURE,
+            "project",
+            Some(&c.repo),
+            Some(&c.pack("fixture-pack"))
+        )
+    );
+    let fake = fake_for(&c)
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply("plugin list --json", out(0, &list));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 0, "{v:?}");
+    assert!(flag(&v, "verified"), "{v:?}");
+    assert!(!fake.ran("plugin uninstall"), "{:?}", fake.lines());
+}
+
+/// Two copies of one pack at this scope: there is no telling which one the user confirmed, so
+/// the install is not compared with either, and nothing is uninstalled.
+#[test]
+fn two_installed_copies_of_one_pack_are_not_compared() {
+    let c = case();
+    let install = "plugin install fixture-pack@skill-fixtures --scope project --json";
+    let other = c.base().join("other-copy");
+    copy_dir(&c.pack("fixture-pack"), &other);
+    write(
+        &other.join("skills/fixture-greeting/SKILL.md"),
+        "changed after the inspection\n",
+    );
+    let both = format!(
+        "[{}, {}]",
+        entry(
+            FIXTURE,
+            "project",
+            Some(&c.repo),
+            Some(&c.pack("fixture-pack"))
+        ),
+        entry(FIXTURE, "project", Some(&c.repo), Some(&other))
+    );
+    let fake = fake_for(&c)
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply("plugin list --json", out(0, &both));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 0, "{v:?}");
+    assert!(!flag(&v, "verified"), "{v:?}");
+    assert!(!fake.ran("plugin uninstall"), "{:?}", fake.lines());
+}
+
+/// A `plugin list` that fails after the install is named as such, not as a missing copy; the
+/// install is still removed, because nothing could be checked.
+#[test]
+fn a_failed_plugin_list_after_the_install_says_so_and_uninstalls() {
+    let c = case();
+    let install = "plugin install fixture-pack@skill-fixtures --scope project --json";
+    let uninstall = "plugin uninstall fixture-pack@skill-fixtures --scope project --json";
+    let gone = r#"{"command": "uninstall", "outcome": "success", "message": "done"}"#;
+    let fake = fake_for(&c)
+        .reply(install, out(0, &installed_ok(FIXTURE, "project")))
+        .reply(
+            "plugin list --json",
+            out(1, r#"{"message": "registry locked"}"#),
+        )
+        .reply(uninstall, out(0, gone));
+    let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
+    assert_eq!(code, 3, "{v:?}");
+    let error = text(&v, "error");
+    assert!(error.contains("claude plugin list failed"), "{error}");
+    assert!(!error.contains("could not find"), "{error}");
+    assert_eq!(fake.lines().last().unwrap(), uninstall);
+}
+
+/// A duplicate name and a pack too large to read in full install once confirmed, and are not
+/// marked verified: nothing is compared, so `plugin list` is not run.
+#[test]
+fn a_duplicate_or_truncated_pack_is_installed_unverified() {
+    let c = case();
+    marketplace_with(
+        &c,
+        r#",
+        {"name": "dup-pack", "source": "./plugins/fixture-pack"},
+        {"name": "dup-pack", "source": "./plugins/fixture-pack"},
+        {"name": "wide-pack", "source": "./plugins/wide-pack"}"#,
+    );
+    let wide = c.pack("wide-pack");
+    for i in 0..=MAX_WALK {
+        write(&wide.join(format!("f{i}.txt")), "");
+    }
+    let fake = fake_for(&c)
+        .reply(
+            "plugin install dup-pack@skill-fixtures --scope project --json",
+            out(0, &installed_ok("dup-pack@skill-fixtures", "project")),
+        )
+        .reply(
+            "plugin install wide-pack@skill-fixtures --scope project --json",
+            out(0, &installed_ok("wide-pack@skill-fixtures", "project")),
+        );
+    for pack in ["dup-pack", "wide-pack"] {
+        let digest = text(&go(&c, &fake, &["inspect", pack]).1, "digest");
+        let (code, v) = go(&c, &fake, &["attach", pack, "--confirm", &digest]);
+        assert_eq!(code, 0, "{pack}: {v:?}");
+        assert!(!flag(&v, "verified"), "{pack}: {v:?}");
+    }
+    assert!(!fake.ran("plugin list"), "{:?}", fake.lines());
 }
 
 #[test]

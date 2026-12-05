@@ -1472,7 +1472,7 @@ fn project_rules_preview(root: &Path) -> Value {
                     _ => rejected += 1,
                 }
             }
-            names.truncate(project_rules::MAX_RULES);
+            names.truncate(project_rules::MAX_RULE_ENTRIES);
             (strs(&names), rejected)
         }
         Some(_) => (Value::Array(Vec::new()), 0),
@@ -1543,7 +1543,7 @@ fn rules_problem(
     if rules.is_empty() {
         return None;
     }
-    let most = project_rules::MAX_RULES - 1; // CLAUDE.md is always read as well
+    let most = project_rules::MAX_RULE_ENTRIES;
     if rules.len() > most {
         return Some(format!(
             "--rules: at most {most} files (CLAUDE.md is always read as well)"
