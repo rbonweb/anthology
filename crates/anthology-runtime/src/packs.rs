@@ -1542,9 +1542,7 @@ fn verify_install(ctx: &Ctx, top: &Path, pack: &Inspected, scope: &str) -> Resul
     let outcome = if undone.is_ok() {
         "It was uninstalled.".to_string()
     } else {
-        format!(
-            "Removing it failed: run claude plugin uninstall {id} --scope {scope} yourself."
-        )
+        format!("Removing it failed: run claude plugin uninstall {id} --scope {scope} yourself.")
     };
     let mut pairs = pack.pairs();
     pairs.push(("error", text(&format!("{problem}. {outcome}"))));

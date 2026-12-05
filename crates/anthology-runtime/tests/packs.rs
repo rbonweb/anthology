@@ -909,8 +909,18 @@ fn attach_installs_at_project_scope_and_just_me_at_local() {
     let local = "plugin install fixture-pack@skill-fixtures --scope local --json";
     let both = format!(
         "[{}, {}]",
-        entry(FIXTURE, "project", Some(&c.repo), Some(&c.pack("fixture-pack"))),
-        entry(FIXTURE, "local", Some(&c.repo), Some(&c.pack("fixture-pack")))
+        entry(
+            FIXTURE,
+            "project",
+            Some(&c.repo),
+            Some(&c.pack("fixture-pack"))
+        ),
+        entry(
+            FIXTURE,
+            "local",
+            Some(&c.repo),
+            Some(&c.pack("fixture-pack"))
+        )
     );
     let fake = Fake::new()
         .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
@@ -951,11 +961,17 @@ fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
     // what claude put on disk is not what was inspected: one file has other bytes
     let copy = c.base().join("installed-copy");
     copy_dir(&c.pack("fixture-pack"), &copy);
-    write(&copy.join("skills/fixture-greeting/SKILL.md"), "changed after the inspection\n");
+    write(
+        &copy.join("skills/fixture-greeting/SKILL.md"),
+        "changed after the inspection\n",
+    );
     let fake = Fake::new()
         .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
         .reply(install, out(0, &installed_ok(FIXTURE, "project")))
-        .reply("plugin list --json", listed_after_install(&c, FIXTURE, "project", &copy))
+        .reply(
+            "plugin list --json",
+            listed_after_install(&c, FIXTURE, "project", &copy),
+        )
         .reply(uninstall, out(0, gone));
     let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
     assert_eq!(code, 3, "{v:?}");
@@ -979,7 +995,10 @@ fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
     let fake = Fake::new()
         .reply("plugin marketplace list --json", out(0, &c.marketplaces()))
         .reply(install, out(0, &installed_ok(FIXTURE, "project")))
-        .reply("plugin list --json", listed_after_install(&c, FIXTURE, "project", &copy))
+        .reply(
+            "plugin list --json",
+            listed_after_install(&c, FIXTURE, "project", &copy),
+        )
         .reply(uninstall, out(1, r#"{"message": "locked"}"#));
     let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
     assert_eq!(code, 3, "{v:?}");
@@ -1008,7 +1027,10 @@ fn a_pack_that_cannot_be_compared_after_install_is_not_marked_verified() {
 #[test]
 fn a_walk_that_hit_a_limit_says_the_digest_is_partial() {
     let c = case();
-    marketplace_with(&c, r#", {"name": "wide-pack", "source": "./plugins/wide-pack"}"#);
+    marketplace_with(
+        &c,
+        r#", {"name": "wide-pack", "source": "./plugins/wide-pack"}"#,
+    );
     let wide = c.pack("wide-pack");
     for i in 0..=MAX_WALK {
         write(&wide.join(format!("f{i}.txt")), "");
