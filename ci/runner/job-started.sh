@@ -1,8 +1,9 @@
 #!/bin/sh
 # The runner's job-started hook (ACTIONS_RUNNER_HOOK_JOB_STARTED, set by entrypoint.sh). It runs
-# before the first step of every job. The runner starts it as `bash --noprofile --norc -e -o
-# pipefail <this file>` (the shebang is ignored), so a pipeline or command that fails here ends the
-# hook; the tests run it under that bash and under sh.
+# before the first step of every job. The runner (v2.338.2, ScriptHandler) starts a `.sh` hook as
+# `bash -e <this file>` (the shebang is ignored), so a command that fails here ends the hook. The
+# tests run it under that bash, under a stricter `bash --noprofile --norc -e -o pipefail` (so that
+# no pipeline can fail it either) and under sh.
 #
 # 1. It refuses a job that is not our own code: only a `push` to this repository, or a
 #    `pull_request` whose head repository is this repository, may run here, and never one that

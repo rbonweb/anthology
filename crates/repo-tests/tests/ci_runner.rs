@@ -912,35 +912,44 @@ const PUSH_EVENT: &str =
     r#"{"ref":"refs/heads/build","repository":{"full_name":"rbonweb/anthology"}}"#;
 const PR_FROM_THIS_REPOSITORY: &str = r#"{"action":"synchronize","repository":{"full_name":"rbonweb/anthology"},"pull_request":{"user":{"login":"someone"},"base":{"repo":{"full_name":"rbonweb/anthology"}},"head":{"repo":{"full_name":"rbonweb/anthology"}}}}"#;
 
-/// The two ways the hook runs. The runner starts a `.sh` hook as `bash --noprofile --norc -e -o
-/// pipefail <file>` and ignores the shebang (HostContext.GetDefaultShellForScript), so a pipeline
-/// that fails there ends the hook; `sh` is what a person or another test would use. A test of the
-/// hook passes under both or it fails.
-const SHELLS: [&[&str]; 2] = [
+/// The ways the hook runs. The runner (v2.338.2, ScriptHandler.RunAsync) starts a `.sh` hook as
+/// `bash -e <file>` and ignores the shebang, so that is the production shell. The others are
+/// stricter or plainer: `bash --noprofile --norc -e -o pipefail` also fails on any pipeline whose
+/// first command fails, and `sh` is what a person or another test would use (macOS's is bash 3.2).
+/// A test of the hook passes under all three or it fails.
+const SHELLS: [&[&str]; 3] = [
     &["sh"],
+    &["bash", "-e"],
     &["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"],
 ];
 
-/// Runs the hook under `sh`, then under the runner's bash, with the stub docker's record of the
-/// first run kept aside, and requires the same exit status and the same docker calls. The last
-/// run's record is left in `$CALLS`, as a single run would. The hook is told worker and listener
-/// names that no process has: a test run on a GitHub-hosted runner, under its own Runner.Worker,
-/// must never kill it.
+/// Runs the hook under each of `SHELLS` (spelled out again below, for the shell script), and
+/// requires the same exit status and the same docker calls from all three. The last run's record
+/// is left in `$CALLS`, as a single run would. The hook is told worker and listener names that no
+/// process has: a test run on a GitHub-hosted runner, under its own Runner.Worker, must never
+/// kill it.
 const RUN_BOTH: &str = r#"
 hook=$1
-rm -f "$CALLS.sh"
-sh "$hook" NoSuchWorker NoSuchListener
-first=$?
-mv "$CALLS" "$CALLS.sh" 2>/dev/null
-bash --noprofile --norc -e -o pipefail "$hook" NoSuchWorker NoSuchListener
-second=$?
-if [ "$first" -ne "$second" ]; then
-    echo "the hook exits $first under sh and $second under bash -e -o pipefail" >&2
-    exit 97
-fi
-if [ -e "$CALLS.sh" ] || [ -e "$CALLS" ]; then
-    cmp -s "$CALLS.sh" "$CALLS" || { echo "different docker calls under sh and bash" >&2; exit 98; }
-fi
+ref=$CALLS.ref
+rm -f "$ref"
+first=
+for shell in "sh" "bash -e" "bash --noprofile --norc -e -o pipefail"; do
+    rm -f "$CALLS"
+    $shell "$hook" NoSuchWorker NoSuchListener
+    rc=$?
+    if [ -z "$first" ]; then
+        first=$rc
+        [ ! -e "$CALLS" ] || cp "$CALLS" "$ref"
+        continue
+    fi
+    if [ "$rc" -ne "$first" ]; then
+        echo "the hook exits $first under sh and $rc under $shell" >&2
+        exit 97
+    fi
+    if [ -e "$ref" ] || [ -e "$CALLS" ]; then
+        cmp -s "$ref" "$CALLS" || { echo "different docker calls under sh and $shell" >&2; exit 98; }
+    fi
+done
 exit "$first"
 "#;
 
@@ -1202,7 +1211,7 @@ fn the_job_hook_removes_a_container_that_mounts_the_work_folder_itself() {
 /// but the runner still runs the later steps whose condition is `always()`, so a refused job has
 /// to die with its worker: nothing after the hook may start. Here a process named like the
 /// worker (a link to sh, which Linux names by the link) runs the hook and then a "step". Every
-/// case runs under `sh` and under the runner's own `bash -e -o pipefail`.
+/// case runs under each of `SHELLS`, the runner's own `bash -e` among them.
 #[cfg(target_os = "linux")]
 mod killing_the_worker {
     use super::*;
