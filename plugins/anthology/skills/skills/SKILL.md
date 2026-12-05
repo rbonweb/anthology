@@ -74,9 +74,13 @@ Every command below runs the plugin's wrapper and prints one JSON line. Set the 
      Exit 2 without `choices`: show `error` and stop.
    - Exit 1: show `error` and stop.
    - Exit 3 with `error` comes after the install: the installed copy differed from the pack
-     that was inspected, or could not be found. Show `error`. If it says the pack was
-     uninstalled, tell the user the pack was removed. If it says removing failed, tell the
-     user to remove it by hand with the command `error` names. Do not run attach again; ask
+     that was inspected, could not be found, or could not be checked (`claude plugin list`
+     failed), or two copies of the pack are installed at this scope and project. Show `error`.
+     If it says the pack was uninstalled, tell the user the pack was removed. If it says
+     removing failed, tell the user to remove it by hand with the command `error` names. If it
+     says two copies are installed, tell the user that nothing was removed, name the scope and
+     project the copies are at, and give the command `error` names. One copy may be the user's
+     own earlier install, so the user decides which one to remove. Do not run attach again; ask
      again only on a new request from the user.
    - Exit 3 without `error`: nothing is installed yet. The pack brings hooks or MCP servers,
      runs code, depends on other plugins, or could not be read first. Show the user `skills`,
