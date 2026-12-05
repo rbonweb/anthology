@@ -22,7 +22,15 @@
 # installs test-only tools from the image's own Debian release (never shipped) and runs the
 # command as a non-root user. Named volumes keep the cargo registry, the toolchain components
 # from rust-toolchain.toml (per image digest) and a target directory per checkout, so parallel
-# checkouts do not share build artifacts. CARGO_BUILD_JOBS passes through when it is set.
+# checkouts do not share build artifacts. CARGO_BUILD_JOBS passes through when it is set, and
+# ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY (for example 8 and 14g) become the container's
+# --cpus and --memory: the dedicated CI runners (docs/ci-runners.md) set them to split one machine.
+# ANTHOLOGY_PERF_FACTOR (a whole number, default 1) also passes through to cargo: the timing tests
+# multiply their bounds by it, for a machine with slower CPUs than GitHub's. So does
+# CARGO_PROFILE_DEV_DEBUG (for example 0): the dedicated runners keep eight target folders on one
+# disk. And CARGO_PROFILE_DEV_OPT_LEVEL (for example 1): CI sets it, because unoptimized test code
+# runs about four times slower per thread on the dedicated machine's CPUs. Debug assertions and
+# overflow checks stay on in the dev profile.
 #
 # The target volume of a checkout (anthology-rust-target-N) is kept for as long as the checkout
 # exists, so that repeated runs from it stay incremental: downloading and rebuilding it costs
@@ -267,6 +275,9 @@ exec runuser -u "$user" -- env -i \
     HOME="$home" USER="$user" LANG=C.UTF-8 \
     PATH="$PATH" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
     CARGO_TARGET_DIR=/target ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
+    ${ANTHOLOGY_PERF_FACTOR:+ANTHOLOGY_PERF_FACTOR="$ANTHOLOGY_PERF_FACTOR"} \
+    ${CARGO_PROFILE_DEV_DEBUG:+CARGO_PROFILE_DEV_DEBUG="$CARGO_PROFILE_DEV_DEBUG"} \
+    ${CARGO_PROFILE_DEV_OPT_LEVEL:+CARGO_PROFILE_DEV_OPT_LEVEL="$CARGO_PROFILE_DEV_OPT_LEVEL"} \
     ${SCCACHE_ON:+RUSTC_WRAPPER=sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=5G} \
     "$@"
 '
@@ -298,7 +309,10 @@ if [ "$mode" = session-start ]; then
     # A container that only waits, and only for 4 hours, so one that its owner never removed (a
     # killed release, a crashed host) ends by itself; --rm then deletes it. The setup runs in it
     # once, here, and a failed setup removes it.
-    docker run -d --rm --name "$2" "${volumes[@]}" -w /w "$image" sleep 14400 >/dev/null
+    docker run -d --rm --name "$2" \
+        ${ANTHOLOGY_DOCKER_CPUS:+--cpus "$ANTHOLOGY_DOCKER_CPUS"} \
+        ${ANTHOLOGY_DOCKER_MEMORY:+--memory "$ANTHOLOGY_DOCKER_MEMORY"} \
+        "${volumes[@]}" -w /w "$image" sleep 14400 >/dev/null
     if ! docker exec "$2" sh -c "$setup" >&2; then
         docker rm -f "$2" >/dev/null 2>&1 || true
         drop_target
@@ -311,6 +325,9 @@ fi
 if [ -n "${ANTHOLOGY_RUST_SESSION:-}" ]; then
     exec docker exec $interactive \
         -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-}" \
+        -e ANTHOLOGY_PERF_FACTOR="${ANTHOLOGY_PERF_FACTOR:-}" \
+        -e CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-}" \
+        -e CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-}" \
         -e RUST_TEST_SCOPE="$scope" \
         -e SCCACHE_ON="$sccache" \
         "$ANTHOLOGY_RUST_SESSION" sh -c "$launch" rust-test "$mode" "$@"
@@ -323,7 +340,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 ran=0
 docker run --rm $interactive \
+    ${ANTHOLOGY_DOCKER_CPUS:+--cpus "$ANTHOLOGY_DOCKER_CPUS"} \
+    ${ANTHOLOGY_DOCKER_MEMORY:+--memory "$ANTHOLOGY_DOCKER_MEMORY"} \
     -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-}" \
+    -e ANTHOLOGY_PERF_FACTOR="${ANTHOLOGY_PERF_FACTOR:-}" \
+    -e CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-}" \
+    -e CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-}" \
     -e RUST_TEST_SCOPE="$scope" \
     -e SCCACHE_ON="$sccache" \
     "${volumes[@]}" \

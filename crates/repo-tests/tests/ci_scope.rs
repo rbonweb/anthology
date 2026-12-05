@@ -932,7 +932,14 @@ fn every_scoped_job_in_ci_yml_reads_the_jobs_output_by_its_own_name() {
     for name in ALL_JOBS {
         let job = &ci["jobs"][name];
         assert!(!job.is_badvalue(), "ci.yml has no job {name}");
-        assert_eq!(job["needs"].as_str(), Some("rust-scope"), "{name}");
+        // A job that runs where `route` says (ci_runner.rs) needs that job too.
+        let needs = repo_tests::yaml::strings(&job["needs"]);
+        let own = job["needs"].as_str().map(|n| vec![n.to_string()]);
+        assert!(
+            own == Some(vec!["rust-scope".to_string()])
+                || needs == ["route".to_string(), "rust-scope".to_string()],
+            "{name}: needs {needs:?}"
+        );
         let cond = job["if"]
             .as_str()
             .unwrap_or_else(|| panic!("{name} has no if"));
