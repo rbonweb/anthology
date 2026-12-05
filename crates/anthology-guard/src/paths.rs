@@ -583,6 +583,9 @@ impl<'a> Paths<'a> {
                 return Ok(false);
             }
             any_of(path_candidates(word, self.strict), |piece| {
+                // strict: the shell expands a brace group first, so each alternative is also
+                // read after an `@`, a glued option or a comma (`curl -d {@FILE,x}`)
+                let read_alternatives = self.strict && piece.contains('{');
                 let candidates = if !piece.contains('{') {
                     vec![piece]
                 } else if self.strict {
@@ -602,7 +605,15 @@ impl<'a> Paths<'a> {
                 } else {
                     expand_braces(&piece)
                 };
-                any_of(&candidates, |c| predicate(self, c.as_str(), cwd))
+                any_of(&candidates, |c| {
+                    if read_alternatives {
+                        any_of(path_candidates(c, true), |p| {
+                            predicate(self, p.as_str(), cwd)
+                        })
+                    } else {
+                        predicate(self, c.as_str(), cwd)
+                    }
+                })
             })
         })
     }
@@ -787,16 +798,25 @@ fn is_home_dir(comps: &[&str], home_comps: &[String]) -> bool {
 const HIDDEN_ROUNDS: usize = 3;
 
 /// What a word part can hide a path behind, each a piece of `part` ([`hidden_paths`]): the text
-/// after a leading `@` (`curl -d @FILE`), after a glued short option (`grep -fFILE`), and each
-/// comma-separated piece with the value of its own `key=value` (`--mount type=bind,source=DIR`).
+/// after a leading `<` (`curl -F 'f=<FILE'`), after its first `@` (`curl -d @FILE`,
+/// `--data-urlencode n@FILE`), after a glued short option (`grep -fFILE`), and from the first
+/// `@`, `/`, `~` or `$` of a bundle of short flags (`tar -xzfFILE`); and each comma-separated
+/// piece with the value of its own `key=value` (`--mount type=bind,source=DIR`). Quotes at
+/// the ends of a piece are dropped (`f=@"FILE"`): the program reads the value without them.
 fn peel(part: &str) -> Vec<&str> {
     let mut found = Vec::new();
-    if let Some(rest) = part.strip_prefix('@') {
+    if let Some(rest) = part.strip_prefix('<') {
+        found.push(rest);
+    }
+    if let Some((_, rest)) = part.split_once('@') {
         found.push(rest);
     }
     let mut chars = part.chars();
     if chars.next() == Some('-') && chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
         found.push(chars.as_str());
+        if let Some(at) = part.find(['@', '/', '~', '$']) {
+            found.push(&part[at..]);
+        }
     }
     if part.contains(',') {
         for piece in commas_outside_braces(part) {
@@ -805,6 +825,9 @@ fn peel(part: &str) -> Vec<&str> {
                 found.push(value);
             }
         }
+    }
+    for piece in &mut found {
+        *piece = piece.trim_matches(['"', '\'']);
     }
     found
 }
@@ -1189,6 +1212,19 @@ mod tests {
         );
         // a brace left open is not a group
         assert!(has("{x,/x/y", "/x/y"));
+        // bundled short flags, a `<` and a name before the `@`, quotes inside the word
+        assert!(has("-sd@/x/y", "/x/y"));
+        assert!(has("-sSd@/x/y", "/x/y"));
+        assert!(has("-rnf/x/y", "/x/y"));
+        assert!(has("-xzf~/x", "~/x"));
+        assert!(has("-xzf$HOME/x", "$HOME/x"));
+        assert!(has("f=</x/y", "/x/y"));
+        assert!(has("n@/x/y", "/x/y"));
+        assert!(has("f=@\"/x/y\"", "/x/y"));
+        assert!(has("f=@'/x/y'", "/x/y"));
+        assert!(has("type=bind,\"source=/x/y\",target=/k", "/x/y"));
+        assert!(has("type=bind,source=\"/x/y\",target=/k", "/x/y"));
+        assert_eq!(path_candidates("user@host", true), ["user@host", "host"]);
         // Python's reading (not strict) finds none of them; a plain word gains nothing
         assert_eq!(path_candidates("a,b", false), ["a,b"]);
         assert_eq!(path_candidates("-la", false), ["-la"]);
@@ -1197,7 +1233,7 @@ mod tests {
         assert_eq!(path_candidates("-la", true), ["-la", "a"]);
         assert_eq!(path_candidates("--long", true), ["--long"]);
         assert_eq!(path_candidates("-", true), ["-"]);
-        assert_eq!(path_candidates("a@b.com", true), ["a@b.com"]);
+        assert_eq!(path_candidates("a@b.com", true), ["a@b.com", "b.com"]);
         assert_eq!(path_candidates("@", true), ["@"]);
     }
 
