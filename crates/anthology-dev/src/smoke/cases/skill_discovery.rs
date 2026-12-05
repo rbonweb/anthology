@@ -313,12 +313,35 @@ fn outside_memory(paths: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The paths of a `git status --porcelain -uall` listing whose leading blank may be stripped.
+/// The paths of a `git status --porcelain -z --branch --untracked-files=all` listing. NUL output
+/// never quotes a path. An entry is `XY path`; a rename or copy (`R` or `C` in `XY`) is followed
+/// by a second field, the old path, which has no status. The `## branch` header comes first so
+/// that the listing's first entry keeps its leading blank when the git helper trims the output.
 fn porcelain_paths(out: &str) -> Vec<String> {
-    splitlines(out)
-        .into_iter()
-        .filter_map(|l| l.trim_start().split_once(char::is_whitespace))
-        .map(|(_, path)| path.trim().to_string())
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    let mut paths = Vec::new();
+    while let Some(entry) = fields.next() {
+        if entry.starts_with("## ") {
+            continue;
+        }
+        let (Some(status), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        paths.push(path.to_string());
+        if status.contains(['R', 'C'])
+            && let Some(old) = fields.next()
+        {
+            paths.push(old.to_string());
+        }
+    }
+    paths
+}
+
+/// The file names of a `git log --name-only -z --format=` listing: NUL-separated, never quoted.
+fn log_names(out: &str) -> Vec<String> {
+    out.split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -331,17 +354,55 @@ fn worktree_paths(listing: &str) -> Vec<String> {
         .collect()
 }
 
+/// A checkout's path and its `git status` output.
+type Checkout = (String, String);
+
+/// Each listed checkout's `git status` output, in order, as `(path, output)` pairs, and a problem
+/// for each checkout whose folder is gone: git still lists it, `status` cannot run there, and the
+/// others must still be read. A `status` that fails in a folder that exists is an error.
+fn checkout_statuses(
+    paths: &[String],
+    exists: impl Fn(&str) -> bool,
+    status: impl Fn(&str) -> Result<String, String>,
+) -> Result<(Vec<Checkout>, Vec<String>), String> {
+    let mut checkouts = Vec::new();
+    let mut gone = Vec::new();
+    for path in paths {
+        if exists(path) {
+            checkouts.push((path.clone(), status(path)?));
+        } else {
+            gone.push(format!(
+                "{path:?} is listed by git worktree but its folder is gone"
+            ));
+        }
+    }
+    Ok((checkouts, gone))
+}
+
 /// The dirty checkouts, one problem each. `checkouts` pairs a checkout's path with its
-/// `git status --porcelain --untracked-files=all` output; the first pair is the main checkout,
-/// where the nested `.claude/worktrees/` entries are the agents' worktrees and not work.
+/// `git status --porcelain -z --branch --untracked-files=all` output; the first pair is the main
+/// checkout, where each other checkout's folder is a nested entry and not work. Only those folders
+/// are skipped: any other path under `.claude/worktrees/` is work.
 fn dirty_checkouts(checkouts: &[(String, String)]) -> Vec<String> {
+    let main = checkouts.first().map_or("", |(path, _)| path.as_str());
+    let nested: Vec<&str> = checkouts
+        .iter()
+        .skip(1)
+        .filter_map(|(path, _)| path.strip_prefix(main)?.strip_prefix('/'))
+        .collect();
+    let is_nested = |p: &str| {
+        let p = p.trim_end_matches('/');
+        nested
+            .iter()
+            .any(|w| p == *w || p.strip_prefix(w).is_some_and(|r| r.starts_with('/')))
+    };
     checkouts
         .iter()
         .enumerate()
         .filter_map(|(i, (path, status))| {
             let paths: Vec<String> = porcelain_paths(status)
                 .into_iter()
-                .filter(|p| !(i == 0 && p.starts_with(WORKTREES_DIR)))
+                .filter(|p| !(i == 0 && is_nested(p)))
                 .collect();
             let stray = outside_memory(&paths);
             let names: Vec<String> = stray.iter().map(|p| format!("{p:?}")).collect();
@@ -542,22 +603,30 @@ fn left_work(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
         let names = ctx.git(
             &run.tmp,
             &run.repo,
-            &["log", "--name-only", "--format=", &range],
+            &["log", "--name-only", "-z", "--format=", &range],
         )?;
-        let files: Vec<String> = splitlines(&names).into_iter().map(str::to_string).collect();
-        problems.extend(ahead_problem(&branch, ahead, &files));
+        problems.extend(ahead_problem(&branch, ahead, &log_names(&names)));
     }
     // every checkout the run made, the main one first: the agent's worktree is where its files go
     let listing = ctx.git(&run.tmp, &run.repo, &["worktree", "list", "--porcelain"])?;
-    let mut checkouts = Vec::new();
-    for path in worktree_paths(&listing) {
-        let status = ctx.git(
-            &run.tmp,
-            Path::new(&path),
-            &["status", "--porcelain", "--untracked-files=all"],
-        )?;
-        checkouts.push((path, status));
-    }
+    let (checkouts, gone) = checkout_statuses(
+        &worktree_paths(&listing),
+        |path| Path::new(path).is_dir(),
+        |path| {
+            ctx.git(
+                &run.tmp,
+                Path::new(path),
+                &[
+                    "status",
+                    "--porcelain",
+                    "-z",
+                    "--branch",
+                    "--untracked-files=all",
+                ],
+            )
+        },
+    )?;
+    problems.extend(gone);
     problems.extend(dirty_checkouts(&checkouts));
     Ok(problems)
 }
@@ -839,11 +908,18 @@ mod tests {
 
     #[test]
     fn a_memory_path_with_a_dot_dot_segment_is_work() {
-        let path = "../.claude/agent-memory/../../greeting.txt";
-        let write = tool_use("Write", &format!(r#"{{"file_path":"{path}"}}"#));
-        let found = no_match_problems(&seen(&[write]), "no attached skill for x", "/w");
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(outside_memory(&[path.to_string()]), [path]);
+        // Both start in the memory folder and climb out of it (the second from an agent
+        // worktree), so only the `..` rule tells them from a note.
+        for path in [
+            ".claude/agent-memory/../../../greeting.txt",
+            "/r/.claude/worktrees/agent-1/.claude/agent-memory/../../../greeting.txt",
+        ] {
+            let write = tool_use("Write", &format!(r#"{{"file_path":"{path}"}}"#));
+            let found = no_match_problems(&seen(&[write]), "no attached skill for x", "/r");
+            assert_eq!(found.len(), 1, "{path}: {found:?}");
+        }
+        let climb = ".claude/agent-memory/../../../greeting.txt".to_string();
+        assert_eq!(outside_memory(std::slice::from_ref(&climb)), [climb]);
         // a real note still passes beside it
         let note = [".claude/agent-memory/anthology-specialist/n.md".to_string()];
         assert!(outside_memory(&note).is_empty());
@@ -858,9 +934,9 @@ mod tests {
             worktree_paths(listing),
             ["/r", "/r/.claude/worktrees/agent-1"]
         );
-        let agent = "?? .claude/agent-memory/anthology-specialist/n.md\n";
+        let agent = "## HEAD (no branch)\0?? .claude/agent-memory/anthology-specialist/n.md\0";
         // the main checkout lists the agent's worktree as a nested entry: not work
-        let main_nested = "?? .claude/worktrees/agent-1/\n";
+        let main_nested = "## main\0?? .claude/worktrees/agent-1/\0";
         let clean = [
             ("/r".to_string(), main_nested.to_string()),
             (
@@ -874,7 +950,7 @@ mod tests {
             ("/r".to_string(), main_nested.to_string()),
             (
                 "/r/.claude/worktrees/agent-1".to_string(),
-                format!("{agent}?? greeting.txt\n"),
+                format!("{agent}?? greeting.txt\0"),
             ),
         ];
         let found = dirty_checkouts(&stray);
@@ -885,8 +961,67 @@ mod tests {
             "{found:?}"
         );
         // a file left in the main checkout is work too
-        let main_stray = [("/r".to_string(), "?? notes.txt\n".to_string())];
+        let main_stray = [("/r".to_string(), "## main\0?? notes.txt\0".to_string())];
         assert_eq!(dirty_checkouts(&main_stray).len(), 1);
+    }
+
+    #[test]
+    fn the_main_checkout_skips_only_the_listed_worktrees() {
+        let agent = ("/r/.claude/worktrees/agent-1".to_string(), String::new());
+        let main = |status: &str| ("/r".to_string(), format!("## main\0{status}"));
+        // the worktree entry itself, with or without the trailing slash, and anything under it
+        for ok in [
+            "?? .claude/worktrees/agent-1/\0",
+            "?? .claude/worktrees/agent-1\0",
+            "?? .claude/worktrees/agent-1/x.txt\0",
+        ] {
+            assert!(
+                dirty_checkouts(&[main(ok), agent.clone()]).is_empty(),
+                "{ok}"
+            );
+        }
+        // a stray file in a folder there that no worktree owns is work, and so is a name that
+        // only starts like a listed worktree
+        for stray in [
+            "?? .claude/worktrees/stray/x.txt\0",
+            "?? .claude/worktrees/notes.txt\0",
+            "?? .claude/worktrees/agent-10/x.txt\0",
+        ] {
+            let found = dirty_checkouts(&[main(stray), agent.clone()]);
+            assert_eq!(found.len(), 1, "{stray}: {found:?}");
+        }
+        // no worktree listed: nothing under the folder is skipped
+        assert_eq!(
+            dirty_checkouts(&[main("?? .claude/worktrees/agent-1/\0")]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_listed_checkout_whose_folder_is_gone_is_a_problem_not_an_abort() {
+        let paths = [
+            "/r".to_string(),
+            "/r/.claude/worktrees/gone".to_string(),
+            "/r/.claude/worktrees/agent-1".to_string(),
+        ];
+        let exists = |p: &str| p != "/r/.claude/worktrees/gone";
+        let status = |p: &str| {
+            assert_ne!(
+                p, "/r/.claude/worktrees/gone",
+                "status ran in a missing folder"
+            );
+            Ok(format!("## HEAD\0?? {p}/x.txt\0"))
+        };
+        let (checkouts, gone) = checkout_statuses(&paths, exists, status).unwrap();
+        // the rest are still read, in order
+        let read: Vec<&str> = checkouts.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(read, ["/r", "/r/.claude/worktrees/agent-1"]);
+        // the gone one is named, once
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(gone[0].contains("worktrees/gone"), "{gone:?}");
+        // a folder that exists and whose status fails is still an error
+        let broken = |_: &str| Err("git status failed".to_string());
+        assert!(checkout_statuses(&paths[..1], |_| true, broken).is_err());
     }
 
     #[test]
@@ -902,11 +1037,61 @@ mod tests {
     }
 
     #[test]
-    fn porcelain_lines_give_paths_with_or_without_the_leading_blank() {
-        let out = "M a.txt\n?? dir/b.txt\nM  c.txt";
+    fn porcelain_entries_give_their_paths_and_skip_the_branch_header() {
+        let out = "## main\0 M a.txt\0?? dir/b.txt\0M  c.txt\0";
         assert_eq!(porcelain_paths(out), ["a.txt", "dir/b.txt", "c.txt"]);
-        let dirty = outside_memory(&porcelain_paths("?? .claude/agent-memory/x/n.md"));
+        let dirty = outside_memory(&porcelain_paths(
+            "## main\0?? .claude/agent-memory/x/n.md\0",
+        ));
         assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn a_path_with_a_quote_a_space_or_a_non_ascii_letter_is_read_unquoted() {
+        // git quotes these in the newline form (`"caf\303\251 note.md"`) and `starts_with` then
+        // misses the memory folder; with NUL output they arrive as they are
+        let note = ".claude/agent-memory/anthology-specialist/caf\u{e9} \"note\".md";
+        let out = format!("## main\0?? {note}\0 M with space.txt\0");
+        assert_eq!(porcelain_paths(&out), [note, "with space.txt"]);
+        let checkouts = [("/r".to_string(), format!("## main\0?? {note}\0"))];
+        assert!(dirty_checkouts(&checkouts).is_empty());
+    }
+
+    #[test]
+    fn a_rename_entry_gives_both_of_its_paths() {
+        // `R  new\0old\0`: the second field is a path, not an entry with a status
+        let out = "## main\0R  new name.txt\0old name.txt\0?? c.txt\0C  copy.txt\0src.txt\0";
+        assert_eq!(
+            porcelain_paths(out),
+            [
+                "new name.txt",
+                "old name.txt",
+                "c.txt",
+                "copy.txt",
+                "src.txt"
+            ]
+        );
+        // a note renamed away from outside the memory folder is work in the old path
+        let moved = "## main\0R  .claude/agent-memory/x/n.md\0old.txt\0";
+        let checkouts = [("/r".to_string(), moved.to_string())];
+        assert_eq!(dirty_checkouts(&checkouts).len(), 1);
+    }
+
+    #[test]
+    fn the_log_names_come_from_nul_output_and_keep_odd_characters() {
+        // `git log --name-only -z --format=`: names split on NUL, commits may add empty fields
+        let out = ".claude/agent-memory/anthology-specialist/caf\u{e9} n.md\0\0\"q\".txt\0";
+        let files = log_names(out);
+        assert_eq!(
+            files,
+            [
+                ".claude/agent-memory/anthology-specialist/caf\u{e9} n.md",
+                "\"q\".txt"
+            ]
+        );
+        assert!(ahead_problem("b", 1, &files).is_some());
+        assert!(ahead_problem("b", 1, &files[..1]).is_none());
+        assert!(log_names("").is_empty());
     }
 
     // ---- run 3 ----
