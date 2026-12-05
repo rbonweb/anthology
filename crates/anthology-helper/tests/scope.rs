@@ -439,7 +439,7 @@ fn changes_reads_porcelain_with_spaces_in_names() {
     write(root, "q\"uote.txt", b"q\n");
     git(&env, root, &["mv", "renamed-from.txt", "renamed to.txt"]);
 
-    let mut found = changes(&env, root).expect("changes");
+    let mut found = changes(&env, root, &root.join(".git")).expect("changes");
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let got: Vec<(&str, bool)> = found
         .iter()
@@ -497,7 +497,7 @@ fn links_and_nested_repos_in_real_git_are_violations() {
     write(root, "src/plain.rs", b"fn p() {}\n");
 
     // Git lists tracked changes before untracked ones.
-    let mut found = changes(&env, root).expect("changes");
+    let mut found = changes(&env, root, &root.join(".git")).expect("changes");
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let flags: Vec<(&str, bool)> = found.iter().map(|c| (c.path.as_str(), c.link)).collect();
     assert_eq!(
@@ -531,8 +531,12 @@ fn changes_of_a_clean_repo_is_empty_and_a_non_repo_is_an_error() {
     };
     let repo = tempfile::tempdir().expect("repo");
     git(&env, repo.path(), &["init", "-q"]);
-    assert_eq!(changes(&env, repo.path()), Ok(vec![]));
+    let dot = repo.path().join(".git");
+    assert_eq!(changes(&env, repo.path(), &dot), Ok(vec![]));
     let plain = tempfile::tempdir().expect("plain");
-    assert!(changes(&env, plain.path()).is_err());
-    assert!(changes(&env, &plain.path().join("missing")).is_err());
+    assert!(changes(&env, plain.path(), &plain.path().join(".git")).is_err());
+    let missing = plain.path().join("missing");
+    assert!(changes(&env, &missing, &missing.join(".git")).is_err());
+    // A git directory that is not one is an error, whatever the folder holds.
+    assert!(changes(&env, repo.path(), &plain.path().join(".git")).is_err());
 }

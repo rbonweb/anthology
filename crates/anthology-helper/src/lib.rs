@@ -20,6 +20,7 @@
 #![deny(unsafe_code)]
 
 pub mod attempt;
+pub mod brief;
 pub mod claude;
 pub mod commit;
 pub mod config;
@@ -34,6 +35,8 @@ pub mod mcp;
 pub mod pairing;
 pub mod pgid;
 pub mod record;
+pub mod result;
+pub mod run;
 pub mod scope;
 pub mod scripts;
 pub mod settings;

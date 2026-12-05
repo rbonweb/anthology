@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use anthology_core::Env;
 use anthology_core::git::{Git, TimedGit};
 
+use crate::worktree::{SAFE_CONFIG, git_env};
+
 /// How much of a file is probed for a NUL byte.
 const TEXT_PROBE: u64 = 8 * 1024;
 
@@ -149,19 +151,30 @@ pub struct Change {
 
 /// The changes in `folder`, from `git status` (staged, unstaged, deleted and untracked files; a
 /// rename is a delete and an add), each marked when it is a link.
-pub fn changes(env: &Env, folder: &Path) -> Result<Vec<Change>, String> {
+///
+/// Git runs the way the commit step runs it: no hooks, a minimal environment, and the worktree's
+/// own `git_dir` named on the command line, never the `.git` file the worker can rewrite.
+/// `--ignore-submodules=all` keeps status out of every submodule folder: the worker can fill one
+/// with a repository whose config names a filter or fsmonitor program, which git would run on the
+/// host. A nested repository that is not in the index still shows (as one record).
+pub fn changes(env: &Env, folder: &Path, git_dir: &Path) -> Result<Vec<Change>, String> {
+    let mut args: Vec<String> = SAFE_CONFIG.iter().map(|s| (*s).to_string()).collect();
+    args.push(format!("--git-dir={}", git_dir.display()));
+    args.push(format!("--work-tree={}", folder.display()));
+    args.extend(
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--ignore-submodules=all",
+        ]
+        .map(str::to_string),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = TimedGit::default()
-        .run(
-            env,
-            folder,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--no-renames",
-            ],
-        )
+        .run(&git_env(env), folder, &args)
         .ok_or("git status did not run: git is missing, cannot start or timed out")?;
     if out.code != 0 {
         let stderr = String::from_utf8_lossy(&out.stderr);

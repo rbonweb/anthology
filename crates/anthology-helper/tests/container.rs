@@ -67,7 +67,7 @@ fn has_pair(args: &[String], key: &str, value: &str) -> bool {
 
 #[test]
 fn test_args_hold_no_socket_no_env_and_no_network() {
-    let args = test_args(Path::new("/work/job"), &spec(), 1000, 1001, "ctr-1");
+    let args = test_args(Path::new("/work/job"), &spec(), 1000, 1001, "ctr-1", None);
     assert_eq!(args[0], "run");
     assert!(args.contains(&"--rm".to_string()));
     assert!(has_pair(&args, "--name", "ctr-1"));
@@ -148,6 +148,46 @@ fn a_passing_and_a_failing_suite() {
     let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
     assert!(!out.passed && !out.stalled, "{out:?}");
     assert!(out.tail.contains("1 failed: test_x"));
+}
+
+#[test]
+fn a_run_that_did_not_pass_is_removed_by_name_and_one_that_passed_is_not() {
+    let folder = tempfile::tempdir().unwrap();
+    let (tests, work) = runner("fail");
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(!out.passed && !out.stalled, "{out:?}");
+    let log = std::fs::read_to_string(work.path().join("log")).unwrap();
+    assert!(log.lines().any(|l| l.starts_with("rm -f ")), "{log}");
+
+    let (tests, work) = runner("pass");
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.passed, "{out:?}");
+    let log = std::fs::read_to_string(work.path().join("log")).unwrap();
+    assert!(!log.lines().any(|l| l.starts_with("rm ")), "{log}");
+}
+
+#[test]
+fn a_job_run_carries_the_run_label() {
+    let folder = tempfile::tempdir().unwrap();
+    let (tests, work) = runner("pass");
+    let out = tests.run_for_job(folder.path(), &spec(), Duration::from_secs(20), None, "r-7");
+    assert!(out.passed, "{out:?}");
+    let log = std::fs::read_to_string(work.path().join("log")).unwrap();
+    assert!(log.contains("--label anthology-helper-run=r-7"), "{log}");
+
+    // With a flag, the same label.
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let (tests, work) = runner("pass");
+    let out = tests.run_for_job(
+        folder.path(),
+        &spec(),
+        Duration::from_secs(20),
+        Some(&flag),
+        "r-8",
+    );
+    assert!(out.passed, "{out:?}");
+    let log = std::fs::read_to_string(work.path().join("log")).unwrap();
+    assert!(log.contains("--label anthology-helper-run=r-8"), "{log}");
 }
 
 #[test]
