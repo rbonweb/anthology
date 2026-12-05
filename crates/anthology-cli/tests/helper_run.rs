@@ -354,10 +354,9 @@ fn a_done_job_prints_one_json_line_and_exits_zero() {
 }
 
 #[test]
-fn a_read_job_writes_its_answer_to_out() {
+fn a_read_job_writes_its_answer_under_the_helper_folder_and_names_it_in_out() {
     let rig = Rig::new();
     rig.save_config();
-    let out = rig.p("side/answer.md");
     let spec = rig.p("side/spec.md");
     let ran = rig.run(&[
         "--mode",
@@ -366,8 +365,6 @@ fn a_read_job_writes_its_answer_to_out() {
         spec.to_str().unwrap(),
         "--scope",
         "src",
-        "--out",
-        out.to_str().unwrap(),
     ]);
     assert_eq!(
         ran.code, 0,
@@ -375,7 +372,51 @@ fn a_read_job_writes_its_answer_to_out() {
         ran.stdout, ran.stderr
     );
     assert_eq!(ran.field("status"), "done", "{}", ran.stdout);
+    let out = PathBuf::from(ran.field("out"));
+    assert_eq!(out.parent().unwrap(), rig.helper_dir().join("out"));
+    assert_eq!(out.extension().and_then(|e| e.to_str()), Some("md"));
     assert_eq!(fs::read_to_string(&out).unwrap(), "ok");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&out), 0o600);
+    assert_eq!(mode(out.parent().unwrap()), 0o700);
+}
+
+#[test]
+fn out_is_a_usage_error_that_points_to_the_result() {
+    let rig = Rig::new();
+    rig.save_config();
+    let spec = rig.p("side/spec.md");
+    // A path that would be a fine place to write for the old flag: it must stay untouched.
+    let target = rig.p("home/.zshrc");
+    fs::write(&target, "mine\n").unwrap();
+    let target_text = target.to_str().unwrap();
+    let joined = format!("--out={target_text}");
+    let base = [
+        "--mode",
+        "read",
+        "--spec",
+        spec.to_str().unwrap(),
+        "--scope",
+        "src",
+    ];
+    for tail in [vec!["--out", target_text], vec![joined.as_str()]] {
+        let args: Vec<&str> = base.iter().copied().chain(tail).collect();
+        let ran = rig.run(&args);
+        assert_eq!(ran.code, 2, "{args:?}: {} {}", ran.stdout, ran.stderr);
+        assert_eq!(ran.stdout, "", "{args:?}");
+        assert!(
+            ran.stderr.contains("result's `out` field"),
+            "the text says where the answer is: {}",
+            ran.stderr
+        );
+        assert!(
+            ran.stderr.contains("usage: anthology helper run"),
+            "{}",
+            ran.stderr
+        );
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "mine\n");
+    assert!(!rig.claude_started());
 }
 
 #[test]
@@ -522,8 +563,16 @@ fn bad_flags_are_usage_errors() {
             ],
         ),
         (
-            "a read job without --out",
-            vec!["--mode", "read", "--spec", spec, "--scope", "src"],
+            "--out, which no longer exists",
+            vec![
+                "--mode", "read", "--spec", spec, "--scope", "src", "--out", "x.md",
+            ],
+        ),
+        (
+            "--folder on a write job",
+            vec![
+                "--mode", "write", "--spec", spec, "--scope", "src", "--folder", "src",
+            ],
         ),
         (
             "an MCP tool that is not server/tool",
@@ -564,8 +613,25 @@ fn bad_flags_are_usage_errors() {
             "{what}: {}",
             ran.stderr
         );
+        // Every usage error of `run` prints the flags of `run`, not the top-level usage.
+        assert!(
+            ran.stderr
+                .contains("usage: anthology helper run --mode write|read"),
+            "{what}: {}",
+            ran.stderr
+        );
         assert_eq!(ran.stdout, "", "{what}");
     }
+    let folder_on_write = rig.run(&[
+        "--mode", "write", "--spec", spec, "--scope", "src", "--folder", "src",
+    ]);
+    assert!(
+        folder_on_write
+            .stderr
+            .contains("write jobs run on the current repo; drop --folder"),
+        "{}",
+        folder_on_write.stderr
+    );
     assert!(!rig.claude_started(), "a usage error starts nothing");
     assert!(
         !rig.helper_dir().join("runs").exists(),
@@ -589,7 +655,6 @@ fn untrusted_is_unavailable_for_now() {
     // A folder outside the approved repo is the same.
     let outside = rig.p("side");
     let spec = rig.p("side/spec.md");
-    let answer = rig.p("side/answer.md");
     let ran = rig.run(&[
         "--mode",
         "read",
@@ -597,8 +662,6 @@ fn untrusted_is_unavailable_for_now() {
         spec.to_str().unwrap(),
         "--scope",
         "src",
-        "--out",
-        answer.to_str().unwrap(),
         "--folder",
         outside.to_str().unwrap(),
     ]);
@@ -648,10 +711,9 @@ fn a_run_leaves_absent_user_files_absent() {
     }
 }
 
-/// A read job over `scope` in `folder`, its answer in `side/answer.md`.
+/// A read job over `scope` in `folder`.
 fn read_in(rig: &Rig, folder: &Path, scope: &str) -> Ran {
     let spec = rig.p("side/spec.md");
-    let out = rig.p("side/answer.md");
     rig.run(&[
         "--mode",
         "read",
@@ -659,8 +721,6 @@ fn read_in(rig: &Rig, folder: &Path, scope: &str) -> Ran {
         spec.to_str().unwrap(),
         "--scope",
         scope,
-        "--out",
-        out.to_str().unwrap(),
         "--folder",
         folder.to_str().unwrap(),
     ])

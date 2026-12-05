@@ -199,6 +199,46 @@ fn a_failed_mark_clears() {
 }
 
 #[test]
+fn only_a_mark_with_a_passed_reset_time_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    status::mark_failed_until(&env, "past", "quota", 100, Some(1_000)).unwrap();
+    status::mark_failed_until(&env, "now", "quota", 100, Some(2_000)).unwrap();
+    status::mark_failed_until(&env, "future", "quota", 100, Some(3_000)).unwrap();
+    status::mark_failed_until(&env, "open", "quota", 100, None).unwrap();
+    status::mark_failed(&env, "credit", "credit", 100).unwrap();
+
+    status::clear_expired(&env, 2_000).unwrap();
+    let left: Vec<String> = status::failed(&env).into_keys().collect();
+    assert_eq!(left, ["credit", "future", "open"]);
+    // What stays keeps its reason and time.
+    assert_eq!(status::failed(&env)["future"], ("quota".to_string(), 100));
+
+    // A later clock clears the rest that has a time; the others stay for ever.
+    status::clear_expired(&env, i64::MAX).unwrap();
+    let left: Vec<String> = status::failed(&env).into_keys().collect();
+    assert_eq!(left, ["credit", "open"]);
+}
+
+#[test]
+fn a_second_mark_replaces_the_reset_time_of_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    status::mark_failed_until(&env, "a", "quota", 100, Some(1_000)).unwrap();
+    status::mark_failed(&env, "a", "credit", 200).unwrap();
+    status::clear_expired(&env, 5_000).unwrap();
+    assert_eq!(status::failed(&env)["a"], ("credit".to_string(), 200));
+}
+
+#[test]
+fn clearing_expired_marks_with_no_file_is_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    status::clear_expired(&env, 5_000).unwrap();
+    assert!(status::failed(&env).is_empty());
+}
+
+#[test]
 fn the_month_rolls_over() {
     // 2027-01-01T00:00:00Z is 1798761600.
     assert_eq!(spend::month_of(1_798_761_599), "2026-12");

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anthology_core::Env;
 use anthology_helper::brief::brief;
 use anthology_helper::config::{
-    Connection, EngineKind, HelperConfig, Mode, Role, RoleSpec, defaults,
+    Connection, EngineKind, HelperConfig, Mode, QuotaBehavior, Role, RoleSpec, defaults,
 };
 use anthology_helper::container::{TestOutcome, TestRunner, TestSpec};
 use anthology_helper::engine::{Engine, EngineJob, EngineRun};
@@ -418,6 +418,8 @@ struct Fx {
     docker: PathBuf,
     /// The cancel flag the run is given: none, unless a test sets one.
     cancel: Option<Arc<AtomicBool>>,
+    /// The clock the run is given, in epoch seconds.
+    now: i64,
 }
 
 fn connection(id: &str) -> Connection {
@@ -485,6 +487,7 @@ fn fx() -> Fx {
         spec,
         docker: PathBuf::from("/nonexistent/bin/docker"),
         cancel: None,
+        now: NOW,
     }
 }
 
@@ -507,7 +510,6 @@ impl Fx {
             urgent: false,
             folder: None,
             base: "main".to_string(),
-            out: None,
             inputs: Vec::new(),
         }
     }
@@ -516,7 +518,6 @@ impl Fx {
         JobArgs {
             mode: Mode::Read,
             folder: Some(self.repo.path().to_path_buf()),
-            out: Some(self.side.path().join("answer.md")),
             test: None,
             ..self.args()
         }
@@ -533,7 +534,7 @@ impl Fx {
         tests: &FakeTests,
         http: &Endpoints,
     ) -> JobResult {
-        let now = || NOW;
+        let now = || self.now;
         let deps = Deps {
             env: &self.env,
             engine,
@@ -923,16 +924,115 @@ fn one_model_on_one_route_is_tried_once() {
 }
 
 #[test]
-fn no_enabled_connection_and_no_bulk_is_quota_credit_without_a_start() {
+fn every_enabled_connection_marked_is_unavailable_and_names_them_without_a_start() {
     let mut fx = fx();
     fx.cfg.roles.remove(&Role::Bulk);
+    status::mark_failed(&fx.env, "conn-a", "credit", NOW).unwrap();
+    status::mark_failed(&fx.env, "conn-b", "auth", NOW).unwrap();
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(exit_code(r.status), 4);
+    assert_eq!(
+        reason(&r),
+        "all connections marked failed: conn-a, conn-b; run anthology helper connections check"
+    );
+    assert_eq!(r.resets_at, None);
+    assert_eq!(engine.starts(), 0);
+    assert_eq!(fx.helper_worktrees(), 0);
+}
+
+#[test]
+fn a_disabled_connection_is_not_named_when_the_enabled_ones_are_marked() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    fx.cfg.connections[1].enabled = false;
     status::mark_failed(&fx.env, "conn-a", "credit", NOW).unwrap();
     status::mark_failed(&fx.env, "conn-b", "credit", NOW).unwrap();
     let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
-    assert_eq!(r.status, Status::Quota);
-    assert_eq!(reason(&r), "credit");
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(
+        reason(&r),
+        "all connections marked failed: conn-a; run anthology helper connections check"
+    );
+}
+
+#[test]
+fn a_quota_mark_whose_reset_time_has_passed_clears_and_the_connection_runs() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    status::mark_failed_until(&fx.env, "conn-a", "quota", NOW - 3600, Some(NOW - 10)).unwrap();
+    status::mark_failed_until(&fx.env, "conn-b", "quota", NOW - 3600, Some(NOW - 1)).unwrap();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(engine.jobs()[0].model_id, "conn-a/claude-haiku-5-5");
+    // The mark is gone from the file, not only ignored.
+    assert!(status::failed(&fx.env).is_empty());
+}
+
+#[test]
+fn a_quota_mark_still_in_force_and_a_mark_with_no_reset_time_are_kept() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    status::mark_failed_until(&fx.env, "conn-a", "quota", NOW - 3600, Some(NOW + 60)).unwrap();
+    status::mark_failed_until(&fx.env, "conn-b", "quota", NOW - 3600, None).unwrap();
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert!(reason(&r).starts_with("all connections marked failed: conn-a, conn-b;"));
     assert_eq!(engine.starts(), 0);
+    assert_eq!(status::failed(&fx.env).len(), 2);
+}
+
+#[test]
+fn a_credit_mark_never_expires_whatever_the_clock_says() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    status::mark_failed(&fx.env, "conn-a", "credit", 1).unwrap();
+    status::mark_failed(&fx.env, "conn-b", "credit", 1).unwrap();
+    fx.now = NOW * 2;
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(engine.starts(), 0);
+}
+
+#[test]
+fn a_console_quota_that_names_a_reset_time_marks_the_connection_until_then() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    let engine = ScriptEngine::new(vec![
+        quota_naming("conn-a/claude-haiku-5-5", QUOTA_RESET),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(status::failed(&fx.env)["conn-a"].0, "quota");
+
+    // Before the reset time the mark holds; after it, the connection is tried again.
+    let before = ScriptEngine::new(vec![
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "three\n"),
+    ]);
+    fx.now = NOW + 3600;
+    assert_eq!(
+        fx.run(&fx.args(), &before, &FakeTests::default()).status,
+        Status::Done
+    );
+    assert_eq!(before.jobs()[0].model_id, "conn-b/claude-haiku-5-5");
+
+    let after = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "four\n"),
+    ]);
+    // 2026-12-05T18:00:00Z is eight hours after NOW.
+    fx.now = NOW + 8 * 3600;
+    let r = fx.run(&fx.args(), &after, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(after.jobs()[0].model_id, "conn-a/claude-haiku-5-5");
+    assert!(!status::failed(&fx.env).contains_key("conn-a"));
 }
 
 #[test]
@@ -963,6 +1063,81 @@ fn a_console_quota_marks_the_connection_and_tries_the_next() {
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Done, "{:?}", r.reason);
     assert_eq!(status::failed(&fx.env)["conn-a"].0, "quota");
+}
+
+/// The `on_quota` member of a result's JSON: `None` when the key is missing.
+fn on_quota_member(r: &JobResult) -> Option<json::Value> {
+    json::loads(&r.to_json())
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get("on_quota")
+        .cloned()
+}
+
+/// The text of `on_quota`; `None` when the key is missing or null.
+fn on_quota_of(r: &JobResult) -> Option<String> {
+    on_quota_member(r).and_then(|v| v.as_str().map(str::to_string))
+}
+
+/// Every Console connection runs out of quota, with no bulk role.
+fn console_quota(fx: &mut Fx, args: &JobArgs) -> JobResult {
+    fx.cfg.roles.remove(&Role::Bulk);
+    let engine = ScriptEngine::new(vec![
+        failure("quota-429", "conn-a/claude-haiku-5-5"),
+        failure("quota-429", "conn-b/claude-haiku-5-5"),
+    ]);
+    fx.run(args, &engine, &FakeTests::default())
+}
+
+#[test]
+fn a_quota_result_carries_the_on_quota_choice_of_the_config() {
+    let mut fx = fx();
+    let args = fx.args();
+    let r = console_quota(&mut fx, &args);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(on_quota_of(&r), Some("wait".to_string()));
+
+    let mut fx = self::fx();
+    fx.cfg.quota = QuotaBehavior::SonnetNow;
+    let args = fx.args();
+    let r = console_quota(&mut fx, &args);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(on_quota_of(&r), Some("sonnet".to_string()));
+}
+
+#[test]
+fn urgent_forces_sonnet_on_a_quota_whatever_the_config_says() {
+    let mut fx = fx();
+    assert_eq!(fx.cfg.quota, QuotaBehavior::Wait);
+    let args = JobArgs {
+        urgent: true,
+        ..fx.args()
+    };
+    let r = console_quota(&mut fx, &args);
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(on_quota_of(&r), Some("sonnet".to_string()));
+}
+
+#[test]
+fn a_go_quota_carries_on_quota_and_other_results_carry_null() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![quota_naming("glm-5.3-flash", QUOTA_RESET)]);
+    let args = JobArgs {
+        role: Role::Bulk,
+        urgent: true,
+        ..fx.args()
+    };
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(on_quota_of(&r), Some("sonnet".to_string()));
+
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let done = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(done.status, Status::Done, "{:?}", done.reason);
+    assert!(on_quota_member(&done).is_some_and(|v| v.is_null()));
 }
 
 #[test]
@@ -1243,9 +1418,37 @@ fn a_read_job_writes_the_answer_to_out() {
     assert_eq!(r.branch, None);
     assert_eq!(r.commit, None);
     assert_eq!(r.changed_lines, None);
+    // The answer has one place, named by the run: <ah>/helper/out/<run_id>.md.
     let out = r.out.clone().expect("an out path");
-    assert_eq!(out, fx.side.path().join("answer.md"));
+    let run_id = r
+        .log
+        .as_ref()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap();
+    assert_eq!(
+        out,
+        fx.helper_dir()
+            .join("out")
+            .join(format!("{}.md", run_id.to_string_lossy()))
+    );
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "ok");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&out), 0o600);
+    assert_eq!(mode(out.parent().unwrap()), 0o700);
+    assert_eq!(fx.files_in("out").len(), 1);
+    assert!(
+        json::loads(&r.to_json())
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("out")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .is_some_and(|s| s == out.to_string_lossy()),
+        "the result's out field names the file"
+    );
     assert_eq!(tests.calls(), 0);
     assert_eq!(fx.helper_worktrees(), 0);
     // The worker works in the folder it was given, with read tools only.
@@ -1265,18 +1468,15 @@ fn a_read_job_writes_the_answer_to_out() {
 }
 
 #[test]
-fn a_read_out_inside_the_repo_is_refused_before_launch() {
+fn a_write_job_has_no_out_path() {
     let fx = fx();
-    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
-    let args = JobArgs {
-        out: Some(fx.repo.path().join("answer.md")),
-        ..fx.read_args()
-    };
-    let r = fx.run(&args, &engine, &FakeTests::default());
-    assert_eq!(r.status, Status::Unavailable);
-    assert!(reason(&r).contains("outside the repo"), "{}", reason(&r));
-    assert_eq!(engine.starts(), 0);
-    assert!(!fx.repo.path().join("answer.md").exists());
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(r.out, None);
+    assert!(fx.files_in("out").is_empty());
 }
 
 #[test]
@@ -1293,7 +1493,8 @@ fn an_empty_read_answer_is_a_failure() {
     let r = fx.run(&fx.read_args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Failed);
     assert!(reason(&r).contains("empty"), "{}", reason(&r));
-    assert!(!fx.side.path().join("answer.md").exists());
+    assert_eq!(r.out, None);
+    assert!(fx.files_in("out").is_empty());
 }
 
 #[test]
@@ -1415,6 +1616,7 @@ fn the_result_is_one_json_line_with_the_keys_in_order() {
             "cost_usd",
             "cost_basis",
             "resets_at",
+            "on_quota",
             "log",
             "secs"
         ]
@@ -1549,6 +1751,79 @@ fn a_file_in_the_key_folder_or_the_helper_folder_is_no_input_and_no_spec() {
     let r = fx.run(&args, &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
     assert_eq!(engine.starts(), 0);
+}
+
+#[test]
+fn a_path_spelled_another_way_into_a_helper_folder_is_no_input_and_no_spec() {
+    // On macOS /System/Volumes/Data/Users/<u>/.config/anthology-helper is the key folder under a
+    // second name that canonicalizes to itself, so the check that a real path lies under the
+    // canonical key folder passes it. A folder on this disk that holds `.config/anthology-helper`
+    // and is not the key folder stands for that spelling: no real path may hold the two
+    // components one after the other, whichever tree it is in.
+    let fx = fx();
+    let other = fx.side.path().join("other");
+    let secret = other.join(".config/anthology-helper/note.md");
+    write(&secret, "# The key-folder spec\n\nNever sent.\n");
+    let plain = fx.side.path().join("plain.txt");
+    std::fs::write(&plain, "fine\n").unwrap();
+    let file_link = fx.side.path().join("spec-link.md");
+    std::os::unix::fs::symlink(&secret, &file_link).unwrap();
+    let dir_link = fx.side.path().join("linkdir");
+    std::os::unix::fs::symlink(&other, &dir_link).unwrap();
+    let through_dir = dir_link.join(".config/anthology-helper/note.md");
+
+    for input in [secret.clone(), file_link.clone(), through_dir.clone()] {
+        let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+        let args = JobArgs {
+            inputs: vec![plain.clone(), input.clone()],
+            ..fx.args()
+        };
+        let r = fx.run(&args, &engine, &FakeTests::default());
+        assert_eq!(r.status, Status::Unavailable, "{}", input.display());
+        assert!(reason(&r).contains("private folder"), "{}", reason(&r));
+        assert_eq!(engine.starts(), 0, "{}", input.display());
+        assert!(fx.files_in("inputs").is_empty(), "{}", input.display());
+    }
+    for spec in [secret, file_link, through_dir] {
+        let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+        let args = JobArgs {
+            spec: spec.clone(),
+            ..fx.args()
+        };
+        let r = fx.run(&args, &engine, &FakeTests::default());
+        assert_eq!(r.status, Status::Unavailable, "{}", spec.display());
+        assert!(reason(&r).contains("private folder"), "{}", reason(&r));
+        assert_eq!(engine.starts(), 0, "{}", spec.display());
+    }
+}
+
+#[test]
+fn a_folder_that_only_looks_like_the_key_folder_is_still_a_fine_input() {
+    // The rule is the two components `.config` then `anthology-helper`: neither alone is private.
+    let fx = fx();
+    let lone = fx.side.path().join("anthology-helper/notes.txt");
+    write(&lone, "fine\n");
+    let config_only = fx.side.path().join(".config/other/notes.txt");
+    write(&config_only, "fine\n");
+    let apart = fx.side.path().join(".config/x/anthology-helper/notes.txt");
+    write(&apart, "fine\n");
+    for input in [lone, config_only, apart] {
+        let engine = ScriptEngine::new(vec![
+            ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+        ]);
+        let args = JobArgs {
+            inputs: vec![input.clone()],
+            ..fx.args()
+        };
+        let r = fx.run(&args, &engine, &FakeTests::default());
+        assert_eq!(
+            r.status,
+            Status::Done,
+            "{}: {:?}",
+            input.display(),
+            r.reason
+        );
+    }
 }
 
 #[test]
