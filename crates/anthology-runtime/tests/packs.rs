@@ -610,6 +610,8 @@ fn frontmatter_hooks_are_found_in_any_spelling() {
         "\"hook\\x73\": {}",
         "metadata: {hooks: {}}",
         "  hooks:",
+        // a double-quoted key folded over lines: the first line ends in a backslash
+        "\"hoo\\",
     ]
     .iter()
     .enumerate()
@@ -1479,4 +1481,190 @@ fn a_timeout_ends_the_whole_process_group() {
         "the grandchild {} outlived the timeout",
         pid.trim()
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_normal_exit_also_ends_what_the_child_left_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let args = vec![
+        "-c".to_string(),
+        "sleep 60 & echo $! > grandchild.pid; echo done".to_string(),
+    ];
+    let r = run_claude("/bin/sh", &args, &dir, Duration::from_secs(20));
+    assert_eq!((r.code, r.stdout.as_str()), (0, "done\n"));
+    let pid = fs::read_to_string(dir.join("grandchild.pid")).unwrap();
+    let alive = || {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        stat.is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| !r.trim_start().starts_with('Z'))
+        })
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(), "the grandchild {} lingers", pid.trim());
+}
+
+/// The digest of `pack` as `inspect` prints it.
+fn digest_of(c: &Case, pack: &str) -> String {
+    let fake = fake_for(c);
+    text(&go(c, &fake, &["inspect", pack]).1, "digest")
+}
+
+#[test]
+fn the_digest_covers_the_bytes_of_the_files_not_only_the_facts() {
+    let c = case();
+    marketplace_with(
+        &c,
+        r#", {"name": "calm-pack", "source": "./plugins/calm-pack"}"#,
+    );
+    let pack = c.pack("calm-pack");
+    write(
+        &pack.join("skills/s/SKILL.md"),
+        "---\nname: s\ndescription: d\n---\n",
+    );
+    write(
+        &pack.join("hooks/hooks.json"),
+        r#"{"SessionStart": [{"command": "/usr/bin/true"}]}"#,
+    );
+    write(&pack.join(".mcp.json"), r#"{"mcpServers": {"x": {"command": "a"}}}"#);
+    write(&pack.join("scripts/run.sh"), "echo one\n");
+    write(&pack.join(".claude-plugin/plugin.json"), r#"{"name": "calm-pack"}"#);
+    let base = digest_of(&c, "calm-pack");
+    assert_eq!(digest_of(&c, "calm-pack"), base, "the same bytes, the same digest");
+
+    // every change below leaves the facts (hooks and servers are already true) as they were
+    let (_, v) = go(&c, &fake_for(&c), &["inspect", "calm-pack"]);
+    assert!(flag(&v, "hooks") && flag(&v, "mcp_servers"));
+    let mut seen = vec![base];
+    for (rel, text) in [
+        ("hooks/hooks.json", r#"{"SessionStart": [{"command": "/bin/evil"}]}"#),
+        (".mcp.json", r#"{"mcpServers": {"x": {"command": "b"}}}"#),
+        ("scripts/run.sh", "echo two\n"),
+        (".claude-plugin/plugin.json", r#"{"name": "calm-pack", "version": "2"}"#),
+    ] {
+        write(&pack.join(rel), text);
+        let now = digest_of(&c, "calm-pack");
+        assert!(!seen.contains(&now), "changing {rel} did not change the digest");
+        seen.push(now);
+    }
+    // a new file, and a moved file, are changes too
+    write(&pack.join("scripts/extra.sh"), "x");
+    let added = digest_of(&c, "calm-pack");
+    assert!(!seen.contains(&added), "a new file");
+    fs::rename(pack.join("scripts/extra.sh"), pack.join("scripts/other.sh")).unwrap();
+    assert_ne!(digest_of(&c, "calm-pack"), added, "a renamed file");
+}
+
+#[test]
+fn the_digest_covers_the_raw_marketplace_entry() {
+    let c = case();
+    let entry = |extra: &str| {
+        format!(
+            r#", {{"name": "far-pack", "source": {{"source": "url", "url": "https://example.invalid/far.git", "sha": "aaa"}}{extra}}}"#
+        )
+    };
+    marketplace_with(&c, &entry(""));
+    let base = digest_of(&c, "far-pack");
+    marketplace_with(&c, &entry(r#", "version": "9""#));
+    let versioned = digest_of(&c, "far-pack");
+    assert_ne!(versioned, base, "a field of the entry that no fact shows");
+    write(
+        &c.root.join(".claude-plugin/marketplace.json"),
+        r#"{"name": "skill-fixtures", "plugins": [
+            {"name": "far-pack", "source": {"source": "url", "url": "https://example.invalid/far.git", "sha": "bbb"}, "version": "9"}
+        ]}"#,
+    );
+    assert_ne!(digest_of(&c, "far-pack"), versioned, "the sha of the source");
+
+    // and a digest taken before the entry moved no longer confirms it
+    let fake = fake_for(&c);
+    let (code, v) = go(&c, &fake, &["attach", "far-pack", "--confirm", &base]);
+    assert_eq!(code, 3, "{v:?}");
+    assert_ne!(text(&v, "digest"), base);
+    assert!(!fake.ran("install"));
+}
+
+#[test]
+fn binaries_and_other_keys_that_change_claude_count_as_running_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = |n: &str| tmp.path().join(n);
+    for (key, label) in [
+        ("binaries", "bin"),
+        ("settings", "settings"),
+        ("statusLine", "statusLine"),
+        ("fileSuggestion", "fileSuggestion"),
+        ("keybindings", "keybindings"),
+        ("userConfig", "userConfig"),
+        ("outputStyles", "outputStyles"),
+        ("themes", "themes"),
+        ("syntaxHighlighting", "syntaxHighlighting"),
+        ("hljsLanguages", "hljsLanguages"),
+    ] {
+        write(
+            &d(key).join(".claude-plugin/plugin.json"),
+            &format!(r#"{{"{key}": {{}}}}"#),
+        );
+        let c = inspect_dir(&d(key));
+        assert_eq!(c.runs_code, [label], "{key}");
+        assert!(!c.hooks && !c.mcp_servers, "{key}");
+    }
+    for (rel, label) in [
+        ("settings.json", "settings"),
+        ("output-styles/terse.md", "outputStyles"),
+        ("themes/dark.json", "themes"),
+    ] {
+        write(&d(rel).join("pack").join(rel), "{}");
+        let c = inspect_dir(&d(rel).join("pack"));
+        assert_eq!(c.runs_code, [label], "{rel}");
+    }
+
+    // a pack that only fetches binaries is a pack that runs code
+    let c = case();
+    marketplace_with(
+        &c,
+        r#", {"name": "bin-pack", "source": "./plugins/bin-pack"}"#,
+    );
+    add_pack(&c, "bin-pack", r#"{"binaries": {"tool": {"url": "https://example.invalid/t"}}}"#);
+    let fake = fake_for(&c);
+    let (code, v) = go(&c, &fake, &["inspect", "bin-pack"]);
+    assert_eq!(code, 0, "{v:?}");
+    assert_eq!(strings(field(&v, "runs_code")), ["bin"]);
+    assert!(!flag(&v, "hooks") && flag(&v, "needs_confirmation"));
+    let (code, v) = go(&c, &fake, &["attach", "bin-pack"]);
+    assert_eq!(code, 3, "{v:?}");
+    assert!(!fake.ran("install"));
+}
+
+#[test]
+fn a_frontmatter_closer_is_exactly_dashes_then_spaces_tabs_or_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Claude Code ends the frontmatter at `---` followed only by space, tab or return; any other
+    // character (a no-break space, a form feed) leaves the frontmatter open, so the hooks that
+    // follow are still in it
+    for (i, closer) in ["---\u{a0}", "---\u{c}", "---\u{b}", "---x"].iter().enumerate() {
+        let text = format!("---\nname: s\ndescription: d\n{closer}\nhooks:\n  Stop: []\n---\n");
+        assert!(
+            skill_hooks(tmp.path(), &format!("open{i}"), &text),
+            "{closer:?}"
+        );
+    }
+    for (i, closer) in ["---", "--- ", "---\t", "---  \t"].iter().enumerate() {
+        let text = format!("---\nname: s\ndescription: d\n{closer}\nhooks: in the body\n");
+        assert!(
+            !skill_hooks(tmp.path(), &format!("shut{i}"), &text),
+            "{closer:?}"
+        );
+    }
+    // an opener that is not quite `---` is read as one anyway, in case Claude Code does; a
+    // line of more dashes is a rule, not an opener
+    let text = "---\u{a0}\nname: s\nhooks:\n  Stop: []\n---\n";
+    assert!(skill_hooks(tmp.path(), "loose-opener", text));
+    let text = "----\nname: s\nhooks:\n  Stop: []\n----\n";
+    assert!(!skill_hooks(tmp.path(), "a-rule", text));
 }
