@@ -1297,7 +1297,8 @@ mod roster_test {
         .expect("the large-builds skill");
         for needle in [
             "## Models and cost",
-            "Haiku-first, one dispatch; escalate to Sonnet when:",
+            "Haiku-first, one dispatch, for:",
+            "Escalate to Sonnet when: a check fails twice,",
             "Opus\n  only when the problem is large or open",
             "A fix round touching 1-2 files is a fresh Haiku dispatch given the review",
             "The final whole-branch review runs\n  on Sonnet; Opus only when the branch is large or open.",
@@ -1327,7 +1328,9 @@ mod roster_test {
         let sdd_dir = "plugins/anthology-superpowers/skills/subagent-driven-development";
         let sdd = read(&format!("{sdd_dir}/SKILL.md"));
         for needle in [
-            "**Haiku-first, one dispatch; escalate to Sonnet when:**",
+            "**Haiku-first, one dispatch, for:**",
+            "**Escalate to Sonnet when:** a check fails twice,",
+            "a 1-2 file round is a fresh Haiku\n  dispatch (references/fix-loop.md)",
             "never run a Haiku agent at low effort",
             "run a real check before reporting",
             "pass the task's `Model:` line from the plan as the\ndispatch model, subject to escalation",
@@ -1342,14 +1345,19 @@ mod roster_test {
         }
         let fix_loop = read(&format!("{sdd_dir}/references/fix-loop.md"));
         assert!(fix_loop.contains("A fix round touching 1-2 files — a fresh Haiku dispatch."));
-        assert!(fix_loop.contains("and keep\nits model"));
+        assert!(fix_loop.contains("agent that did the task) and keep its model"));
+        assert!(fix_loop.contains("if it fails twice, the next round goes to Sonnet"));
+        let executing = read("plugins/anthology-superpowers/skills/executing-plans/SKILL.md");
+        assert!(executing.contains("on Sonnet, or on Opus\nonly when the branch is large or open"));
+        assert!(executing.contains("which may not be\nSonnet."));
         let final_review = read(&format!("{sdd_dir}/references/final-review.md"));
         assert!(final_review.contains("on Sonnet, or Opus only when the branch is large or open"));
         let implementer = read(&format!("{sdd_dir}/implementer-prompt.md"));
         assert!(implementer.contains("the task's `Model:` line from the plan, subject to"));
         let docs = read("docs/agents.md");
         for needle in [
-            "Haiku, one dispatch; escalate to Sonnet when:",
+            "Haiku, one dispatch; escalation triggers below",
+            "A Haiku task gets one dispatch. Escalate to Sonnet when:",
             "run a real check before reporting done",
             "a bigger fix round resumes the original agent and keeps its model",
             "The researcher, architect and product-planner default to Sonnet",
@@ -1366,11 +1374,13 @@ mod roster_test {
             ("writing-plans", &plans),
             ("subagent-driven-development", &sdd),
         ] {
+            let lower = text.to_lowercase();
             for needle in [
-                "one dispatch; escalate to Sonnet when:",
+                "one dispatch",
+                "escalate to sonnet when:",
                 "turns pass 15, or 1.5x a budget the brief states",
             ] {
-                assert!(text.contains(needle), "{name}: {needle}");
+                assert!(lower.contains(needle), "{name}: {needle}");
             }
         }
     }

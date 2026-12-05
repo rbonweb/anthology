@@ -145,7 +145,7 @@ Use the least powerful model that can do each role well, to conserve cost and in
 
 **Haiku, mechanical work:** lookups, CI and PR watching, merges, version bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
 
-**Haiku-first, one dispatch; escalate to Sonnet when:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
+**Haiku-first, one dispatch, for:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
 
 **Sonnet:** multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review.
 
@@ -156,7 +156,7 @@ large or open.
 **Plan task model:** pass the task's `Model:` line from the plan as the
 dispatch model, subject to escalation.
 
-**Escalation**: one dispatch; escalate to Sonnet when: a check fails twice,
+**Escalate to Sonnet when:** a check fails twice,
 turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent
 could not verify its work, or the task needs a design decision. Pass the
 failure log as a file path, not a pasted history, and record the escalation in
@@ -237,8 +237,9 @@ and fix-round diffs need it.
   review seat per task.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
-- Record the implementer's agent identity from the dispatch result —
-  fix-loop rounds 1-3 resume this agent.
+- Record the implementer's agent identity from the dispatch result — a
+  bigger fix round resumes this agent; a 1-2 file round is a fresh Haiku
+  dispatch (references/fix-loop.md).
 - Never dispatch multiple implementation subagents in parallel on one
   working tree (conflicts).
 

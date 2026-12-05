@@ -174,7 +174,7 @@ Read this before the first task of a large or long build (many tasks, several ag
 - Haiku does the mechanical work: lookups, CI and PR watching, merges, version
   bumps, lock files, test runs with a pass/fail report, docs from a given diff,
   PR bodies and summaries (`ops`, `scout`, `docs-writer`).
-  Haiku-first, one dispatch; escalate to Sonnet when: a plan task with an
+  Haiku-first, one dispatch, for: a plan task with an
   exact spec and a runnable test, a few files, about 10 turns or fewer (a
   schema, a renderer from fixtures, an installer script, a bug with a
   reproduction in one module); a fix round touching 1-2 files; a scoped
@@ -189,7 +189,7 @@ Read this before the first task of a large or long build (many tasks, several ag
   Sonnet only on single-shot coding: on long multi-step work it is far behind
   (Terminal-Bench 39% against 71%), and its price rises five times above 100K
   tokens of prompt.
-- Escalate a Haiku agent to Sonnet when: a check fails twice,
+- Escalate to Sonnet when: a check fails twice,
   turns pass 15, or 1.5x a budget the brief states, context nears 100K, the
   agent could not verify its work, or the task needs a design decision. Pass
   the failure log as a file path, not a pasted history. The lead records the

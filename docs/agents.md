@@ -9,7 +9,7 @@ The main session talks to you in normal prose and orchestrates. It does small ta
 | Work | Model |
 |---|---|
 | Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries (`ops`, `scout`, `docs-writer`) | Haiku |
-| Haiku-first: a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | Haiku, one dispatch; escalate to Sonnet when: see below |
+| Haiku-first: a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | Haiku, one dispatch; escalation triggers below |
 | Multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | Sonnet |
 | Research, architecture, planning | Sonnet; Opus only when the problem is large or open |
 
@@ -17,7 +17,7 @@ A plan labels each task's `Model:` by this table. The main session passes the ta
 
 Haiku is much cheaper per token, and close to Sonnet on single-shot coding, but far behind on long multi-step work (Terminal-Bench 39% against 71%). Its price rises five times once a prompt passes 100K tokens, and at low effort it skips verification. So a Haiku brief is self-contained, requires "run a real check before reporting done", never asks for low effort and keeps context under 100K. The Haiku agents (`ops`, `scout`, `docs-writer`) set `effort: medium` and `autoCompactWindow: 100000` in their frontmatter for this.
 
-A Haiku task gets one dispatch; escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision. The lead passes the failure log as a file path, not a pasted history, and records the escalation. A fix round touching 1-2 files is a fresh Haiku dispatch given the review findings as a file path; a bigger fix round resumes the original agent and keeps its model. The lead hands merges, CI watching and bumps to `ops` instead of doing them in its own turns.
+A Haiku task gets one dispatch. Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision. The lead passes the failure log as a file path, not a pasted history, and records the escalation. A fix round touching 1-2 files is a fresh Haiku dispatch given the review findings as a file path; a bigger fix round resumes the original agent and keeps its model. The lead hands merges, CI watching and bumps to `ops` instead of doing them in its own turns.
 
 Models are the aliases `opus`, `sonnet` and `haiku`, so agents follow new models automatically.
 

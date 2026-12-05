@@ -146,11 +146,11 @@ Every task carries a `Model:` line. Choose it by this table:
 | Work | Model |
 |---|---|
 | Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries | haiku |
-| An exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | haiku, one dispatch; escalate to Sonnet when: see below |
+| An exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff | haiku, one dispatch; escalation triggers below |
 | Multi-step tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | sonnet |
 | Research, architecture, planning | sonnet; opus only when the problem is large or open |
 
-A Haiku task is self-contained and ends with a real check the agent must run before it reports done. The lead passes the task's `Model:` line as the dispatch model: one dispatch; escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.
+A Haiku task is self-contained and ends with a real check the agent must run before it reports done. The lead passes the task's `Model:` line as the dispatch model, for one dispatch. Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.
 
 ## What a Step Contains
 
