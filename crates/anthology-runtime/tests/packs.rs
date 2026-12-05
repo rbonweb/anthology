@@ -984,7 +984,7 @@ fn an_installed_copy_that_differs_is_uninstalled_and_asks_again() {
     let (code, v) = go(&c, &fake, &["attach", FIXTURE]);
     assert_eq!(code, 3, "{v:?}");
     let error = text(&v, "error");
-    assert!(error.contains("removing it failed"), "{error}");
+    assert!(error.contains("Removing it failed"), "{error}");
     assert!(error.contains("claude plugin uninstall"), "{error}");
 }
 
