@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 
 use anthology_core::git::RealGit;
 use anthology_pycompat::json::{self, Value};
+use anthology_runtime::project::{self, AGENTS_IGNORED, AgentChoice, GUIDE_KEY, Switch};
 use anthology_runtime::project_rules::{
-    DEFAULT_RULES_REL, MAX_RULES, MAX_RULES_BYTES, PRECEDENCE, RULES_HEAD, RULES_KEY, context,
-    rules_files, run, write_setting,
+    DEFAULT_RULES_REL, MAX_RULE_LEN, MAX_RULES, MAX_RULES_BYTES, PRECEDENCE, RULES_HEAD, RULES_KEY,
+    context, rules_entry_ok, rules_files, run, write_setting,
 };
 use anthology_testkit::mem::{MemCase, needs_git};
 
@@ -244,6 +245,43 @@ fn an_empty_git_folder_inside_an_approved_repo_gets_no_context() {
     assert!(ctx.contains(&format!("`{}`", repo.join("CLAUDE.md").display())));
 }
 
+/// The same planted `.git` must not let a subfolder's `.claude/anthology.json` ride on the
+/// root's approval for the switches and the agent choice either: both read the file from
+/// `repo_dir` and ask git about approval, so the two must name the same folder.
+#[test]
+fn an_empty_git_folder_inside_an_approved_repo_is_not_approved_for_switches_and_agents() {
+    if !needs_git() {
+        return;
+    }
+    let m = MemCase::new();
+    let repo = approved(&m);
+    let file = r#"{"routing_guide": false, "agents": "project"}"#;
+    config(&repo, file);
+    assert_eq!(project::state(&m.env, &repo, GUIDE_KEY), Switch::Off);
+    assert_eq!(
+        project::agent_choice(&m.env, &repo),
+        (AgentChoice::Project, None)
+    );
+    assert!(project::repo_approved(&m.env, &repo));
+    let sub = repo.join("planted");
+    fs::create_dir_all(sub.join(".git")).unwrap();
+    config(&sub, file);
+    assert_eq!(project::state(&m.env, &sub, GUIDE_KEY), Switch::Ignored);
+    assert_eq!(
+        project::agent_choice(&m.env, &sub),
+        (AgentChoice::Anthology, Some(AGENTS_IGNORED.to_string()))
+    );
+    assert!(!project::repo_approved(&m.env, &sub));
+    // A plain subfolder still reads the root's file under the root's approval.
+    let plain = repo.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    assert_eq!(project::state(&m.env, &plain, GUIDE_KEY), Switch::Off);
+    assert_eq!(
+        project::agent_choice(&m.env, &plain),
+        (AgentChoice::Project, None)
+    );
+}
+
 #[test]
 fn a_symlink_that_stays_inside_the_repo_is_listed_by_its_target() {
     let m = MemCase::new();
@@ -460,6 +498,78 @@ fn write_setting_leaves_no_temp_file_and_refuses_a_hard_linked_target() {
     assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
     assert_eq!(read(&other), "{\"theirs\": true}");
     assert_eq!(read(&repo.join(".claude/anthology.json")), read(&other));
+}
+
+/// What setup may write into `rules`: the shape the reader accepts, a file that need not exist
+/// yet, and for one that does exist the same checks the reader makes.
+#[test]
+fn rules_entry_ok_takes_plain_paths_and_files_not_yet_made() {
+    let m = MemCase::new();
+    let repo = m.fake_repo("entries");
+    let outside = m.fake_repo("entries-outside");
+    write(&outside, "evil.md", "x\n");
+    symlink(outside.join("evil.md"), repo.join("out.md")).unwrap();
+    symlink(repo.join("gone.md"), repo.join("dangling.md")).unwrap();
+    write(&repo, "docs/real.md", "x\n");
+    write(&repo, "big.md", &"x".repeat(MAX_RULES_BYTES as usize + 1));
+    fs::create_dir_all(repo.join("adir")).unwrap();
+    for good in [
+        "docs/real.md",
+        "./docs/real.md",
+        "not-yet.md",
+        "docs/new/x.md",
+    ] {
+        assert!(rules_entry_ok(&repo, good), "{good:?}");
+    }
+    let long = "a".repeat(MAX_RULE_LEN + 1);
+    for bad in [
+        "",
+        "/etc/x",
+        "../x",
+        "a/../../x",
+        "a`b",
+        "a\nb",
+        "a\u{202e}b",
+        "a\u{fffd}",
+        "out.md",
+        "dangling.md",
+        "big.md",
+        "adir",
+        ".",
+        &long,
+    ] {
+        assert!(!rules_entry_ok(&repo, bad), "{bad:?}");
+    }
+}
+
+/// The temp name is predictable (it holds the process id), so a repo can plant a file or a link
+/// at it. The write then fails, and what stood there is not ours to delete.
+#[test]
+fn a_failed_write_never_deletes_a_temp_file_it_did_not_create() {
+    let m = MemCase::new();
+    let name = format!(".anthology.json.{}.tmp", std::process::id());
+    // A file of the repo's own at the temp name.
+    let repo = m.fake_repo("tempfile");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    let temp = repo.join(".claude").join(&name);
+    fs::write(&temp, "theirs").unwrap();
+    assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
+    assert_eq!(read(&temp), "theirs");
+    assert!(!repo.join(".claude/anthology.json").exists());
+    // A link at the temp name, pointing nowhere: it stays a link and nothing is created through it.
+    let repo = m.fake_repo("templink");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    let gone = repo.join("not-created.json");
+    let temp = repo.join(".claude").join(&name);
+    symlink(&gone, &temp).unwrap();
+    assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
+    assert!(
+        fs::symlink_metadata(&temp)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!gone.exists());
 }
 
 #[test]
