@@ -1,5 +1,7 @@
-//! A scripted engine for tests: it replays `(delay, line)` pairs through the real stream parser.
-//! Each test binary includes it with `#[path]` and uses part of it.
+//! A scripted engine for tests: it replays `(delay, line)` pairs, stdout lines through the real
+//! stream parser and stderr lines as `Event::Other`, as the real engine does. Time is virtual: a
+//! delay is compared with the window the driver asked for, and nothing sleeps, so a test can
+//! script a 40 s gap and run in no time. Each test binary includes it with `#[path]`.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -9,14 +11,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anthology_helper::config::EngineKind;
-use anthology_helper::engine::{Engine, EngineJob, EngineRun, Next};
+use anthology_helper::engine::{Engine, EngineJob, EngineRun, Event, Next};
 use anthology_helper::stream::parse_line;
 
 /// One scripted step.
 #[derive(Clone, Debug)]
 pub enum Step {
-    /// A stream line that arrives after `delay`.
+    /// A stdout line that arrives after `delay`.
     Line(Duration, String),
+    /// A stderr line that arrives after `delay`.
+    Stderr(Duration, String),
     /// Nothing, for ever.
     Hang,
     /// The process ends with this exit code.
@@ -35,7 +39,7 @@ pub fn fixture_lines(name: &str) -> Vec<String> {
 /// The lines of a fixture's `.stderr.txt` (none when the file is empty).
 pub fn stderr_lines(name: &str) -> Vec<String> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/stream")
+        .join("tests/data/stream/")
         .join(format!("{name}.stderr.txt"));
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     text.lines()
@@ -44,27 +48,13 @@ pub fn stderr_lines(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// A fixture as the engine sees it: the stderr lines come right after the `init` line, on the
-/// same pipe as the stream.
-pub fn fixture_with_stderr(name: &str) -> Vec<String> {
-    let mut lines = fixture_lines(name);
-    let at = lines
-        .iter()
-        .position(|l| l.contains(r#""subtype":"init""#))
-        .map_or(0, |i| i + 1);
-    for (n, l) in stderr_lines(name).into_iter().enumerate() {
-        lines.insert(at + n, l);
-    }
-    lines
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct FakeEngine {
     steps: Vec<Step>,
 }
 
 impl FakeEngine {
-    /// Every line at once, then exit code 0.
+    /// Every stdout line at once, then exit code 0.
     pub fn from_lines<S: AsRef<str>>(lines: &[S]) -> FakeEngine {
         let mut e = FakeEngine::default();
         for l in lines {
@@ -73,13 +63,35 @@ impl FakeEngine {
         e.end(0)
     }
 
-    /// A whole fixture with its stderr, then exit code 0.
+    /// A whole fixture, then exit code 0. The stderr lines come right after the `init` line.
     pub fn from_fixture(name: &str) -> FakeEngine {
-        FakeEngine::from_lines(&fixture_with_stderr(name))
+        let mut e = FakeEngine::default();
+        let stderr = stderr_lines(name);
+        let mut put = false;
+        for l in fixture_lines(name) {
+            let is_init = l.contains(r#""subtype":"init""#);
+            e = e.line(Duration::ZERO, &l);
+            if is_init && !put {
+                put = true;
+                for s in &stderr {
+                    e = e.stderr(Duration::ZERO, s);
+                }
+            }
+        }
+        assert!(
+            put || stderr.is_empty(),
+            "{name}: no init line to put stderr after"
+        );
+        e.end(0)
     }
 
     pub fn line(mut self, delay: Duration, line: &str) -> FakeEngine {
         self.steps.push(Step::Line(delay, line.to_string()));
+        self
+    }
+
+    pub fn stderr(mut self, delay: Duration, line: &str) -> FakeEngine {
+        self.steps.push(Step::Stderr(delay, line.to_string()));
         self
     }
 
@@ -105,6 +117,7 @@ impl FakeEngine {
         FakeRun {
             steps: self.steps.iter().cloned().collect(),
             stops: Arc::new(AtomicUsize::new(0)),
+            windows: Vec::new(),
         }
     }
 }
@@ -122,6 +135,7 @@ impl Engine for FakeEngine {
 pub struct FakeRun {
     steps: VecDeque<Step>,
     stops: Arc<AtomicUsize>,
+    windows: Vec<Duration>,
 }
 
 impl FakeRun {
@@ -134,28 +148,36 @@ impl FakeRun {
     pub fn stops(&self) -> usize {
         self.stops.load(Ordering::SeqCst)
     }
+
+    /// The window of every `next` call so far.
+    pub fn windows(&self) -> &[Duration] {
+        &self.windows
+    }
 }
 
 impl EngineRun for FakeRun {
     fn next(&mut self, window: Duration) -> Next {
+        self.windows.push(window);
         match self.steps.front().cloned() {
             None => Next::Ended(0),
             Some(Step::End(code)) => {
                 self.steps.pop_front();
                 Next::Ended(code)
             }
-            Some(Step::Hang) => {
-                std::thread::sleep(window);
-                Next::Silent
-            }
+            Some(Step::Hang) => Next::Silent,
             Some(Step::Line(delay, line)) => {
                 if delay > window {
-                    std::thread::sleep(window);
                     return Next::Silent;
                 }
-                std::thread::sleep(delay);
                 self.steps.pop_front();
                 Next::Event(parse_line(&line))
+            }
+            Some(Step::Stderr(delay, _)) => {
+                if delay > window {
+                    return Next::Silent;
+                }
+                self.steps.pop_front();
+                Next::Event(Event::Other)
             }
         }
     }
