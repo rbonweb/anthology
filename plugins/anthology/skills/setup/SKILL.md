@@ -176,6 +176,44 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    session so the new permissions and the ATL hook take effect. `legacy_rtk` says what was deleted
    of the old tool's leftovers (a `warnings` entry names anything that could not be deleted).
 7. Ask whether to run a malicious-code check of this repo now. Say first: "Claude Code is already open in this repo, so its hooks, env settings and MCP servers may have run. The check still reads install scripts, editor tasks and hidden code, which have not run yet. For a repo you did not write, the safest check runs before opening Claude Code in it: /anthology:check-repo <path> from a session in another folder." If yes, invoke the skill `anthology:check-repo` with `--opened '<abs repo path>'` (the same path as `--cwd`, or the current repo).
+8. The helper engine (optional). It lets Anthology hand some work to a model on your own provider account. Never read, print or ask for a key value anywhere in this step: the binary checks the key file itself. If the user pastes a key into the chat anyway, say it is now in the transcript and should be rotated, and never repeat it. The sub-steps below are numbered 8.1, 8.2 and so on; "main step N" means a step of the whole setup list above.
+
+   8.1. Preview. This writes nothing:
+
+      ```
+      "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup preview --cwd '<abs repo path>'
+      ```
+
+      Use the same `--cwd` as in main step 1 (single-quoted), or leave it out for the current folder. It prints one JSON object.
+   8.2. If `offer` is false, say nothing about the helper, not even a skip, and stop.
+   8.3. Guard check. The helper needs rule G7 of the guardrails plugin, which ships after anthology-guardrails 0.2.24. Read the installed version of `anthology-guardrails` from `claude plugin list --json` (the entry whose `id` starts with `anthology-guardrails@`, field `version`). The version can carry a `-<hash>` suffix (for example `0.2.24-36601a276176`): compare only the part before the first `-` as a dotted version (`0.2.24` here). If that is 0.2.24 or older, skip this whole step and say in one line: "The helper step is skipped: it needs a newer anthology-guardrails (rule G7); update that plugin and run /anthology:setup again." If the version cannot be read, skip the step and say that too. Say nothing more about the helper.
+   8.4. Old key folder. `stray_key_files` in the preview lists key file names (names only) found in `~/.config/anthology/`, an older location; it is non-empty only when `offer` is true. If it is not empty, print these commands for the user to run themselves in their own terminal, once for the folder and then for each name, with the name single-quoted (a name is text from disk: if it contains a quote, a backtick, a `$` or a control character, say so and print no command for it):
+
+      ```
+      mkdir -p -m 700 ~/.config/anthology-helper
+      mv -n ~/.config/anthology/'<name>' ~/.config/anthology-helper/'<name>'
+      chmod 600 ~/.config/anthology-helper/'<name>'
+      ```
+
+      Then say: "Run /anthology:setup again after you have moved it." Never run them, and never open, print or move the file yourself. If `key_files` is empty, stop the helper step here.
+   8.5. Ask whether to set up the helper; on no, stop.
+   8.6. Collect, one question at a time. Ask each question again at most once if the answer is unusable, then stop the helper step; never loop:
+      - The key file and the variable inside it. Offer the names in `key_files` (names only). If `key_files` is empty, tell the user to create the key file in their own terminal (never in the chat) and point them to `docs/helper.md`; then stop the helper step. Pass `--key-file '<name>' --key-var '<VAR>'`.
+      - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each.
+      - Whether to use Go: yes or no. Pass `--go` for yes.
+      - Any role changes. The preview's `roles` shows the defaults; pass `--role '<role>=<endpoint>:<model>'` once for each change.
+      - What to do when a quota runs out: wait, or move to Sonnet. Pass `--quota wait` or `--quota sonnet`.
+
+      Every value is text from the user: single-quote it, and if it contains a quote, a backtick, a `$` or a control character, tell the user and do not run it.
+   8.7. Run the preview again with those arguments and `--check`. Add `--repo-on` whenever the apply will have it: that is when the first preview's `repo.approved` is true (the repo was approved in main step 4 or earlier). Then a repo-file error shows before the user confirms. Show `connections[].check` for each connection, `roles` with their notes, `errors`, `diffs` as diffs and every line of `says`. Say that `.claude/anthology.json` is a committed file, so the `helper` switch reaches everyone who uses the repo. Print `disclaimer` verbatim.
+      If `errors` is not empty, show them and do not apply. For a wrong answer (a connection or role value), ask that question again once, then run this preview again once. For a key-file error (missing file, wrong mode, a link) or a repo-file error, tell the user to fix it outside the chat and run `/anthology:setup` again, then stop the helper step. Never loop.
+   8.8. Ask for one confirmation: apply these changes. After it, run apply with the same collected arguments (not `--check`), adding `--repo-on` exactly when the preview's `repo.approved` is true:
+
+      ```
+      "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup apply --cwd '<abs repo path>' --key-file '<name>' --key-var '<VAR>' --connection '<id>=<label>'
+      ```
+
+      Add `--go`, `--role`, `--quota` and `--repo-on` as chosen. Show `ok`, `config` and `repo_switch` from the result, not `says`. `/anthology:setup remove` deletes the helper's data folder.
 
 ## Remove (`/anthology:setup remove`)
 
@@ -197,6 +235,8 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    - `atl.dir`: the downloaded ATL folder that would be deleted (or why it is left in place).
    - `atl_history.dir`: ATL's local history (the command lines it saw, its recall store and tee spool),
      which would be deleted (`status` says `delete`, `nothing to delete` or why it is left in place).
+   - `helper_data.dir`: the helper engine's own data folder. Your key file lives
+     elsewhere (`~/.config/anthology-helper/`) and is never touched. The folder would be deleted (same `status` values). If nothing is there to delete, say nothing about it.
    - `legacy_rtk.dir` and `legacy_rtk_history.dir`: the same two for the old tool that earlier
      releases installed, which would be deleted as well (same `status` values).
    - `state.path`: Anthology's `state.json`, which would be deleted.
