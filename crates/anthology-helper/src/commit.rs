@@ -119,14 +119,18 @@ pub struct Committed {
 ///   folder's `.git` file is not read.
 /// - `expected_head` is the sha the branch was cut from ([`crate::worktree::Worktree::base_sha`]).
 ///   The commit must be made on it and be its direct child.
-/// - `env` must have `HOME` set: the privacy scan needs the owner's home, and without it the scan
-///   would check nothing.
+/// - `env` must come from the user's own process (`Env::from_process` in `anthology-cli`), never
+///   from the worker or from anything the worker wrote. It must have `HOME` set: the privacy scan
+///   needs the owner's home, and without it the scan would check nothing. Git itself gets only a
+///   short list of its variables ([`crate::worktree::git_env`]); the identity variables in that
+///   list, `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL`, are scanned for like the configured email.
 ///
-/// In order: the checks of the git directory, the branch and `HEAD`; `git add`; the checks of what
-/// is staged; the staged diff through the privacy scan; the added lines through the secret scan;
-/// the title through the attribution rule and the privacy scan; then `git commit`, and a check that
-/// the commit holds the tree that was scanned. On any refusal the index is reset (and, if the
-/// commit was made, the branch is moved back to `expected_head`), so nothing stays staged.
+/// In order: the checks of the git directory, the branch and `HEAD`; the check that no submodule
+/// entry (a gitlink) lies under `paths`; `git add`; the checks of what is staged; the staged diff
+/// through the privacy scan; the added lines through the secret scan; the title through the
+/// attribution rule and the privacy scan; then `git commit`, and a check that the commit holds the
+/// tree that was scanned. On any refusal after `git add` the index is reset (and, if the commit
+/// was made, the branch is moved back to `expected_head`), so nothing stays staged.
 pub fn commit(
     env: &Env,
     folder: &Path,
@@ -141,26 +145,61 @@ pub fn commit(
     if !valid_sha(expected_head) {
         return Err(refused("the expected HEAD is not a full sha"));
     }
+    let folder = folder
+        .canonicalize()
+        .map_err(|e| refused(&format!("the job folder is missing: {e}")))?;
     let git_dir = git_dir
         .canonicalize()
         .map_err(|e| refused(&format!("the worktree's git directory is missing: {e}")))?;
-    let git = GitRun::new(env, folder, &git_dir);
-    let mut made = false;
-    checked_commit(env, &git, &git_dir, expected_head, paths, title, &mut made)
-        .map_err(|refusal| undo(&git, expected_head, made, refusal))
+    // The git directory is a worktree's, `<repo>/.git/worktrees/<name>`, and not in the folder the
+    // worker can write.
+    if git_dir.starts_with(&folder) {
+        return Err(refused("the git directory is inside the job folder"));
+    }
+    if git_dir.parent().and_then(Path::file_name) != Some(OsStr::new("worktrees")) {
+        return Err(refused("the git directory is not a .git/worktrees entry"));
+    }
+    let git = GitRun::new(env, &folder, &git_dir);
+    let mut progress = Progress::Untouched;
+    checked_commit(
+        env,
+        &git,
+        &git_dir,
+        expected_head,
+        paths,
+        title,
+        &mut progress,
+    )
+    .map_err(|refusal| undo(&git, expected_head, progress, refusal))
 }
 
 fn refused(why: &str) -> CommitRefusal {
     CommitRefusal::Git(format!("refused: {why}"))
 }
 
-/// Puts the index back, and the branch too when the commit was made. A reset that fails is part of
-/// the refusal: the caller must know something may be staged.
-fn undo(git: &GitRun, expected_head: &str, made: bool, refusal: CommitRefusal) -> CommitRefusal {
-    let reset: Vec<&str> = if made {
-        vec!["reset", "-q", expected_head, "--"]
-    } else {
-        vec!["reset", "-q"]
+/// How far a commit got, so a refusal undoes only what was done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// Nothing of ours is in the index yet.
+    Untouched,
+    /// `git add` ran (or was about to).
+    Staging,
+    /// `git commit` made the commit.
+    Committed,
+}
+
+/// Puts the index back, and the branch too when the commit was made; does nothing before `git add`
+/// ran. A reset that fails is part of the refusal: the caller must know something may be staged.
+fn undo(
+    git: &GitRun,
+    expected_head: &str,
+    progress: Progress,
+    refusal: CommitRefusal,
+) -> CommitRefusal {
+    let reset: Vec<&str> = match progress {
+        Progress::Untouched => return refusal,
+        Progress::Staging => vec!["reset", "-q"],
+        Progress::Committed => vec!["reset", "-q", expected_head, "--"],
     };
     match git.run(&reset) {
         Ok(_) => refusal,
@@ -175,7 +214,7 @@ fn checked_commit(
     expected_head: &str,
     paths: &[String],
     title: &Title,
-    made: &mut bool,
+    progress: &mut Progress,
 ) -> Result<Committed, CommitRefusal> {
     // Git reads the directory we named, and the branch is a helper's, cut from the commit we expect.
     let named = git.run(&["rev-parse", "--absolute-git-dir"])?;
@@ -195,7 +234,26 @@ fn checked_commit(
     if paths.is_empty() {
         return Err(refused("no paths to commit"));
     }
+    // `git add` over a submodule entry runs a status inside the folder of that submodule, and the
+    // worker can fill that folder with a repo whose config names a filter program. So no gitlink
+    // may lie under `paths`, and this check comes before `git add`.
+    let mut listed = vec!["--literal-pathspecs", "ls-files", "-s", "-z", "--"];
+    listed.extend(paths.iter().map(String::as_str));
+    let indexed = git.run(&listed)?;
+    if let Some(entry) = indexed
+        .stdout
+        .split(|&b| b == 0)
+        .find(|e| e.starts_with(b"160000 "))
+    {
+        let name = entry.split(|&b| b == b'\t').nth(1).unwrap_or_default();
+        return Err(refused(&format!(
+            "{} is a submodule entry in the index",
+            show(name)
+        )));
+    }
+
     // A path is a literal name: a glob in a file name must not stage its neighbors.
+    *progress = Progress::Staging;
     let mut add = vec!["--literal-pathspecs", "add", "--"];
     add.extend(paths.iter().map(String::as_str));
     git.run(&add)?;
@@ -250,9 +308,17 @@ fn checked_commit(
             }
         }
     };
-    let ctx = context_for(env, top, &repo, &out);
+    let mut ctx = context_for(env, top, &repo, &out);
     if let Some(why) = broken.take() {
         return Err(refused(&why));
+    }
+    // The identity variables git is given are the owner's address too.
+    for var in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+        if let Some(email) = env.get(var).map(str::trim).filter(|e| !e.is_empty())
+            && !ctx.emails.iter().any(|e| e == email)
+        {
+            ctx.emails.push(email.to_string());
+        }
     }
 
     let findings = scan_diff(&diff, &ctx);
@@ -272,7 +338,7 @@ fn checked_commit(
     }
 
     git.run(&["commit", "-q", "--no-verify", "-m", title.as_str()])?;
-    *made = true;
+    *progress = Progress::Committed;
 
     // The commit must hold exactly the tree that was scanned, on top of the expected commit. If
     // git cannot be asked, the commit stands: it was made, and is reported as made.

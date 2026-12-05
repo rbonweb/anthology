@@ -38,6 +38,16 @@ const RUN: &str = "20261205T010203-7-abcd";
 /// A repo with one commit, a helper worktree cut from it, and an `Env` whose `HOME` is another
 /// folder. With `identity`, the repo's own config names the user.
 fn fixture_with(identity: bool) -> Fixture {
+    build(identity, false)
+}
+
+/// Like [`fixture`], and the base commit also holds a submodule entry `sub`, whose repo is
+/// `<repo>/sub`.
+fn fixture_with_submodule() -> Fixture {
+    build(true, true)
+}
+
+fn build(identity: bool, submodule: bool) -> Fixture {
     let repo = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-q", "-b", "main"]);
@@ -47,6 +57,27 @@ fn fixture_with(identity: bool) -> Fixture {
     }
     std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
     git(repo.path(), &["add", "a.txt"]);
+    if submodule {
+        let sub = repo.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        git(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("f.txt"), "one\n").unwrap();
+        git(&sub, &["add", "f.txt"]);
+        git(
+            &sub,
+            &[
+                "-c",
+                "user.email=s@example.test",
+                "-c",
+                "user.name=S",
+                "commit",
+                "-q",
+                "-m",
+                "s",
+            ],
+        );
+        git(repo.path(), &["add", "sub"]);
+    }
     git(
         repo.path(),
         &[
@@ -445,21 +476,55 @@ fn a_head_that_is_not_the_expected_one_is_refused() {
     assert_eq!(staged(&fx), "");
 }
 
-#[test]
-fn a_branch_that_is_not_a_helper_branch_is_refused() {
-    let fx = fixture();
-    std::fs::write(fx.repo.path().join("b.txt"), "two\n").unwrap();
+/// `commit` of `b.txt` in `folder` on `git_dir`, based on the fixture's base.
+fn commit_in(fx: &Fixture, folder: &Path, git_dir: &Path) -> Result<Committed, CommitRefusal> {
     let title = commit_title("# Add b").unwrap();
-    let got = commit(
+    commit(
         &fx.env,
-        fx.repo.path(),
-        &fx.repo.path().join(".git"),
+        folder,
+        git_dir,
         &fx.wt.base_sha,
         &paths(&["b.txt"]),
         &title,
+    )
+}
+
+#[test]
+fn a_branch_that_is_not_a_helper_branch_is_refused() {
+    let fx = fixture();
+    // A real worktree entry, on a branch that is not a helper's.
+    let other = tempfile::tempdir().unwrap();
+    let folder = other.path().join("feature");
+    git(
+        fx.repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            folder.to_str().unwrap(),
+        ],
     );
-    let msg = refusal_text(got);
+    std::fs::write(folder.join("b.txt"), "two\n").unwrap();
+    let admin = fx.repo.path().join(".git/worktrees/feature");
+    let msg = refusal_text(commit_in(&fx, &folder, &admin));
     assert!(msg.contains("helper branch"), "{msg}");
+    assert_eq!(git(&folder, &["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn a_git_directory_that_is_no_worktree_entry_is_refused() {
+    let fx = fixture();
+    // The main repo's own `.git`: the user's branch, not a helper's.
+    write(&fx, "b.txt", "two\n");
+    let main_git = fx.repo.path().join(".git");
+    let msg = refusal_text(commit_in(&fx, &fx.wt.path, &main_git));
+    assert!(msg.contains("worktrees"), "{msg}");
+    // And with the main folder, whose `.git` lies inside it.
+    std::fs::write(fx.repo.path().join("b.txt"), "two\n").unwrap();
+    let msg = refusal_text(commit_in(&fx, fx.repo.path(), &main_git));
+    assert!(msg.contains("inside the job folder"), "{msg}");
     assert_eq!(
         git(fx.repo.path(), &["rev-parse", "HEAD"]).trim(),
         fx.wt.base_sha
@@ -468,6 +533,85 @@ fn a_branch_that_is_not_a_helper_branch_is_refused() {
         git(fx.repo.path(), &["diff", "--cached", "--name-only"]),
         ""
     );
+}
+
+#[test]
+fn a_git_directory_inside_the_folder_is_refused() {
+    let fx = fixture();
+    write(&fx, "b.txt", "two\n");
+    // A directory the worker wrote, named like a worktree entry.
+    let crafted = fx.wt.path.join("evil/worktrees/x");
+    std::fs::create_dir_all(&crafted).unwrap();
+    let msg = refusal_text(commit_in(&fx, &fx.wt.path, &crafted));
+    assert!(msg.contains("inside the job folder"), "{msg}");
+    assert_eq!(staged(&fx), "");
+}
+
+#[test]
+fn a_submodule_entry_of_the_base_is_never_touched_by_git_add() {
+    let fx = fixture_with_submodule();
+    let marker = fx.home.path().join("marker");
+    // What a worker can leave in the folder of a submodule that the base commit holds: a repo at
+    // the recorded commit, with a filter in its config that names a program, and a changed file
+    // for the filter to run on.
+    let sub = fx.wt.path.join("sub");
+    git(
+        fx.repo.path(),
+        &[
+            "clone",
+            "-q",
+            fx.repo.path().join("sub").to_str().unwrap(),
+            sub.to_str().unwrap(),
+        ],
+    );
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(sub.join(".git/config"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut config,
+        format!(
+            "[filter \"x\"]\n\tclean = touch '{}' && cat\n",
+            marker.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(sub.join(".git/info/attributes"), "* filter=x\n").unwrap();
+    // The same size and another time: git must read the content to see that it changed, and
+    // reading it runs the filter.
+    std::fs::write(sub.join("f.txt"), "two\n").unwrap();
+
+    let got = go(&fx, &["sub"], "Add sub");
+    assert!(
+        !marker.exists(),
+        "git add ran the filter of the nested repo"
+    );
+    let msg = refusal_text(got);
+    assert!(msg.contains("submodule"), "{msg}");
+    assert_eq!(staged(&fx), "");
+    // A directory over it is refused the same way.
+    write(&fx, "b.txt", "two\n");
+    let got = go(&fx, &["."], "Add all");
+    assert!(
+        !marker.exists(),
+        "git add ran the filter of the nested repo"
+    );
+    let msg = refusal_text(got);
+    assert!(msg.contains("submodule"), "{msg}");
+}
+
+#[test]
+fn an_identity_variable_is_scanned_like_the_configured_email() {
+    let mut fx = fixture();
+    let email = ["owner", "@", "acme-corp.io"].concat();
+    fx.env = fx.env.clone().with("GIT_AUTHOR_EMAIL", &email);
+    write(&fx, "b.txt", &format!("contact = {email}\n"));
+    match go(&fx, &["b.txt"], "Add b") {
+        Err(CommitRefusal::Privacy(msg)) => assert!(msg.contains("user email"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(staged(&fx), "");
 }
 
 #[test]
