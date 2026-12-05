@@ -194,9 +194,9 @@ Read this before the first task of a large or long build (many tasks, several ag
   agent could not verify its work, or the task needs a design decision. Pass
   the failure log as a file path, not a pasted history. The lead records the
   escalation in the ledger.
-- A fix round touching 1-2 files is a fresh Haiku dispatch given the review
-  findings as a file path; a bigger fix round resumes the original agent and
-  keeps its model.
+- In rounds 1-3, a fix round touching 1-2 files is a fresh Haiku dispatch given
+  the review findings as a file path; a bigger fix round resumes the original
+  agent and keeps its model.
 - A Haiku brief is self-contained, never asks for low effort and keeps context
   under 100K. It requires "run a real check before reporting done". Why: Haiku
   at low effort skips verification, and Anthropic advises raising effort before

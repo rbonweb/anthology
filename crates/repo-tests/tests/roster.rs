@@ -1300,7 +1300,7 @@ mod roster_test {
             "Haiku-first, one dispatch, for:",
             "Escalate to Sonnet when: a check fails twice,",
             "Opus\n  only when the problem is large or open",
-            "A fix round touching 1-2 files is a fresh Haiku dispatch given the review",
+            "In rounds 1-3, a fix round touching 1-2 files is a fresh Haiku dispatch given",
             "The final whole-branch review runs\n  on Sonnet; Opus only when the branch is large or open.",
             "run a real check before reporting done",
             "never polls CI in its own turns",
@@ -1336,7 +1336,7 @@ mod roster_test {
             "pass the task's `Model:` line from the plan as the\ndispatch model, subject to escalation",
             "dispatch with the task's `Model:` line from the plan, subject to\n  escalation",
             "The final whole-branch review runs on Sonnet; Opus only when the branch is\nlarge or open.",
-            "a fix round touching 1-2 files is a fresh Haiku dispatch given\nthe review findings as a file path; a bigger fix round resumes the original\nagent and keeps its model",
+            "in rounds 1-3, a fix round touching 1-2 files is a fresh Haiku\ndispatch given the review findings as a file path; a bigger fix round resumes\nthe original agent and keeps its model",
         ] {
             assert!(
                 sdd.contains(needle),
@@ -1351,7 +1351,7 @@ mod roster_test {
         let codex = read(
             "plugins/anthology-superpowers/skills/using-superpowers/references/codex-tools.md",
         );
-        assert!(codex.contains("The one exception is a fix round touching 1-2 files"));
+        assert!(codex.contains("The one exception, in rounds 1-3, is a fix round touching"));
         let executing = read("plugins/anthology-superpowers/skills/executing-plans/SKILL.md");
         assert!(executing.contains("on Sonnet, or on Opus\nonly when the branch is large or open"));
         assert!(executing.contains("which may not be\nSonnet."));
@@ -1365,49 +1365,55 @@ mod roster_test {
             "A Haiku task gets one dispatch. Escalate to Sonnet when:",
             "run a real check before reporting done",
             "a bigger fix round resumes the original agent and keeps its model",
+            "In rounds 1-3, a fix round touching 1-2 files is a fresh Haiku dispatch",
             "The researcher, architect and product-planner default to Sonnet",
         ] {
             assert!(docs.contains(needle), "docs/agents.md: {needle}");
         }
-        // One escalation wording in every copy of the rule, so it cannot drift: the trigger
-        // list is the same words (line breaks and bold marks aside), and each copy keeps its own
-        // exact phrase for the one-dispatch job list.
+        // One escalation sentence in every copy of the rule, pinned whole so it cannot drift. Line
+        // breaks and bold marks aside, each copy must hold its full sentence word for word; the
+        // routing guide says "it could not verify", the other copies say "the agent could not
+        // verify its work". Each copy also keeps its own exact phrase for the one-dispatch job list.
         let guide = read("plugins/anthology/templates/routing-guide.md");
         let large_builds = read("plugins/anthology/skills/large-builds/SKILL.md");
         let flat = |text: &str| {
             let text = text.replace('*', "");
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         };
-        for (name, text, jobs) in [
-            ("routing guide", &guide, "Haiku-first, one dispatch, for:"),
+        for (name, text, jobs, trigger) in [
+            (
+                "routing guide",
+                &guide,
+                "Haiku-first, one dispatch, for:",
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision.",
+            ),
             (
                 "large-builds",
                 &large_builds,
                 "Haiku-first, one dispatch, for:",
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.",
             ),
             (
                 "subagent-driven-development",
                 &sdd,
                 "Haiku-first, one dispatch, for:",
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.",
             ),
             (
                 "docs/agents.md",
                 &docs,
                 "Haiku, one dispatch; escalation triggers below",
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.",
             ),
             (
                 "writing-plans",
                 &plans,
                 "haiku, one dispatch; escalation triggers below",
+                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, the agent could not verify its work, or the task needs a design decision.",
             ),
         ] {
             let text = flat(text);
-            for needle in [
-                jobs,
-                "Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K,",
-                "could not verify",
-                "or the task needs a design decision",
-            ] {
+            for needle in [jobs, trigger] {
                 assert!(text.contains(needle), "{name}: {needle}");
             }
         }

@@ -1,0 +1,1 @@
+- Change: the `large-builds` skill and `docs/agents.md` say a fix round touching 1-2 files is a fresh Haiku dispatch in rounds 1-3 only. Rounds 4-5 always escalate, as `references/fix-loop.md` already says.

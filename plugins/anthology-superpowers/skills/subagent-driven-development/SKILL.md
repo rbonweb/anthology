@@ -163,9 +163,9 @@ failure log as a file path, not a pasted history, and record the escalation in
 the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
 implementer that got stuck.
 
-**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
-the review findings as a file path; a bigger fix round resumes the original
-agent and keeps its model.
+**Fix rounds:** in rounds 1-3, a fix round touching 1-2 files is a fresh Haiku
+dispatch given the review findings as a file path; a bigger fix round resumes
+the original agent and keeps its model.
 
 **Haiku briefs:** self-contained; require "run a real check before reporting
 done"; never low effort; keep context under 100K.

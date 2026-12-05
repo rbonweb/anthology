@@ -307,9 +307,9 @@
 +the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
 +implementer that got stuck.
 +
-+**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
-+the review findings as a file path; a bigger fix round resumes the original
-+agent and keeps its model.
++**Fix rounds:** in rounds 1-3, a fix round touching 1-2 files is a fresh Haiku
++dispatch given the review findings as a file path; a bigger fix round resumes
++the original agent and keeps its model.
 +
 +**Haiku briefs:** self-contained; require "run a real check before reporting
 +done"; never low effort; keep context under 100K.
@@ -451,8 +451,8 @@
    child the harness evicted. Never dispatch a fresh implementer on the
    theory that a spawned agent cannot be messaged again; on V2 it
 -  always can.
-+  always can. The one exception is a fix round touching 1-2 files, which
-+  is a fresh Haiku dispatch given the findings as a file path (see
++  always can. The one exception, in rounds 1-3, is a fix round touching 1-2
++  files, which is a fresh Haiku dispatch given the findings as a file path (see
 +  subagent-driven-development's `references/fix-loop.md`).
  - **Lifecycle:** V2 has no `close_agent`. Finished children are
    evicted automatically when slots are needed; leaving them unclosed

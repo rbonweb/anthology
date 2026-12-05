@@ -25,8 +25,8 @@ disagree.
   delivers your message, triggers a turn, and transparently reloads a
   child the harness evicted. Never dispatch a fresh implementer on the
   theory that a spawned agent cannot be messaged again; on V2 it
-  always can. The one exception is a fix round touching 1-2 files, which
-  is a fresh Haiku dispatch given the findings as a file path (see
+  always can. The one exception, in rounds 1-3, is a fix round touching 1-2
+  files, which is a fresh Haiku dispatch given the findings as a file path (see
   subagent-driven-development's `references/fix-loop.md`).
 - **Lifecycle:** V2 has no `close_agent`. Finished children are
   evicted automatically when slots are needed; leaving them unclosed
