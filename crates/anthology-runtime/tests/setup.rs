@@ -2519,6 +2519,26 @@ mod default_model_test {
         assert_eq!(value_of(&f.read_settings(), "model"), s("haiku"));
         assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("sonnet"));
     }
+
+    #[test]
+    fn test_remove_still_takes_out_the_two_keys_left_as_setup_wrote_them() {
+        let f = Fx::new();
+        let text = f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let edited = f
+            .read_settings()
+            .replace("\"advisorModel\": \"opus\"", "\"advisorModel\": \"haiku\"");
+        assert_ne!(edited, f.read_settings());
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        let left = f.read_settings();
+        assert_eq!(value_of(&left, "advisorModel"), s("haiku"));
+        assert_eq!(value_of(&left, "model"), None);
+        assert_eq!(value_of(&left, "crossSessionInbound"), None);
+        assert!(!left.contains("Bash(atl *)"), "{left}");
+        assert!(left.contains("Bash(ls)"), "{left}");
+        assert_ne!(left, text);
+    }
 }
 
 /// Not Python ports: the F-15 additions (D§8.8, GC-14).

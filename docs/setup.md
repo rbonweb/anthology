@@ -116,7 +116,7 @@ A lead session can message its nested agents too. `ListAgents` lists each runnin
 
 Setup sets `model` to `"sonnet"` and `advisorModel` to `"opus"` in `~/.claude/settings.json` (see step 4 above). Sonnet runs the session, and Opus is the advisor it consults at decision points. For a planning-heavy session, run `/model opus` to get full Opus.
 
-The Opus advisor works on the Anthropic API directly. Behind an LLM gateway (`ANTHROPIC_BASE_URL` set) it can be silently off: the session runs on Sonnet alone and nothing says so. Run `/advisor` to check. If it is off, use `/model opus` for planning-heavy sessions. `/advisor off` turns the advisor off.
+The Opus advisor works on the Anthropic API directly. Behind an LLM gateway (`ANTHROPIC_BASE_URL` set) it can be silently off: the session runs on Sonnet alone and nothing says so. This was measured once, behind one gateway, with `advisorModel` set and the advisor not attached. The cause is not confirmed: Claude Code's binary gates the advisor on the provider, a flag and the model, and which one held it back was not determined. Run `/advisor` to check. If it is off, use `/model opus` for planning-heavy sessions. `/advisor off` turns the advisor off.
 
 ## Updating
 
