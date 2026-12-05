@@ -1453,6 +1453,15 @@ mod main_with_stub_tests {
         assert!(reason.contains("smoke budget exhausted"), "{reason}");
     }
 
+    /// A smoke's own cap raises the run's budget, never lowers the flag's.
+    #[test]
+    fn test_a_smokes_cap_raises_the_per_run_budget_and_never_lowers_it() {
+        assert_eq!(run_budget("1.00", None), "1.00");
+        assert_eq!(run_budget("1.00", Some(3.0)), "3.00");
+        assert_eq!(run_budget("5", Some(3.0)), "5");
+        assert_eq!(run_budget("abc", Some(3.0)), "abc");
+    }
+
     #[test]
     fn test_an_unreported_cost_counts_as_the_per_run_budget() {
         let f = fixture();

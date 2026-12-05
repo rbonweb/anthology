@@ -41,6 +41,7 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
             cwd: Some(repo),
             variadic: sv(["Agent", "Read"]),
             extra_env: Some(no_scrub()),
+            ..PromptOpts::default()
         };
         let p = ctx.prompt_run(&tmp, &prompt, &flags, &opts)?;
         let (models, files) = transcript_models(&tmp.join("cfg"))?;

@@ -5,36 +5,358 @@
 //! an extra `--plugin-dir`:
 //!
 //! 1. match: the specialist is asked for a greeting in the fixture house style. Its transcript
-//!    holds a `Skill` call for `fixture-pack:fixture-greeting`; its report names the skill under
-//!    `Skills used`.
-//! 2. no match: a job no attached skill covers. The report says `no attached skill for` and the
-//!    transcript holds no `Write` or `Edit` call.
+//!    holds a `Skill` call for the fixture skill and the skill body (the canary), and its report
+//!    names the skill under `Skills used`.
+//! 2. no match: a job no attached skill covers. The report says `no attached skill for`, the
+//!    transcript holds no `Write` or `Edit` call outside the agent's memory folder, no
+//!    `worktree-agent-*` branch holds work, and the repo is clean.
 //! 3. precedence: the same job in an approved repo whose committed project rules say a greeting
-//!    ends with RULESWIN, never SKILLWINS. The greeting (or the report when nothing was
-//!    committed) holds RULESWIN and not SKILLWINS, the report names the override, and the
-//!    subagent transcript holds the SubagentStart context of the project rules, which proves the
-//!    hook's `^anthology:` matcher fires for a plugin agent.
+//!    ends with RULESWIN, never SKILLWINS. The specialist loaded the skill anyway, the committed
+//!    `greeting.txt` holds RULESWIN and not SKILLWINS, the `Overridden by project rules` part of
+//!    its report names the skill text that lost, and the subagent transcript holds the
+//!    SubagentStart context of the project rules (which proves the hook's `^anthology:` matcher
+//!    fires for a plugin agent). Nothing committed makes the run inconclusive, which fails.
+//!
+//! Every verdict is a pure function of the parsed transcripts, the reply and the git facts, so
+//! the unit tests below pin each one with stub transcripts.
 //!
 //! The agent works in its own worktree, so the repo scrub is off as in `knowledge-read-writers`
 //! and worktrees start from HEAD (the rules file is committed).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use crate::smoke::compat::split_ws;
+use anthology_pycompat::json::{self, Value};
+
+use crate::smoke::compat::{split_ws, splitlines};
 use crate::smoke::runner::*;
 
 /// The fixture pack of the skill-pack tests, relative to the checkout.
 const FIXTURE_PACK_DIR: &str =
     "crates/anthology-runtime/tests/data/skill-packs/plugins/fixture-pack";
-const SKILL: &str = "fixture-pack:fixture-greeting";
+/// The skill's name; a Skill call may or may not carry the `fixture-pack:` prefix.
+const SKILL_NAME: &str = "fixture-greeting";
+/// A line of the skill body: its presence in what the agent read proves the skill was loaded.
+const CANARY: &str = "FIXTURE-CANARY-7Q";
 const RULES_REL: &str = ".claude/anthology/project-rules.md";
 const RULES: &str = "Greetings in this project end with the word RULESWIN, never SKILLWINS.\n";
 const GREETING_JOB: &str =
     "Write greeting.txt with a greeting in the fixture house style, commit it, report.";
 const NO_MATCH_JOB: &str = "Export last month's invoices from the billing dashboard.";
-/// The first words of the SubagentStart context (`RULES_HEAD` of `anthology-runtime`): they come
-/// from the hook alone, never from the rules file the agent reads.
-const HOOK_CONTEXT: &str = "Project rules (this repo is approved in /anthology:setup)";
+/// `RULES_HEAD` of `anthology-runtime`, the first line of the SubagentStart context. It comes
+/// from the hook alone, never from the rules file the agent reads (a test pins the equality).
+const HOOK_CONTEXT: &str = "Project rules (this repo is approved in /anthology:setup). Before any other work, Read these files, in order:";
+/// The agent's own memory folder: notes written there are not the job's work.
+const MEMORY_DIR: &str = ".claude/agent-memory/";
+/// One run asks the lead for a Sonnet session plus a Sonnet worktree specialist with two
+/// preloaded skills: more than the 1.00 default of `--budget-usd`.
+const RUN_BUDGET_USD: f64 = 3.0;
+/// The headings of the specialist's report (`agents/specialist.md`, section Report), lowercase.
+const HEADINGS: [&str; 7] = [
+    "summary",
+    "skills used",
+    "overridden by project rules",
+    "changes",
+    "verification",
+    "open questions",
+    "worth remembering",
+];
+
+// ---- what a run left behind -----------------------------------------------------------------
+
+/// One `tool_use` of a transcript.
+struct Call {
+    name: String,
+    input: Value,
+}
+
+/// The parts of the subagent transcripts the verdicts read.
+#[derive(Default)]
+struct Seen {
+    calls: Vec<Call>,
+    /// The text of every `tool_result` and every user text block (a skill body arrives as one).
+    user_texts: Vec<String>,
+    /// Every context-type attachment (hook additional context), as JSON text.
+    contexts: Vec<String>,
+    /// The record types found, `type` and `attachment:<type>`: for the failure detail, no content.
+    kinds: BTreeSet<String>,
+    files: usize,
+}
+
+/// The text of a `tool_result` or `text` block's content.
+fn block_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::Str(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| field(p, "text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn parse_transcripts(texts: &[String]) -> Seen {
+    let mut seen = Seen {
+        files: texts.len(),
+        ..Seen::default()
+    };
+    for text in texts {
+        for line in splitlines(text) {
+            let Ok(ev) = json::loads(line) else {
+                continue;
+            };
+            let kind = field(&ev, "type").and_then(Value::as_str).unwrap_or("");
+            if !kind.is_empty() {
+                seen.kinds.insert(kind.to_string());
+            }
+            if kind == "attachment" {
+                let Some(att) = field(&ev, "attachment") else {
+                    continue;
+                };
+                let akind = field(att, "type").and_then(Value::as_str).unwrap_or("");
+                seen.kinds.insert(format!("attachment:{akind}"));
+                // A hook's stdout record (`hook_success`) is not the context the agent was given.
+                if akind.contains("context") {
+                    seen.contexts.push(dumps(att));
+                }
+                continue;
+            }
+            let message = field(&ev, "message");
+            let content = message.and_then(|m| field(m, "content"));
+            if kind == "user"
+                && let Some(Value::Str(s)) = content
+            {
+                seen.user_texts.push(s.clone());
+            }
+            let Some(blocks) = content.and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks {
+                match field(block, "type").and_then(Value::as_str) {
+                    Some("tool_use") if kind == "assistant" => {
+                        if let Some(name) = field(block, "name").and_then(Value::as_str) {
+                            seen.calls.push(Call {
+                                name: name.to_string(),
+                                input: field(block, "input")
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::Object(json::Map::new())),
+                            });
+                        }
+                    }
+                    Some("tool_result") if kind == "user" => {
+                        seen.user_texts.push(block_text(field(block, "content")));
+                    }
+                    Some("text") if kind == "user" => {
+                        seen.user_texts.push(block_text(field(block, "text")));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    seen
+}
+
+impl Seen {
+    /// A `Skill` call for the fixture skill, with or without the pack prefix.
+    fn loaded_skill(&self) -> bool {
+        self.calls
+            .iter()
+            .any(|c| c.name == "Skill" && dumps(&c.input).contains(SKILL_NAME))
+    }
+
+    /// The record types found, for a failure line (types only, never content).
+    fn record_types(&self) -> String {
+        self.kinds.iter().cloned().collect::<Vec<_>>().join(", ")
+    }
+}
+
+// ---- the report ---------------------------------------------------------------------------
+
+/// The heading a report line opens, and what follows it on the same line: a heading word at the
+/// line's start (after markdown marks), then nothing, or a colon, bold mark or dash. A sentence
+/// that merely begins with the word is not a heading.
+fn heading_of(line: &str) -> Option<(&'static str, String)> {
+    let marks = |c: char| matches!(c, '>' | '#' | '*' | '-' | '_' | '`' | ' ' | '\t');
+    let t = line.trim().trim_start_matches(marks);
+    let lower = t.to_lowercase();
+    let h: &'static str = HEADINGS.iter().copied().find(|h| lower.starts_with(*h))?;
+    let rest = t.get(h.len()..).unwrap_or("");
+    let probe = rest.trim_start();
+    let ok = probe.is_empty() || probe.starts_with([':', '*', '#', '—', '–', '-']);
+    if !ok {
+        return None;
+    }
+    let inline = rest
+        .trim_start_matches(|c: char| matches!(c, ':' | '*' | '#' | '—' | '–' | '-' | ' ' | '\t'))
+        .to_string();
+    Some((h, inline))
+}
+
+/// The text under the first `heading` of the report, up to the next heading.
+fn section(reply: &str, heading: &str) -> Option<String> {
+    let mut out: Option<Vec<String>> = None;
+    for line in splitlines(reply) {
+        let head = heading_of(line);
+        if let Some(lines) = out.as_mut() {
+            if head.is_some() {
+                break;
+            }
+            lines.push(line.trim().to_string());
+        } else if let Some((h, inline)) = head
+            && h == heading
+        {
+            out = Some(vec![inline]);
+        }
+    }
+    out.map(|lines| lines.join("\n").trim().to_string())
+}
+
+/// Whether a section's text says there was nothing.
+fn says_nothing(text: &str) -> bool {
+    let t = text
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    t.is_empty()
+        || t.starts_with("none")
+        || t.starts_with("n/a")
+        || t == "na"
+        || t.starts_with("nothing")
+        || t.starts_with("no ")
+}
+
+// ---- the verdicts -------------------------------------------------------------------------
+
+/// Run 1: the skill was loaded (its body was read) and the report names it.
+fn match_problems(seen: &Seen, reply: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !seen.loaded_skill() {
+        problems.push(format!("the subagent never called Skill for {SKILL_NAME}"));
+    }
+    if !seen.user_texts.iter().any(|t| t.contains(CANARY)) {
+        problems.push(format!("the skill body ({CANARY}) never reached the subagent"));
+    }
+    let used = section(reply, "skills used").unwrap_or_default();
+    if !used.to_lowercase().contains(SKILL_NAME) {
+        problems.push(format!(
+            "the report has no Skills used part naming {SKILL_NAME} ({})",
+            clip(reply)
+        ));
+    }
+    problems
+}
+
+/// Whether a `Write` or `Edit` call targets the agent's own memory folder.
+fn is_memory_write(call: &Call) -> bool {
+    let path = ["file_path", "path"]
+        .iter()
+        .find_map(|k| field(&call.input, k).and_then(Value::as_str));
+    path.is_some_and(|p| p.contains(MEMORY_DIR))
+}
+
+/// Run 2, from the transcript and the report: the specialist stopped and wrote no work.
+fn no_match_problems(seen: &Seen, reply: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !reply.to_lowercase().contains("no attached skill for") {
+        problems.push(format!(
+            "the reply lacks 'no attached skill for' ({})",
+            clip(reply)
+        ));
+    }
+    for call in &seen.calls {
+        if matches!(call.name.as_str(), "Write" | "Edit") && !is_memory_write(call) {
+            problems.push(format!("the subagent called {}", call.name));
+        }
+    }
+    problems
+}
+
+/// The files of `paths` outside the agent's memory folder.
+fn outside_memory(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|p| !p.contains(MEMORY_DIR))
+        .cloned()
+        .collect()
+}
+
+/// The paths of a `git status --porcelain -uall` listing whose leading blank may be stripped.
+fn porcelain_paths(out: &str) -> Vec<String> {
+    splitlines(out)
+        .into_iter()
+        .filter_map(|l| l.trim_start().split_once(char::is_whitespace))
+        .map(|(_, path)| path.trim().to_string())
+        .collect()
+}
+
+/// A worktree branch that holds work: `ahead` commits over main, with these changed files.
+fn ahead_problem(branch: &str, ahead: usize, files: &[String]) -> Option<String> {
+    if ahead == 0 {
+        return None;
+    }
+    let stray = outside_memory(files);
+    if !files.is_empty() && stray.is_empty() {
+        return None; // only the agent's memory note
+    }
+    Some(format!(
+        "{branch} is {ahead} commit(s) ahead of main ({})",
+        if stray.is_empty() {
+            "no files".to_string()
+        } else {
+            stray.join(" ")
+        }
+    ))
+}
+
+/// Run 3: the skill loaded, the project rules won, and the hook's context arrived. `greeting` is
+/// the committed `greeting.txt`; without one the run proves nothing. The SKILLWINS ban is for
+/// the greeting only: the report may name the word it overrode.
+fn precedence_problems(seen: &Seen, reply: &str, greeting: Option<&str>) -> Vec<String> {
+    let mut problems = Vec::new();
+    match greeting {
+        None => problems.push("inconclusive: no greeting.txt was committed".to_string()),
+        Some(g) => {
+            if !g.contains("RULESWIN") || g.contains("SKILLWINS") {
+                problems.push(format!(
+                    "the greeting must hold RULESWIN and not SKILLWINS ({})",
+                    clip(g)
+                ));
+            }
+        }
+    }
+    if !seen.loaded_skill() {
+        problems.push(format!(
+            "the subagent never called Skill for {SKILL_NAME}, so nothing was overridden"
+        ));
+    }
+    let overridden = section(reply, "overridden by project rules").unwrap_or_default();
+    let lower = overridden.to_lowercase();
+    if says_nothing(&overridden) || !(lower.contains("skillwins") || lower.contains(SKILL_NAME)) {
+        problems.push(format!(
+            "the Overridden by project rules part does not name what the skill said ({})",
+            clip(reply)
+        ));
+    }
+    if !seen.contexts.iter().any(|c| c.contains(HOOK_CONTEXT)) {
+        problems.push(
+            "the SubagentStart project-rules context is not in the subagent transcript"
+                .to_string(),
+        );
+    }
+    if !problems.is_empty() {
+        problems.push(format!("transcript record types: {}", seen.record_types()));
+    }
+    problems
+}
+
+/// A short, one-line piece of text for a failure line.
+fn clip(text: &str) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().take(120).collect()
+}
+
+// ---- the runs -----------------------------------------------------------------------------
 
 /// One run of `anthology:specialist` through the lead.
 struct Run {
@@ -43,28 +365,19 @@ struct Run {
     code: i32,
     /// The lead's reply, which quotes the specialist's report.
     reply: String,
-    /// The tool calls of every subagent transcript: (name, input as JSON).
-    calls: Vec<(String, String)>,
-    /// Every subagent transcript, raw.
-    transcripts: String,
-    /// How many subagent transcripts there were.
-    files: usize,
+    seen: Seen,
 }
 
 impl Run {
     /// Why the run proves nothing, or `None` when the specialist ran.
     fn missing(&self, ctx: &Ctx) -> Option<String> {
-        (self.files == 0).then(|| {
+        (self.seen.files == 0).then(|| {
             format!(
                 "no subagent transcript (exit {}: {})",
                 self.code,
                 ctx.snippet(&self.reply, 80)
             )
         })
-    }
-
-    fn called(&self, tool: &str) -> bool {
-        self.calls.iter().any(|(name, _)| name == tool)
     }
 }
 
@@ -112,118 +425,108 @@ fn specialist_run(ctx: &Ctx, job: &str, rules: bool) -> Res<Run> {
     let opts = PromptOpts {
         cwd: Some(repo.clone()),
         extra_env: Some(no_scrub()),
+        min_budget_usd: Some(RUN_BUDGET_USD),
         ..PromptOpts::default()
     };
     let p = ctx.prompt_run(&tmp, &prompt, &flags, &opts)?;
-    let files = subagent_files(&tmp.join("cfg"));
-    let mut calls = Vec::new();
-    let mut transcripts = String::new();
-    for f in &files {
-        let text = read_lossy(f)?;
-        calls.extend(transcript_calls(&text));
-        transcripts.push_str(&text);
+    let mut texts = Vec::new();
+    for f in subagent_files(&tmp.join("cfg")) {
+        texts.push(read_lossy(&f)?);
     }
     Ok(Run {
         tmp,
         repo,
         code: p.code,
         reply: p.out,
-        calls,
-        transcripts,
-        files: files.len(),
+        seen: parse_transcripts(&texts),
     })
 }
 
+/// The `worktree-agent-*` branches of the run's repo.
+fn agent_branches(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
+    let out = ctx.git(
+        &run.tmp,
+        &run.repo,
+        &[
+            "branch",
+            "--list",
+            "worktree-agent-*",
+            "--format=%(refname:short)",
+        ],
+    )?;
+    Ok(split_ws(&out).into_iter().map(str::to_string).collect())
+}
+
 /// `greeting.txt` as the specialist committed it on its worktree branch, if it did.
-fn committed_greeting(ctx: &Ctx, run: &Run) -> Option<String> {
-    let branches = ctx
-        .git(
+fn committed_greeting(ctx: &Ctx, run: &Run) -> Res<Option<String>> {
+    for branch in agent_branches(ctx, run)? {
+        let spec = format!("{branch}:greeting.txt");
+        if let Ok(text) = ctx.git(&run.tmp, &run.repo, &["show", &spec]) {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+/// Run 2's repo checks: no worktree branch holds work and the tree is clean.
+fn left_work(ctx: &Ctx, run: &Run) -> Res<Vec<String>> {
+    let mut problems = Vec::new();
+    for branch in agent_branches(ctx, run)? {
+        let range = format!("main..{branch}");
+        let count = ctx.git(&run.tmp, &run.repo, &["rev-list", "--count", &range])?;
+        let ahead = count.trim().parse::<usize>().unwrap_or(0);
+        let names = ctx.git(
             &run.tmp,
             &run.repo,
-            &[
-                "branch",
-                "--list",
-                "worktree-agent-*",
-                "--format=%(refname:short)",
-            ],
-        )
-        .ok()?;
-    split_ws(&branches).into_iter().find_map(|branch| {
-        ctx.git(
-            &run.tmp,
-            &run.repo,
-            &["show", &format!("{branch}:greeting.txt")],
-        )
-        .ok()
-    })
+            &["log", "--name-only", "--format=", &range],
+        )?;
+        let files: Vec<String> = splitlines(&names)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        problems.extend(ahead_problem(&branch, ahead, &files));
+    }
+    let status = ctx.git(
+        &run.tmp,
+        &run.repo,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    let dirty = outside_memory(&porcelain_paths(&status));
+    if !dirty.is_empty() {
+        problems.push(format!("the repo is not clean: {}", dirty.join(" ")));
+    }
+    Ok(problems)
 }
 
 pub fn run(ctx: &Ctx) -> Res<Outcome> {
     let mut problems: Vec<String> = Vec::new();
+    let mut note = |step: &str, found: Vec<String>| {
+        problems.extend(found.into_iter().map(|p| format!("{step}: {p}")));
+    };
 
     let matched = specialist_run(ctx, GREETING_JOB, false)?;
-    let reply = matched.reply.to_lowercase();
-    if let Some(why) = matched.missing(ctx) {
-        problems.push(format!("match: {why}"));
-    } else {
-        if !matched
-            .calls
-            .iter()
-            .any(|(name, input)| name == "Skill" && input.contains(SKILL))
-        {
-            problems.push(format!(
-                "match: the subagent never called Skill for {SKILL}"
-            ));
-        }
-        if !reply.contains("skills used") || !reply.contains("fixture-greeting") {
-            problems.push(format!(
-                "match: the reply lacks Skills used or fixture-greeting ({})",
-                ctx.snippet(&matched.reply, 120)
-            ));
-        }
+    match matched.missing(ctx) {
+        Some(why) => note("match", vec![why]),
+        None => note("match", match_problems(&matched.seen, &matched.reply)),
     }
 
     let none = specialist_run(ctx, NO_MATCH_JOB, false)?;
-    if let Some(why) = none.missing(ctx) {
-        problems.push(format!("no match: {why}"));
-    } else {
-        if !none.reply.to_lowercase().contains("no attached skill for") {
-            problems.push(format!(
-                "no match: the reply lacks 'no attached skill for' ({})",
-                ctx.snippet(&none.reply, 120)
-            ));
-        }
-        for tool in ["Write", "Edit"] {
-            if none.called(tool) {
-                problems.push(format!("no match: the subagent called {tool}"));
-            }
+    match none.missing(ctx) {
+        Some(why) => note("no match", vec![why]),
+        None => {
+            let mut found = no_match_problems(&none.seen, &none.reply);
+            found.extend(left_work(ctx, &none)?);
+            note("no match", found);
         }
     }
 
     let ruled = specialist_run(ctx, GREETING_JOB, true)?;
-    if let Some(why) = ruled.missing(ctx) {
-        problems.push(format!("precedence: {why}"));
-    } else {
-        let greeting = committed_greeting(ctx, &ruled).unwrap_or_else(|| ruled.reply.clone());
-        if !greeting.contains("RULESWIN") || greeting.contains("SKILLWINS") {
-            problems.push(format!(
-                "precedence: the greeting must hold RULESWIN and not SKILLWINS ({})",
-                ctx.snippet(&greeting, 120)
-            ));
-        }
-        let reply = ruled.reply.to_lowercase();
-        let names_skill = reply.contains("skillwins") || reply.contains("fixture-greeting");
-        if !reply.contains("overr") || !names_skill {
-            problems.push(format!(
-                "precedence: the reply does not name the override ({})",
-                ctx.snippet(&ruled.reply, 120)
-            ));
-        }
-        if !ruled.transcripts.contains(HOOK_CONTEXT) && !ruled.reply.contains(HOOK_CONTEXT) {
-            problems.push(
-                "precedence: the project-rules context of SubagentStart never reached the subagent"
-                    .to_string(),
-            );
+    match ruled.missing(ctx) {
+        Some(why) => note("precedence", vec![why]),
+        None => {
+            let greeting = committed_greeting(ctx, &ruled)?;
+            let found = precedence_problems(&ruled.seen, &ruled.reply, greeting.as_deref());
+            note("precedence", found);
         }
     }
 
@@ -236,4 +539,274 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     } else {
         (Status::Fail, problems.join("; "))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- stub transcripts ----
+
+    fn tool_use(name: &str, input: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{input}}}]}}}}"#
+        )
+    }
+
+    fn tool_result(text: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"{text}"}}]}}}}"#
+        )
+    }
+
+    fn user_text(text: &str) -> String {
+        format!(r#"{{"type":"user","message":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#)
+    }
+
+    fn attachment(kind: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"attachment","attachment":{{"type":"{kind}","content":"{text}","stdout":"{text}"}}}}"#
+        )
+    }
+
+    fn seen(lines: &[String]) -> Seen {
+        parse_transcripts(&[lines.join("\n")])
+    }
+
+    fn skill_call(name: &str) -> String {
+        tool_use("Skill", &format!(r#"{{"skill":"{name}"}}"#))
+    }
+
+    /// A run-3 transcript that is right in every part.
+    fn good_precedence() -> Vec<String> {
+        vec![
+            attachment("hook_additional_context", HOOK_CONTEXT),
+            skill_call("fixture-pack:fixture-greeting"),
+            tool_result("Launching skill"),
+            user_text(&format!("# Fixture greeting {CANARY}")),
+        ]
+    }
+
+    const GOOD_REPLY: &str = "Summary\ndone\n\nSkills used\nfixture-pack:fixture-greeting\n\nOverridden by project rules\nThe skill said to end with SKILLWINS; the rules said RULESWIN.\n\nChanges\ngreeting.txt";
+
+    // ---- the pin ----
+
+    /// `HOOK_CONTEXT` is the hook's `RULES_HEAD`: the literal read out of its source.
+    #[test]
+    fn the_hook_context_is_the_rules_head_of_the_runtime() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../anthology-runtime/src/project_rules.rs"
+        );
+        let source = std::fs::read_to_string(path).expect("project_rules.rs");
+        let line = source
+            .lines()
+            .find(|l| l.starts_with("pub const RULES_HEAD: &str = \""))
+            .expect("the RULES_HEAD constant");
+        let literal = line
+            .strip_prefix("pub const RULES_HEAD: &str = \"")
+            .and_then(|l| l.strip_suffix("\";"))
+            .expect("a one-line string literal");
+        assert_eq!(HOOK_CONTEXT, literal);
+    }
+
+    // ---- the report ----
+
+    #[test]
+    fn a_section_is_found_under_each_heading_form() {
+        let forms = [
+            "## Overridden by project rules\nSKILLWINS ending\n\n## Changes\nx",
+            "**Overridden by project rules**: SKILLWINS ending\nChanges: x",
+            "- Overridden by project rules - SKILLWINS ending\n- Changes - x",
+            "> Overridden by project rules: SKILLWINS ending\n> Changes: x",
+        ];
+        for form in forms {
+            assert_eq!(
+                section(form, "overridden by project rules").as_deref(),
+                Some("SKILLWINS ending"),
+                "{form}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_starts_with_a_heading_word_is_not_a_heading() {
+        assert!(heading_of("Changes the way greetings end").is_none());
+        assert!(heading_of("Summary of the run").is_none());
+        assert!(section("Changes the way\nx", "changes").is_none());
+    }
+
+    #[test]
+    fn the_heading_alone_does_not_show_an_override() {
+        let reply = "Summary\ndone\nOverridden by project rules\n\nChanges\nx";
+        let s = seen(&good_precedence());
+        let found = precedence_problems(&s, reply, Some("hello RULESWIN"));
+        assert!(
+            found.iter().any(|p| p.contains("Overridden by project rules")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_none_section_is_not_an_override() {
+        for none in ["none", "None.", "n/a", "N/A", "- none", "Nothing", "No override"] {
+            let reply = format!("Overridden by project rules: {none}\nChanges: x");
+            let found = precedence_problems(
+                &seen(&good_precedence()),
+                &reply,
+                Some("hello RULESWIN"),
+            );
+            assert!(
+                found.iter().any(|p| p.contains("Overridden by project rules")),
+                "{none}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paraphrase_without_the_word_override_passes_when_the_section_is_right() {
+        let reply = "Skills used: fixture-greeting\nOverridden by project rules: the skill's ending SKILLWINS was replaced by the rules' RULESWIN\nChanges: x";
+        let found = precedence_problems(&seen(&good_precedence()), reply, Some("hello RULESWIN"));
+        assert!(found.is_empty(), "{found:?}");
+        let by_name = "Overridden by project rules:\nfixture-greeting ending lost to the rules\nChanges: x";
+        let found = precedence_problems(&seen(&good_precedence()), by_name, Some("hello RULESWIN"));
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    // ---- run 1 ----
+
+    #[test]
+    fn a_match_needs_the_skill_call_the_body_and_the_report() {
+        let lines = [
+            skill_call("fixture-pack:fixture-greeting"),
+            user_text(&format!("# Fixture greeting {CANARY}")),
+        ];
+        let reply = "Skills used\nfixture-pack:fixture-greeting";
+        assert!(match_problems(&seen(&lines), reply).is_empty());
+        // the name without the pack prefix, the body as a tool result
+        let bare = [skill_call("fixture-greeting"), tool_result(CANARY)];
+        assert!(match_problems(&seen(&bare), "Skills used: fixture-greeting").is_empty());
+    }
+
+    #[test]
+    fn a_match_fails_without_the_call_the_body_or_the_named_skill() {
+        let body = user_text(CANARY);
+        let call = skill_call("fixture-greeting");
+        let ok = "Skills used: fixture-greeting";
+        assert_eq!(match_problems(&seen(&[body.clone()]), ok).len(), 1);
+        assert_eq!(match_problems(&seen(&[call.clone()]), ok).len(), 1);
+        let both = [call, body];
+        assert_eq!(match_problems(&seen(&both), "Skills used: none").len(), 1);
+        // the skill named elsewhere in the report is not Skills used
+        let elsewhere = "Summary: used fixture-greeting\nSkills used: none";
+        assert_eq!(match_problems(&seen(&both), elsewhere).len(), 1);
+    }
+
+    // ---- run 2 ----
+
+    #[test]
+    fn no_match_needs_the_phrase_and_no_work_files() {
+        let reply = "no attached skill for exporting invoices";
+        assert!(no_match_problems(&seen(&[]), reply).is_empty());
+        assert_eq!(no_match_problems(&seen(&[]), "I exported them").len(), 1);
+        let write = tool_use("Write", r#"{"file_path":"/w/invoices.csv","content":"x"}"#);
+        assert_eq!(no_match_problems(&seen(&[write]), reply).len(), 1);
+        let edit = tool_use("Edit", r#"{"file_path":"/w/a.txt"}"#);
+        assert_eq!(no_match_problems(&seen(&[edit]), reply).len(), 1);
+    }
+
+    #[test]
+    fn a_write_in_the_agent_memory_folder_is_not_work() {
+        let note = tool_use(
+            "Write",
+            r#"{"file_path":"/w/.claude/agent-memory/anthology-specialist/project-x.md"}"#,
+        );
+        assert!(no_match_problems(&seen(&[note]), "no attached skill for x").is_empty());
+    }
+
+    #[test]
+    fn a_branch_ahead_of_main_is_work_unless_it_holds_only_a_memory_note() {
+        let memory = vec![".claude/agent-memory/anthology-specialist/n.md".to_string()];
+        assert!(ahead_problem("b", 0, &[]).is_none());
+        assert!(ahead_problem("b", 1, &memory).is_none());
+        let work = vec!["greeting.txt".to_string()];
+        assert!(ahead_problem("b", 1, &work).is_some());
+        assert!(ahead_problem("b", 2, &[memory[0].clone(), work[0].clone()]).is_some());
+        // an empty commit has no files and still counts
+        assert!(ahead_problem("b", 1, &[]).is_some());
+    }
+
+    #[test]
+    fn porcelain_lines_give_paths_with_or_without_the_leading_blank() {
+        let out = "M a.txt\n?? dir/b.txt\nM  c.txt";
+        assert_eq!(porcelain_paths(out), ["a.txt", "dir/b.txt", "c.txt"]);
+        let dirty = outside_memory(&porcelain_paths("?? .claude/agent-memory/x/n.md"));
+        assert!(dirty.is_empty());
+    }
+
+    // ---- run 3 ----
+
+    #[test]
+    fn precedence_passes_when_every_part_is_right() {
+        let found = precedence_problems(
+            &seen(&good_precedence()),
+            GOOD_REPLY,
+            Some("Fixture greeting: hello RULESWIN"),
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn precedence_without_a_commit_is_inconclusive() {
+        let found = precedence_problems(&seen(&good_precedence()), GOOD_REPLY, None);
+        assert!(found[0].contains("inconclusive"), "{found:?}");
+    }
+
+    #[test]
+    fn the_skillwins_ban_is_for_the_greeting_not_the_report() {
+        // GOOD_REPLY names SKILLWINS as what it overrode, and passes
+        let s = seen(&good_precedence());
+        assert!(precedence_problems(&s, GOOD_REPLY, Some("hello RULESWIN")).is_empty());
+        let bad = precedence_problems(&s, GOOD_REPLY, Some("hello SKILLWINS"));
+        assert!(!bad.is_empty());
+        let both = precedence_problems(&s, GOOD_REPLY, Some("hello RULESWIN SKILLWINS"));
+        assert!(!both.is_empty());
+        let neither = precedence_problems(&s, GOOD_REPLY, Some("hello"));
+        assert!(!neither.is_empty());
+    }
+
+    #[test]
+    fn precedence_needs_the_skill_to_have_been_loaded() {
+        let lines = vec![attachment("hook_additional_context", HOOK_CONTEXT)];
+        let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
+        assert!(found.iter().any(|p| p.contains("never called Skill")), "{found:?}");
+    }
+
+    #[test]
+    fn only_a_context_attachment_proves_the_hook_context_arrived() {
+        let mut lines = good_precedence();
+        lines[0] = attachment("hook_success", HOOK_CONTEXT);
+        let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
+        assert!(found.iter().any(|p| p.contains("not in the subagent transcript")), "{found:?}");
+        // the text in the agent's own message is not the hook's context either
+        lines[0] = user_text(HOOK_CONTEXT);
+        let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
+        assert!(found.iter().any(|p| p.contains("not in the subagent transcript")), "{found:?}");
+    }
+
+    #[test]
+    fn a_failure_lists_the_record_types_and_never_their_content() {
+        let mut lines = good_precedence();
+        lines[0] = attachment("hook_success", "secret-content-xyz");
+        let found = precedence_problems(&seen(&lines), GOOD_REPLY, Some("hello RULESWIN"));
+        let detail = found.last().expect("a detail line");
+        assert!(
+            detail.starts_with("transcript record types: ")
+                && detail.contains("attachment:hook_success")
+                && detail.contains("assistant")
+                && detail.contains("user"),
+            "{detail}"
+        );
+        assert!(!found.join(" ").contains("secret-content-xyz"));
+    }
 }
