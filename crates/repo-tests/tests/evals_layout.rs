@@ -1268,7 +1268,9 @@ mod grant_tests {
     }
 
     // The evals run `claude -p`, an SDK-style session: without host mode "full" the session
-    // start would send no guide, and the cases that read it would test nothing.
+    // start would send no guide, and the cases that read it would test nothing. The smokes get
+    // ANTHOLOGY_HOST_MODE from their own environment, and the eval cases from the eval-seed.sh
+    // wrapper (`plugin eval` passes its children only EVAL_* variables); this pins the export.
     #[test]
     fn evals_run_in_full_host_mode() {
         let text = repo::read("scripts/run-evals.sh");

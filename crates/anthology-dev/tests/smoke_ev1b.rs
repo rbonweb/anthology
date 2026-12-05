@@ -367,7 +367,11 @@ fn eval_seed_wrapper_asks_the_hook_for_the_full_session_start() {
     let wrapper = dir.join("eval-seed.sh");
     write_text(&wrapper, evals_ws::EVAL_SEED_SH).expect("wrapper");
     let probe = tmp.path().join("probe.sh");
-    write_text(&probe, "printf 'mode=%s' \"${ANTHOLOGY_HOST_MODE-unset}\"\n").expect("probe");
+    write_text(
+        &probe,
+        "printf 'mode=%s' \"${ANTHOLOGY_HOST_MODE-unset}\"\n",
+    )
+    .expect("probe");
     let base = EnvMap::from([
         ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         (
@@ -388,7 +392,11 @@ fn eval_seed_wrapper_asks_the_hook_for_the_full_session_start() {
             env.insert("ANTHOLOGY_HOST_MODE".to_string(), v.to_string());
         }
         let p = run_process(&argv, tmp.path(), &env, 30, None);
-        assert_eq!((p.code, p.out.as_str()), (0, "mode=full"), "{inherited:?}: {p:?}");
+        assert_eq!(
+            (p.code, p.out.as_str()),
+            (0, "mode=full"),
+            "{inherited:?}: {p:?}"
+        );
     }
 }
 
