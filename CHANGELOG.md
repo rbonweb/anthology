@@ -1023,6 +1023,14 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.5] - 2026-12-05
+
+- Change: `writing-plans` gives each task a `Model:` line chosen from a table. The Model Selection section of `subagent-driven-development` follows the same table: it passes the task's `Model:` line to the implementer, escalates a Haiku agent to Sonnet after a failed check, and runs the final whole-branch review on Sonnet. The tiers themselves are in the workflow v2 entry.
+- Change: the no-subagents clauses in the implementer, task-reviewer, re-review and code-reviewer prompts and in `subagent-driven-development` now say never to dispatch a reviewer or an implementer; a Haiku lookup or test-run helper is allowed.
+- Change: `test-driven-development` and `verification-before-completion` no longer send an agent to the whole suite. "Other tests" now means the tests that cover the change (the test file, module or package), and the verification step runs the command that proves the claim; the full suite is CI's job when the project has CI. The implementer prompt and the `executing-plans` final fix pass say the same: with no CI the whole suite runs once at the end.
+- Change: `subagent-driven-development` dispatches tasks with disjoint files together, each in its own worktree, and keeps serial order for tasks that share a file or consume another's output unless that output is a published interface. A task touching more than about 15 files is split across 2-4 agents by disjoint file slices, with one sub-brief per slice, one merged task branch, one review package and one ledger line per slice plus the task line. This replaces the line that never allowed several implementers in parallel.
+- Change: the model tiers in `subagent-driven-development`, `writing-plans`, `executing-plans`, the fix loop, the final review and the Codex tool notes follow the evidence from real sessions. Sonnet implements; Haiku only pilots small schema or proto tasks, recording each result in the plan's ledger; fix rounds resume the original agent on its model, with a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings; first reviews run on Sonnet with no second review of a task without a fix; Opus is for the final review of a large or security-critical branch, dispatched with `[keep model]` where the harness rewrites an Opus dispatch. Haiku prompts stay under 100K tokens.
+
 ### [0.2.4] - 2026-11-29
 
 - Change: the implementer prompt's Docker cleanup sentence matches the owner's rule. After using containers, an agent removes its own containers, per-run volumes and images built only for its worktree, and keeps pulled base images and shared caches, because later runs reuse them.
