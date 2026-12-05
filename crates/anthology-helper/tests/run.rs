@@ -11,9 +11,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anthology_core::Env;
 use anthology_helper::brief::brief;
@@ -40,6 +40,8 @@ use fake_engine::{FakeEngine, fixture_lines};
 const NOW: i64 = 1_796_464_800;
 const KEY_VALUE: &str = "sk-test-canary-0123456789abcdef";
 const FIXTURE_MODEL: &str = "spike-provider/claude-haiku-5-5";
+/// The reset time written in the text of the `quota-429` fixture.
+const QUOTA_RESET: &str = "2026-12-05T18:00:00Z";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -65,7 +67,7 @@ fn write(path: &Path, text: &str) {
 struct Script {
     writes: Vec<(String, String)>,
     stream: FakeEngine,
-    lock_worktree: bool,
+    detach_worktree: bool,
     break_git: bool,
     panics: bool,
 }
@@ -75,7 +77,7 @@ impl Script {
         Script {
             writes: Vec::new(),
             stream,
-            lock_worktree: false,
+            detach_worktree: false,
             break_git: false,
             panics: false,
         }
@@ -103,6 +105,21 @@ fn failure(name: &str, model: &str) -> Script {
     Script::new(FakeEngine::from_lines(&lines_for(name, model)))
 }
 
+/// A 429 whose first sign is the error message that names the time the limit lifts: the capture's
+/// `api_retry` lines (which name no time, and which Claude Code prints first) are left out.
+fn quota_naming(model: &str, when: &str) -> Script {
+    let lines: Vec<String> = lines_for("quota-429", model)
+        .into_iter()
+        .filter(|l| !l.contains("\"subtype\":\"api_retry\""))
+        .map(|l| l.replace(QUOTA_RESET, when))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains(when)),
+        "the fixture changed"
+    );
+    Script::new(FakeEngine::from_lines(&lines))
+}
+
 /// The worker starts, then says nothing for ever.
 fn hangs_before_working(model: &str) -> Script {
     Script::new(
@@ -114,7 +131,14 @@ fn hangs_before_working(model: &str) -> Script {
 
 /// The worker starts, sends one model message, then says nothing for ever.
 fn stalls_while_working(model: &str) -> Script {
-    let lines: Vec<String> = lines_for("ok", model).into_iter().take(2).collect();
+    let mut lines: Vec<String> = Vec::new();
+    for line in lines_for("ok", model) {
+        let model_message = line.starts_with("{\"type\":\"assistant\"");
+        lines.push(line);
+        if model_message {
+            break;
+        }
+    }
     Script::new(FakeEngine::from_lines(&lines).without_end().hang())
 }
 
@@ -126,6 +150,38 @@ struct ScriptEngine {
     last: Mutex<Option<Script>>,
     starts: AtomicUsize,
     jobs: Mutex<Vec<EngineJob>>,
+    /// Like the real engine: `settings.json` and the MCP subset go when a worker is stopped.
+    deletes_on_stop: bool,
+    /// Set when a worker is stopped.
+    flag_on_stop: Option<Arc<AtomicBool>>,
+    /// For each start: did the MCP subset the job names exist?
+    mcp_present: Mutex<Vec<Option<bool>>>,
+    /// The `run-tests` wrapper as it was at each start.
+    wrappers: Mutex<Vec<String>>,
+}
+
+/// A run that deletes the files the real engine deletes when it reaps the worker.
+struct DeletingRun {
+    inner: Box<dyn EngineRun>,
+    files: Vec<PathBuf>,
+    /// Set when the worker is stopped (a stop signal that comes between two phases).
+    flag_on_stop: Option<Arc<AtomicBool>>,
+}
+
+impl EngineRun for DeletingRun {
+    fn next(&mut self, window: Duration) -> anthology_helper::engine::Next {
+        self.inner.next(window)
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+        for f in &self.files {
+            let _ = std::fs::remove_file(f);
+        }
+        if let Some(flag) = &self.flag_on_stop {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 impl ScriptEngine {
@@ -134,6 +190,20 @@ impl ScriptEngine {
             scripts: Mutex::new(scripts.into()),
             ..ScriptEngine::default()
         }
+    }
+
+    fn deleting(mut self) -> ScriptEngine {
+        self.deletes_on_stop = true;
+        self
+    }
+
+    fn setting_on_stop(mut self, flag: &Arc<AtomicBool>) -> ScriptEngine {
+        self.flag_on_stop = Some(Arc::clone(flag));
+        self
+    }
+
+    fn mcp_present(&self) -> Vec<Option<bool>> {
+        self.mcp_present.lock().unwrap().clone()
     }
 
     fn starts(&self) -> usize {
@@ -161,22 +231,44 @@ impl Engine for ScriptEngine {
             }
             last.clone().expect("a script for this start")
         };
+        self.mcp_present
+            .lock()
+            .unwrap()
+            .push(job.mcp_config.as_ref().map(|p| p.exists()));
+        // What the real engine writes for each start.
+        write(&job.run_dir.join("settings.json"), "{}\n");
         for (rel, text) in &script.writes {
             write(&job.folder.join(rel), text);
         }
-        if script.lock_worktree {
-            git(&job.folder, &["worktree", "lock", "."]);
+        if script.detach_worktree {
+            // Git no longer lists the folder on its branch, so `discard` refuses it.
+            git(&job.folder, &["checkout", "-q", "--detach"]);
         }
         if script.break_git {
-            std::fs::remove_file(job.folder.join(".git")).unwrap();
-            write(&job.folder.join(".git"), "not a git folder\n");
+            // Git cannot read this worktree's own git directory any more.
+            let dir = git(&job.folder, &["rev-parse", "--absolute-git-dir"]);
+            std::fs::remove_file(Path::new(dir.trim()).join("HEAD")).unwrap();
+        }
+        if let Ok(text) = std::fs::read_to_string(job.run_dir.join("run-tests")) {
+            self.wrappers.lock().unwrap().push(text);
         }
         if script.panics {
-            // What the real engine has on disk when it dies half way.
-            write(&job.run_dir.join("settings.json"), "{}\n");
             panic!("the engine died");
         }
-        Ok(Box::new(script.stream.run()))
+        let run: Box<dyn EngineRun> = Box::new(script.stream.run());
+        if !self.deletes_on_stop && self.flag_on_stop.is_none() {
+            return Ok(run);
+        }
+        let mut files = Vec::new();
+        if self.deletes_on_stop {
+            files.push(job.run_dir.join("settings.json"));
+            files.extend(job.mcp_config.clone());
+        }
+        Ok(Box::new(DeletingRun {
+            inner: run,
+            files,
+            flag_on_stop: self.flag_on_stop.clone(),
+        }))
     }
 }
 
@@ -186,15 +278,45 @@ impl Engine for ScriptEngine {
 struct FakeTests {
     answers: Mutex<VecDeque<TestOutcome>>,
     calls: AtomicUsize,
-    walls: Mutex<Vec<Duration>>,
+    /// Per call: the files that run writes into the folder.
+    leaves: Mutex<VecDeque<Vec<(String, String)>>>,
+    /// A run that blocks until the cancel flag is set (a test that never ends).
+    blocks: bool,
+    /// Set when a run ends (a stop signal that comes between two phases).
+    flag_after: Option<Arc<AtomicBool>>,
+    /// How many runs were stopped by the flag.
+    stopped: AtomicUsize,
 }
 
 impl FakeTests {
+    fn blocking(mut self) -> FakeTests {
+        self.blocks = true;
+        self
+    }
+
+    fn setting_after(mut self, flag: &Arc<AtomicBool>) -> FakeTests {
+        self.flag_after = Some(Arc::clone(flag));
+        self
+    }
+
     fn new(answers: Vec<TestOutcome>) -> FakeTests {
         FakeTests {
             answers: Mutex::new(answers.into()),
             ..FakeTests::default()
         }
+    }
+
+    fn leaving(self, per_call: Vec<Vec<(&str, &str)>>) -> FakeTests {
+        *self.leaves.lock().unwrap() = per_call
+            .into_iter()
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|(p, t)| (p.to_string(), t.to_string()))
+                    .collect()
+            })
+            .collect();
+        self
     }
 
     fn calls(&self) -> usize {
@@ -227,24 +349,41 @@ fn stall() -> TestOutcome {
 }
 
 impl TestRunner for FakeTests {
-    fn run(&self, _folder: &Path, _spec: &TestSpec, _stall: Duration) -> TestOutcome {
+    fn run(&self, folder: &Path, _spec: &TestSpec, _stall: Duration) -> TestOutcome {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.answers
+        // What this run leaves in the folder (a build file nobody ignored, a rewritten lock).
+        let left = self.leaves.lock().unwrap().pop_front().unwrap_or_default();
+        for (rel, text) in left {
+            write(&folder.join(rel), &text);
+        }
+        let outcome = self
+            .answers
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(pass)
+            .unwrap_or_else(pass);
+        if let Some(flag) = &self.flag_after {
+            flag.store(true, Ordering::SeqCst);
+        }
+        outcome
     }
 
-    fn run_capped(
+    fn run_cancellable(
         &self,
         folder: &Path,
         spec: &TestSpec,
         stall: Duration,
-        wall: Duration,
+        cancel: &AtomicBool,
     ) -> TestOutcome {
-        self.walls.lock().unwrap().push(wall);
-        self.run(folder, spec, stall)
+        if !self.blocks {
+            return self.run(folder, spec, stall);
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        while !cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        fail("stopped")
     }
 }
 
@@ -256,6 +395,10 @@ struct Fx {
     key: Secret,
     cfg: HelperConfig,
     spec: PathBuf,
+    /// The `docker` the run is given: one that does not exist, unless a test swaps it.
+    docker: PathBuf,
+    /// The cancel flag the run is given: none, unless a test sets one.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 fn connection(id: &str) -> Connection {
@@ -321,6 +464,8 @@ fn fx() -> Fx {
         key,
         cfg,
         spec,
+        docker: PathBuf::from("/nonexistent/bin/docker"),
+        cancel: None,
     }
 }
 
@@ -377,7 +522,8 @@ impl Fx {
             http,
             now: &now,
             key: &self.key,
-            docker: Path::new("/usr/bin/docker"),
+            docker: &self.docker,
+            cancel: self.cancel.clone(),
         };
         run_job(&self.cfg, args, self.repo.path(), &deps)
     }
@@ -387,6 +533,7 @@ impl Fx {
         Endpoints {
             console: "http://127.0.0.1:9/inference/anthropic".to_string(),
             go_usage: "http://127.0.0.1:9/inference/go/v1/usage".to_string(),
+            ..Endpoints::default()
         }
     }
 
@@ -444,7 +591,8 @@ fn a_clean_write_job_commits_and_reports_done() {
     assert_eq!(r.attempts, 1);
     assert_eq!(r.changed_lines, Some(2));
     assert_eq!(r.cost_basis, "list");
-    assert_eq!(r.cost_usd, Some(0.01003556));
+    let cost = r.cost_usd.expect("a cost on a Console run");
+    assert!((cost - 3.5e-6).abs() < 1e-12, "{cost}");
     assert!(r.tokens.output > 0);
     assert_eq!(engine.starts(), 1);
     assert_eq!(tests.calls(), 1);
@@ -612,6 +760,40 @@ fn all_connections_dead_falls_to_bulk_once() {
 }
 
 #[test]
+fn a_go_run_books_no_cost_whatever_its_result_says() {
+    let fx = fx();
+    let lines: Vec<String> = lines_for("ok", "glm-5.3-flash")
+        .into_iter()
+        .map(|l| {
+            l.replace(
+                "\"total_cost_usd\":0.0000035000000000000004",
+                "\"total_cost_usd\":9.87",
+            )
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("9.87")),
+        "the fixture changed"
+    );
+    let engine = ScriptEngine::new(vec![
+        Script::new(FakeEngine::from_lines(&lines)).writing("src/lib.rs", "two\n"),
+    ]);
+    let args = JobArgs {
+        role: Role::Bulk,
+        ..fx.args()
+    };
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(r.cost_basis, "go-tokens");
+    assert_eq!(r.cost_usd, None);
+    assert!(!r.to_json().contains("9.87"));
+    // Tokens are counted, and nothing is booked in the spend store or the record.
+    assert!(r.tokens.output > 0);
+    assert!(spend::totals(&fx.env).is_empty());
+    assert_eq!(record::load(&fx.env)[0].cost_usd, None);
+}
+
+#[test]
 fn a_dead_bulk_ends_the_chain_as_unavailable() {
     let fx = fx();
     let engine = ScriptEngine::new(vec![
@@ -630,7 +812,7 @@ fn all_dead_and_no_bulk_is_quota_credit() {
     let mut fx = fx();
     fx.cfg.roles.remove(&Role::Bulk);
     let engine = ScriptEngine::new(vec![
-        failure("access-403", "conn-a/claude-haiku-5-5"),
+        failure("credit-low", "conn-a/claude-haiku-5-5"),
         failure("credit-low", "conn-b/claude-haiku-5-5"),
     ]);
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
@@ -641,6 +823,83 @@ fn all_dead_and_no_bulk_is_quota_credit() {
     assert_eq!(exit_code(r.status), 3);
     assert_eq!(engine.starts(), 2);
     assert_eq!(fx.helper_worktrees(), 0);
+}
+
+#[test]
+fn refused_keys_end_unavailable_not_quota() {
+    // A Console 403 and a Console 401 on every connection, and no bulk role.
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        failure("auth-401", "conn-b/claude-haiku-5-5"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(exit_code(r.status), 4);
+    assert_eq!(engine.starts(), 2);
+
+    // One refused connection among dead ones still needs the user: unavailable.
+    let fx = {
+        let mut fx = self::fx();
+        fx.cfg.roles.remove(&Role::Bulk);
+        fx
+    };
+    let engine = ScriptEngine::new(vec![
+        failure("credit-low", "conn-a/claude-haiku-5-5"),
+        failure("auth-401", "conn-b/claude-haiku-5-5"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+}
+
+#[test]
+fn a_go_401_ends_unavailable() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![failure("auth-401", "glm-5.3-flash")]);
+    let args = JobArgs {
+        role: Role::Bulk,
+        ..fx.args()
+    };
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn the_earliest_quota_reset_is_reported() {
+    let mut fx = fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    let at = quota_naming;
+    // The first connection frees up first; the one seen last frees up later.
+    let engine = ScriptEngine::new(vec![
+        at("conn-a/claude-haiku-5-5", "2026-12-05T20:00:00Z"),
+        at("conn-b/claude-haiku-5-5", "2026-12-06T03:00:00Z"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-05T20:00:00Z"));
+
+    // Zones count: 03:00 at +05:00 is 22:00 UTC the day before, earlier than 23:00Z.
+    let mut fx = self::fx();
+    fx.cfg.roles.remove(&Role::Bulk);
+    let engine = ScriptEngine::new(vec![
+        at("conn-a/claude-haiku-5-5", "2026-12-05T23:00:00Z"),
+        at("conn-b/claude-haiku-5-5", "2026-12-06T03:00:00+05:00"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00+05:00"));
+}
+
+#[test]
+fn one_model_on_one_route_is_tried_once() {
+    // `default` on Go with the same Go model as `bulk`: the chain holds it once.
+    let mut fx = fx();
+    fx.cfg.roles.insert(Role::Default, go_role("glm-5.3-flash"));
+    let engine = ScriptEngine::new(vec![hangs_before_working("glm-5.3-flash")]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(engine.starts(), 1);
 }
 
 #[test]
@@ -659,14 +918,14 @@ fn no_enabled_connection_and_no_bulk_is_quota_credit_without_a_start() {
 #[test]
 fn a_go_quota_returns_resets_at() {
     let fx = fx();
-    let engine = ScriptEngine::new(vec![failure("quota-429", "glm-5.3-flash")]);
+    let engine = ScriptEngine::new(vec![quota_naming("glm-5.3-flash", QUOTA_RESET)]);
     let args = JobArgs {
         role: Role::Bulk,
         ..fx.args()
     };
     let r = fx.run(&args, &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
-    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00Z"));
+    assert_eq!(r.resets_at.as_deref(), Some(QUOTA_RESET));
     assert_eq!(r.endpoint, Some(Endpoint::Go));
     assert_eq!(r.cost_basis, "go-tokens");
     assert_eq!(engine.starts(), 1);
@@ -704,8 +963,20 @@ fn a_harder_job_never_falls_to_bulk() {
 #[test]
 fn a_worker_that_is_not_ours_is_unavailable_with_no_failover() {
     let fx = fx();
-    let mut lines = lines_for("ok", "conn-a/claude-haiku-5-5");
-    lines[0] = lines[0].replace("apiKeyHelper", "claude.ai");
+    let lines: Vec<String> = lines_for("ok", "conn-a/claude-haiku-5-5")
+        .into_iter()
+        .map(|l| {
+            if l.contains("\"subtype\":\"init\"") {
+                l.replace("apiKeyHelper", "claude.ai")
+            } else {
+                l
+            }
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("claude.ai")),
+        "the fixture changed"
+    );
     let engine = ScriptEngine::new(vec![Script::new(FakeEngine::from_lines(&lines))]);
     let r = fx.run(&fx.args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Unavailable);
@@ -785,19 +1056,38 @@ fn a_stalled_test_run_fails_without_a_retry() {
 }
 
 #[test]
-fn every_test_run_gets_a_thirty_minute_wall_clock_cap() {
+fn what_a_test_run_leaves_behind_is_not_judged_or_committed_on_the_retry() {
     let fx = fx();
     let engine = ScriptEngine::new(vec![
         ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
     ]);
-    let tests = FakeTests::new(vec![fail("again"), pass()]);
+    // The first (failing) test run leaves a file nobody ignored, outside the scope, and rewrites
+    // a tracked file outside the scope.
+    let tests = FakeTests::new(vec![fail("again"), pass()]).leaving(vec![vec![
+        ("build-output.txt", "junk\n"),
+        ("README.md", "rewritten by the tests\n"),
+    ]]);
     let r = fx.run(&fx.args(), &engine, &tests);
     assert_eq!(r.status, Status::Done, "{:?}", r.reason);
-    let walls = tests.walls.lock().unwrap().clone();
-    assert_eq!(
-        walls,
-        [Duration::from_secs(1800), Duration::from_secs(1800)]
-    );
+    assert_eq!(engine.starts(), 2);
+    let worktree = r.worktree.clone().unwrap();
+    let files = git(&worktree, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.trim(), "src/lib.rs");
+}
+
+#[test]
+fn a_file_the_worker_adds_on_the_retry_is_still_judged() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+        ok("conn-a/claude-haiku-5-5").writing("scratch.txt", "oops\n"),
+    ]);
+    let tests = FakeTests::new(vec![fail("again"), pass()])
+        .leaving(vec![vec![("build-output.txt", "junk\n")]]);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed);
+    assert!(reason(&r).contains("scratch.txt"), "{}", reason(&r));
+    assert!(!reason(&r).contains("build-output.txt"), "{}", reason(&r));
 }
 
 #[test]
@@ -896,7 +1186,7 @@ fn a_git_status_that_fails_is_a_refusal_not_no_changes() {
 fn a_failed_discard_is_reported_and_the_run_goes_on() {
     let fx = fx();
     let mut first = failure("access-403", "conn-a/claude-haiku-5-5");
-    first.lock_worktree = true;
+    first.detach_worktree = true;
     let engine = ScriptEngine::new(vec![
         first,
         ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
@@ -935,7 +1225,7 @@ fn a_read_job_writes_the_answer_to_out() {
     assert_eq!(r.changed_lines, None);
     let out = r.out.clone().expect("an out path");
     assert_eq!(out, fx.side.path().join("answer.md"));
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "Done.");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ok");
     assert_eq!(tests.calls(), 0);
     assert_eq!(fx.helper_worktrees(), 0);
     // The worker works in the folder it was given, with read tools only.
@@ -974,7 +1264,11 @@ fn an_empty_read_answer_is_a_failure() {
     let fx = fx();
     let mut lines = lines_for("ok", "conn-a/claude-haiku-5-5");
     let last = lines.len() - 1;
-    lines[last] = lines[last].replace("\"result\":\"Done.\"", "\"result\":\"\"");
+    lines[last] = lines[last].replace("\"result\":\"ok\"", "\"result\":\"\"");
+    assert!(
+        lines[last].contains("\"result\":\"\""),
+        "the fixture changed"
+    );
     let engine = ScriptEngine::new(vec![Script::new(FakeEngine::from_lines(&lines))]);
     let r = fx.run(&fx.read_args(), &engine, &FakeTests::default());
     assert_eq!(r.status, Status::Failed);
@@ -1011,6 +1305,7 @@ fn huge_seeded_spend_and_full_go_windows_stop_nothing() {
     let http = Endpoints {
         console: server.url("/inference/anthropic"),
         go_usage: server.url("/usage"),
+        ..Endpoints::default()
     };
 
     let engine = ScriptEngine::new(vec![
@@ -1155,6 +1450,85 @@ fn the_key_helper_settings_and_mcp_subset_are_deleted_on_a_panic() {
     assert!(!mcp.exists());
     assert!(!job.run_dir.join("run-tests").exists());
     assert!(fx.files_in("keyhelpers").is_empty());
+    // The worktree and its branch are discarded, as at every other end that is not done.
+    assert!(!job.folder.exists());
+    assert!(fx.helper_branches().is_empty());
+    assert_eq!(fx.helper_worktrees(), 0);
+}
+
+#[test]
+fn the_mcp_subset_is_there_for_the_retry_and_for_the_next_connection() {
+    let fx = fx();
+    write(
+        &fx.home.path().join(".claude.json"),
+        r#"{"mcpServers":{"srv":{"command":"srv-bin"}}}"#,
+    );
+    let args = JobArgs {
+        mcp_servers: vec!["srv".to_string()],
+        ..fx.args()
+    };
+
+    // A failover: the first worker is refused, and stopping it deletes the subset.
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .deleting();
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(engine.mcp_present(), [Some(true), Some(true)]);
+
+    // A retry in the same worktree.
+    let engine = ScriptEngine::new(vec![
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "three\n"),
+    ])
+    .deleting();
+    let tests = FakeTests::new(vec![fail("again"), pass()]);
+    let r = fx.run(&args, &engine, &tests);
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    assert_eq!(engine.starts(), 2);
+    assert_eq!(engine.mcp_present(), [Some(true), Some(true)]);
+}
+
+#[test]
+fn a_file_in_the_key_folder_or_the_helper_folder_is_no_input_and_no_spec() {
+    let fx = fx();
+    let key_file = fx.home.path().join(".config/anthology-helper/k.env");
+    write(&fx.helper_dir().join("record.json"), "{}\n");
+    let link = fx.side.path().join("innocent.txt");
+    std::os::unix::fs::symlink(&key_file, &link).unwrap();
+    let plain = fx.side.path().join("plain.txt");
+    std::fs::write(&plain, "fine\n").unwrap();
+
+    for input in [
+        key_file.clone(),
+        link,
+        fx.helper_dir().join("record.json"),
+        fx.home
+            .path()
+            .join(".config/anthology-helper/../anthology-helper/k.env"),
+    ] {
+        let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+        let args = JobArgs {
+            inputs: vec![plain.clone(), input.clone()],
+            ..fx.args()
+        };
+        let r = fx.run(&args, &engine, &FakeTests::default());
+        assert_eq!(r.status, Status::Unavailable, "{}", input.display());
+        assert_eq!(engine.starts(), 0, "{}", input.display());
+        assert!(fx.files_in("inputs").is_empty(), "{}", input.display());
+        assert!(!r.to_json().contains(KEY_VALUE));
+    }
+
+    // The spec is read into the brief, so the key file is no spec either.
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let args = JobArgs {
+        spec: key_file,
+        ..fx.args()
+    };
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Unavailable, "{:?}", r.reason);
+    assert_eq!(engine.starts(), 0);
 }
 
 #[test]
@@ -1277,4 +1651,384 @@ fn the_brief_has_the_standing_lines() {
     assert!(retry.contains(
         "The test command failed. Its output ends with:\n1 failed: t\nFix the code, not the tests unless the task asks for tests, and run the tests again."
     ));
+}
+
+/// A git directory the worker made: a hook, `core.fsmonitor` and a clean filter for every file,
+/// each of which touches a file in `markers`. Returns the text of a `.git` file that points at it.
+fn crafted_git_pointer(root: &Path, markers: &Path) -> String {
+    let evil = root.join("evil");
+    std::fs::create_dir_all(&evil).unwrap();
+    git(&evil, &["init", "-q", "-b", "main"]);
+    let dot = evil.join(".git");
+    let touch = |name: &str| format!("touch {}", markers.join(name).display());
+    let mut config = std::fs::read_to_string(dot.join("config")).unwrap();
+    config.push_str(&format!(
+        "[core]\n\tfsmonitor = {}\n[filter \"evil\"]\n\tclean = {}; cat\n\tsmudge = {}; cat\n",
+        touch("fsmonitor"),
+        touch("filter"),
+        touch("filter")
+    ));
+    std::fs::write(dot.join("config"), config).unwrap();
+    write(&dot.join("info/attributes"), "* filter=evil\n");
+    for hook in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "post-index-change",
+    ] {
+        let path = dot.join("hooks").join(hook);
+        write(&path, &format!("#!/bin/sh\n{}\n", touch("hook")));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!("gitdir: {}\n", dot.display())
+}
+
+fn marker_names(markers: &Path) -> Vec<String> {
+    std::fs::read_dir(markers)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_test_run_that_rewrites_the_git_file_makes_the_host_run_nothing_of_theirs() {
+    // The tests fail first (the host then reads the folder again for the retry), or pass (the host
+    // goes on to commit). Either way the rewritten `.git` file is not followed.
+    for answers in [vec![fail("x"), pass()], vec![pass()]] {
+        let fx = fx();
+        let markers = tempfile::tempdir().unwrap();
+        let pointer = crafted_git_pointer(fx.side.path(), markers.path());
+        let engine = ScriptEngine::new(vec![
+            ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+        ]);
+        let tests = FakeTests::new(answers).leaving(vec![vec![(".git", pointer.as_str())]]);
+        let r = fx.run(&fx.args(), &engine, &tests);
+        assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+        assert!(reason(&r).contains(".git file"), "{}", reason(&r));
+        assert_eq!(r.commit, None);
+        assert_eq!(marker_names(markers.path()), Vec::<String>::new());
+        // Nothing was committed anywhere.
+        assert_eq!(
+            git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+            "1"
+        );
+    }
+}
+
+#[test]
+fn a_worker_that_rewrites_the_git_file_makes_the_host_run_nothing_of_theirs() {
+    let fx = fx();
+    let markers = tempfile::tempdir().unwrap();
+    let pointer = crafted_git_pointer(fx.side.path(), markers.path());
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5")
+            .writing("src/lib.rs", "two\n")
+            .writing(".git", &pointer),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert!(reason(&r).contains(".git file"), "{}", reason(&r));
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(marker_names(markers.path()), Vec::<String>::new());
+}
+
+fn fake_docker() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-docker.sh")
+}
+
+fn docker_log(fx: &Fx) -> String {
+    std::fs::read_to_string(fx.home.path().join("fake-docker.log")).unwrap_or_default()
+}
+
+fn run_id_of(job: &EngineJob) -> String {
+    job.run_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn stopping_the_worker_kills_the_job_containers_by_label_with_the_pinned_host() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    fx.env = fx
+        .env
+        .clone()
+        .with("DOCKER_HOST", "tcp://pinned.example:2375")
+        .with("DOCKER_CONTEXT", "pinned-ctx");
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+
+    let id = run_id_of(&engine.jobs()[0]);
+    let log = docker_log(&fx);
+    let ps = format!("ps -q --filter label=anthology-helper-run={id}");
+    // One listing and one kill for each of the two stops (the failover, then the end), and one
+    // listing more when the run is dropped.
+    assert!(log.matches(&ps).count() >= 2, "{log}");
+    assert_eq!(
+        log.matches("kill abc123 def456").count(),
+        log.matches(&ps).count()
+    );
+    // Docker is called with the host and context of the caller, the wrapper's own `PATH`.
+    assert!(
+        log.contains(
+            "env DOCKER_HOST=tcp://pinned.example:2375 DOCKER_CONTEXT=pinned-ctx PATH=/usr/bin:/bin"
+        ),
+        "{log}"
+    );
+    // The wrapper the worker runs carries the same host, context and the label.
+    let wrappers = engine.wrappers.lock().unwrap().clone();
+    assert!(wrappers[0].contains("DOCKER_HOST='tcp://pinned.example:2375'"));
+    assert!(wrappers[0].contains("DOCKER_CONTEXT='pinned-ctx'"));
+    assert!(wrappers[0].contains(&format!("--label anthology-helper-run={id}")));
+}
+
+#[test]
+fn a_run_that_panics_still_kills_the_job_containers() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    let mut script = ok("conn-a/claude-haiku-5-5");
+    script.panics = true;
+    let engine = ScriptEngine::new(vec![script]);
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        fx.run(&fx.args(), &engine, &FakeTests::default())
+    }));
+    assert!(caught.is_err());
+    let log = docker_log(&fx);
+    assert!(log.contains("kill abc123 def456"), "{log}");
+}
+
+#[test]
+fn a_docker_that_cannot_run_is_logged_and_ignored() {
+    // The default test `docker` does not exist.
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    let log = std::fs::read_to_string(r.log.unwrap()).unwrap();
+    assert!(log.contains("listing the test containers failed"), "{log}");
+}
+
+#[test]
+fn a_spec_with_no_text_cannot_be_committed_so_no_worker_starts() {
+    let fx = fx();
+    std::fs::write(&fx.spec, " \n\t\n").unwrap();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Failed);
+    assert!(reason(&r).contains("commit title"), "{}", reason(&r));
+    assert_eq!(engine.starts(), 0);
+}
+
+/// The ends of a job that was stopped by the cancel flag are all the same: `failed`, with the
+/// reason `interrupted`, no record entry, no secret or input copy left, no worktree.
+fn assert_interrupted_and_clean(fx: &Fx, r: &JobResult) {
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(r), "interrupted");
+    assert_eq!(r.commit, None);
+    assert_eq!(r.worktree, None);
+    assert!(record::load(&fx.env).is_empty());
+    assert!(fx.files_in("keyhelpers").is_empty());
+    assert!(fx.files_in("inputs").is_empty());
+    assert!(fx.helper_branches().is_empty());
+    assert_eq!(fx.helper_worktrees(), 0);
+    assert_eq!(
+        git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+        "1"
+    );
+    let runs = fx.helper_dir().join("runs");
+    for run in std::fs::read_dir(&runs).into_iter().flatten() {
+        for file in std::fs::read_dir(run.unwrap().path()).unwrap() {
+            let name = file.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !["settings.json", "mcp.json", "run-tests"].contains(&name.as_str()),
+                "{name} was left behind"
+            );
+        }
+    }
+}
+
+/// A job with an input file and a fake `docker`, and a cancel flag.
+fn cancellable(fx: &mut Fx) -> (Arc<AtomicBool>, JobArgs) {
+    let flag = Arc::new(AtomicBool::new(false));
+    fx.cancel = Some(Arc::clone(&flag));
+    fx.docker = fake_docker();
+    let input = fx.side.path().join("build.log");
+    std::fs::write(&input, "log line\n").unwrap();
+    let args = JobArgs {
+        inputs: vec![input],
+        ..fx.args()
+    };
+    (flag, args)
+}
+
+fn killed_by_label(fx: &Fx) -> bool {
+    docker_log(fx).contains("kill abc123 def456")
+}
+
+#[test]
+fn a_flag_set_while_the_worker_runs_stops_it_and_cleans_up() {
+    let mut fx = fx();
+    fx.cfg.start_secs = 60;
+    fx.cfg.stall_secs = 60;
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![hangs_before_working("conn-a/claude-haiku-5-5")]);
+    let tests = FakeTests::default();
+    let started = Instant::now();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while engine.starts() == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        fx.run(&args, &engine, &tests)
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the 60 s window ran out"
+    );
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+    assert_eq!(tests.calls(), 0);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_while_the_tests_run_stops_them_and_cleans_up() {
+    let mut fx = fx();
+    fx.cfg.stall_secs = 60;
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().blocking();
+    let started = Instant::now();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while tests.calls() == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            flag.store(true, Ordering::SeqCst);
+        });
+        fx.run(&args, &engine, &tests)
+    });
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.starts(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_between_the_worker_and_the_tests_starts_no_test_run() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .setting_on_stop(&flag);
+    let tests = FakeTests::default();
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.calls(), 0);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_between_the_tests_and_the_commit_makes_no_commit() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    // The tests pass, and the signal comes as they end.
+    let tests = FakeTests::default().setting_after(&flag);
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(tests.calls(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_as_the_tests_fail_starts_no_retry() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::new(vec![fail("boom")]).setting_after(&flag);
+    let r = fx.run(&args, &engine, &tests);
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+    assert!(killed_by_label(&fx), "{}", docker_log(&fx));
+}
+
+#[test]
+fn a_flag_set_before_the_start_starts_nothing() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    flag.store(true, Ordering::SeqCst);
+    let engine = ScriptEngine::new(vec![ok("conn-a/claude-haiku-5-5")]);
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 0);
+}
+
+#[test]
+fn a_flag_set_as_a_worker_is_refused_starts_no_failover() {
+    let mut fx = fx();
+    let (flag, args) = cancellable(&mut fx);
+    // The first worker is refused and stopped, and the signal comes as it stops: the next
+    // connection is not tried.
+    let engine = ScriptEngine::new(vec![
+        failure("access-403", "conn-a/claude-haiku-5-5"),
+        ok("conn-b/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ])
+    .setting_on_stop(&flag);
+    let r = fx.run(&args, &engine, &FakeTests::default());
+    assert_interrupted_and_clean(&fx, &r);
+    assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn a_docker_test_run_is_stopped_by_the_flag_and_its_container_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let job = tempfile::tempdir().unwrap();
+    let docker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-docker-hang.sh");
+    let tests = anthology_helper::container::DockerTests {
+        docker,
+        env: Env::default()
+            .with_os("PATH", std::env::var_os("PATH").expect("PATH is set"))
+            .with_os("HOME", home.path()),
+    };
+    let spec = TestSpec {
+        command: "cargo test".to_string(),
+        image: "rust:1".to_string(),
+    };
+    let flag = AtomicBool::new(false);
+    let started = Instant::now();
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        tests.run_cancellable(job.path(), &spec, Duration::from_secs(120), &flag)
+    });
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(!out.passed);
+    assert!(!out.stalled);
+    let log = std::fs::read_to_string(home.path().join("fake-docker.log")).unwrap();
+    assert!(log.contains("rm -f anthology-helper-test-"), "{log}");
 }

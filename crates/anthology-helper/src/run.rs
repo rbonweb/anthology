@@ -13,7 +13,9 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anthology_core::git::{Git, TimedGit};
 use anthology_core::{Env, fsx};
@@ -25,7 +27,7 @@ use crate::claude::EXPECTED_API_KEY_SOURCE;
 use crate::commit::{commit, commit_title};
 use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, model_id};
 use crate::container::{TestRunner, TestSpec};
-use crate::engine::{Engine, EngineJob, Filter};
+use crate::engine::{Engine, EngineJob, EngineRun, Filter, Next};
 use crate::failover::Failure;
 use crate::filter::{self, FilterInput, path_globs};
 use crate::http::{Endpoints, go_usage};
@@ -36,11 +38,8 @@ use crate::record::{self, Entry, Outcome};
 use crate::result::{JobResult, Status};
 use crate::scope::{self, Scope, Violation};
 use crate::store::Tokens;
+use crate::worktree::{SAFE_CONFIG, Worktree, git_env};
 use crate::{scripts, spend, status, worktree};
-
-/// The longest a test run may last in all, whatever it prints (lead ruling): a safety stop for a
-/// test that loops while it still prints, not a budget.
-pub const TEST_WALL: Duration = Duration::from_secs(30 * 60);
 
 /// The most bytes of a read job's answer.
 const MAX_ANSWER_BYTES: usize = 1 << 20;
@@ -50,6 +49,40 @@ const MAX_SPEC_BYTES: u64 = 1 << 20;
 const SHOWN_VIOLATIONS: usize = 5;
 /// The most characters of a worker's own text that a reason keeps.
 const WORKER_TEXT_CHARS: usize = 200;
+/// How long one `docker ps` or `docker kill` of ours may take.
+const DOCKER_CALL: Duration = Duration::from_secs(20);
+/// How often a wait for the worker looks at the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// A running worker that is stopped as soon as the cancel flag is set: its waits are cut into
+/// short turns, and the flag is read between them. The window the caller gave still counts as a
+/// whole, so the start and stall times mean what they did.
+struct Watched<'r> {
+    inner: &'r mut dyn EngineRun,
+    cancel: &'r AtomicBool,
+}
+
+impl EngineRun for Watched<'_> {
+    fn next(&mut self, window: Duration) -> Next {
+        let end = Instant::now().checked_add(window);
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                self.inner.stop();
+                // The worker was stopped from outside: the run ends with no result, as a kill does.
+                return Next::Ended(-15);
+            }
+            let left = end.map_or(CANCEL_POLL, |e| e.saturating_duration_since(Instant::now()));
+            match self.inner.next(left.min(CANCEL_POLL)) {
+                Next::Silent if end.is_none_or(|e| Instant::now() < e) => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+}
 
 /// What a job is asked to do.
 #[derive(Clone, Debug)]
@@ -90,6 +123,10 @@ pub struct Deps<'a> {
     pub now: &'a dyn Fn() -> i64,
     pub key: &'a Secret,
     pub docker: &'a Path,
+    /// Set by the command on a stop signal. The runner starts nothing new once it is set, stops
+    /// the worker and the test run, cleans up as on any other end, and ends `failed` with the
+    /// reason `interrupted` and no record entry.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Why a job ended before it was done.
@@ -177,23 +214,41 @@ struct Run<'a, 'd> {
     run_dir: PathBuf,
     files: Cleanup,
     key_helper: PathBuf,
-    mcp_config: Option<PathBuf>,
+    /// The MCP servers the job may see. The engine deletes `mcp.json` when a worker ends, so the
+    /// file is written again for every start.
+    mcp_subset: Option<Map>,
+    /// The inputs as real paths, checked against the private folders.
+    input_sources: Vec<PathBuf>,
     inputs_dir: Option<PathBuf>,
     input_files: Vec<PathBuf>,
     spec_text: String,
     /// The folder a `read` job reads.
     read_folder: PathBuf,
-    /// The current worktree and its branch, until the job is done or the next candidate starts.
-    wt: Option<(PathBuf, String)>,
+    /// The current worktree, until the job is done or the next candidate starts.
+    wt: Option<Worktree>,
+    /// What the worktree's `.git` file held when git made it. The worker and the test container
+    /// can write that file, and git run in the folder would follow a changed one to a git
+    /// directory (with hooks, a filter, `core.fsmonitor`) the worker made: the file is compared
+    /// before every git call in the folder.
+    git_pointer: Vec<u8>,
+    /// Whether a `run-tests` wrapper was written, so a worker may have started test containers.
+    wrapper_written: bool,
     /// Worktrees that could not be removed.
     leftovers: Vec<PathBuf>,
+    /// Facts the result's reason carries on a done job.
+    notes: Vec<String>,
+    /// The job ended because the cancel flag was set.
+    interrupted: bool,
     res: JobResult,
     /// Cost of each console run, by connection, for the spend store.
     spend: Vec<(String, f64)>,
     went_to_go: bool,
     retried: bool,
     down_seen: bool,
-    last_resets_at: Option<String>,
+    /// An auth or access failure was seen (a Console 401 or 403, a Go 401).
+    refused: bool,
+    /// The earliest quota reset time any connection gave.
+    earliest_reset: Option<String>,
 }
 
 impl<'a, 'd> Run<'a, 'd> {
@@ -234,19 +289,25 @@ impl<'a, 'd> Run<'a, 'd> {
             run_dir,
             files: Cleanup::default(),
             key_helper: PathBuf::new(),
-            mcp_config: None,
+            mcp_subset: None,
+            input_sources: Vec::new(),
             inputs_dir: None,
             input_files: Vec::new(),
             spec_text: String::new(),
             read_folder: repo.to_path_buf(),
             wt: None,
+            git_pointer: Vec::new(),
+            wrapper_written: false,
             leftovers: Vec::new(),
+            notes: Vec::new(),
+            interrupted: false,
             res,
             spend: Vec::new(),
             went_to_go: false,
             retried: false,
             down_seen: false,
-            last_resets_at: None,
+            refused: false,
+            earliest_reset: None,
         }
     }
 
@@ -254,20 +315,53 @@ impl<'a, 'd> Run<'a, 'd> {
         self.deps.env
     }
 
+    fn cancel_set(&self) -> bool {
+        self.deps
+            .cancel
+            .as_deref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
+    }
+
+    /// Ends the job when the cancel flag is set. Called before each phase: nothing new starts
+    /// once the flag is set.
+    fn check_cancel(&mut self) -> Step<()> {
+        if self.cancel_set() {
+            self.interrupted = true;
+            return Err(Stop::failed("interrupted"));
+        }
+        Ok(())
+    }
+
     /// Every step of the job. `Ok` means it is done.
     fn go(&mut self) -> Step<()> {
+        self.check_cancel()?;
         let spec = self.check_role()?;
         self.spec_text = self.read_spec()?;
+        // The commit title comes from the spec: no worker runs for a job that cannot be committed.
+        if self.args.mode == Mode::Write && commit_title(&self.spec_text).is_none() {
+            return Err(Stop::failed(
+                "the spec has no text to make a commit title from",
+            ));
+        }
+        self.check_inputs()?;
         if self.args.mode == Mode::Read {
             self.check_read_job()?;
         }
         self.prepare()?;
         let mut number = 0;
         for cand in self.candidates(&spec) {
+            // Before each candidate: nothing new starts once the flag is set.
+            self.check_cancel()?;
             number += 1;
             if let Flow::Done = self.attempt(&cand, number)? {
                 return Ok(());
             }
+        }
+        // A key or a model access that was refused needs the user, not time: unavailable.
+        if self.refused {
+            return Err(Stop::unavailable(
+                "the key or its model access was refused (auth or access) and no other connection could run the job",
+            ));
         }
         if self.down_seen {
             return Err(Stop::unavailable(
@@ -275,7 +369,7 @@ impl<'a, 'd> Run<'a, 'd> {
             ));
         }
         let mut stop = Stop::new(Status::Quota, "credit");
-        stop.resets_at = self.last_resets_at.take();
+        stop.resets_at = self.earliest_reset.take();
         Err(stop)
     }
 
@@ -296,10 +390,48 @@ impl<'a, 'd> Run<'a, 'd> {
         Ok(spec.clone())
     }
 
+    /// The real path of a file the job is given (the spec, an input), refused when it lies in the
+    /// key folder or in the helper's own folder: what the spec holds goes to the model, and an
+    /// input is copied where the worker can read it.
+    fn real_path(&self, what: &str, given: &Path) -> Step<PathBuf> {
+        let real = fs::canonicalize(given).map_err(|e| {
+            Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
+        })?;
+        let private = [key_dir(self.env()), helper_dir(self.env())];
+        let inside = private.iter().any(|dir| {
+            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            real.starts_with(dir)
+        });
+        if inside {
+            return Err(Stop::unavailable(format!(
+                "the {what} {} lies in a private folder of the helper",
+                given.display()
+            )));
+        }
+        Ok(real)
+    }
+
+    /// The inputs, as real paths: each a regular file outside the private folders.
+    fn check_inputs(&mut self) -> Step<()> {
+        for given in &self.args.inputs {
+            let is_file = fs::symlink_metadata(given).is_ok_and(|m| m.file_type().is_file());
+            let real = self.real_path("input", given)?;
+            if !is_file {
+                return Err(Stop::unavailable(format!(
+                    "input {} is not a regular file",
+                    given.display()
+                )));
+            }
+            self.input_sources.push(real);
+        }
+        Ok(())
+    }
+
     fn read_spec(&self) -> Step<String> {
-        let path = &self.args.spec;
+        let given = &self.args.spec;
+        let path = &self.real_path("spec", given)?;
         let unreadable = |why: &str| {
-            Stop::unavailable(format!("cannot read the spec {}: {why}", path.display()))
+            Stop::unavailable(format!("cannot read the spec {}: {why}", given.display()))
         };
         let meta = fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?;
         if !meta.is_file() {
@@ -390,25 +522,22 @@ impl<'a, 'd> Run<'a, 'd> {
         self.files.files.push(self.key_helper.clone());
 
         if !self.args.mcp_servers.is_empty() {
-            self.mcp_config = Some(self.write_mcp_subset()?);
+            self.mcp_subset = Some(self.read_mcp_subset()?);
         }
-        if !self.args.inputs.is_empty() {
+        if !self.input_sources.is_empty() {
             self.copy_inputs()?;
         }
         Ok(())
     }
 
-    fn write_mcp_subset(&mut self) -> Step<PathBuf> {
+    fn read_mcp_subset(&self) -> Step<Map> {
         let path = mcp::claude_json_path(self.env());
         let unreadable =
             |why: String| Stop::unavailable(format!("cannot read the MCP config: {why}"));
         let bytes = fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
         let doc =
             json::loads(&String::from_utf8_lossy(&bytes)).map_err(|e| unreadable(e.py_str("")))?;
-        let subset =
-            mcp::subset(&doc, self.repo, &self.args.mcp_servers).map_err(Stop::unavailable)?;
-        mcp::write_subset(&self.run_dir, &subset)
-            .map_err(|e| Stop::unavailable(format!("cannot write the MCP subset: {e}")))
+        mcp::subset(&doc, self.repo, &self.args.mcp_servers).map_err(Stop::unavailable)
     }
 
     /// Copies each input file to `<ah>/helper/inputs/<run_id>/`: outside the run folder, which the
@@ -424,14 +553,7 @@ impl<'a, 'd> Run<'a, 'd> {
             .create(&dir)
             .map_err(|e| fail("folder", e))?;
         self.files.dirs.push(dir.clone());
-        for (i, source) in self.args.inputs.iter().enumerate() {
-            let is_file = fs::symlink_metadata(source).is_ok_and(|m| m.file_type().is_file());
-            if !is_file {
-                return Err(Stop::unavailable(format!(
-                    "input {} is not a regular file",
-                    source.display()
-                )));
-            }
+        for (i, source) in self.input_sources.iter().enumerate() {
             let name: String = source
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -489,6 +611,17 @@ impl<'a, 'd> Run<'a, 'd> {
         {
             all.extend(for_role(Role::Bulk, bulk));
         }
+        // One model on one route is tried once: a `default` role on Go and a `bulk` role on the
+        // same Go model would otherwise run the same thing twice.
+        let mut seen: Vec<(Endpoint, String)> = Vec::new();
+        all.retain(|c| {
+            let key = (c.spec.endpoint, c.model_id());
+            let new = !seen.contains(&key);
+            if new {
+                seen.push(key);
+            }
+            new
+        });
         all
     }
 
@@ -514,6 +647,7 @@ impl<'a, 'd> Run<'a, 'd> {
             (Some(test), Mode::Write) => Some(self.write_wrapper(&folder, test)?),
             _ => None,
         };
+        self.wrapper_written |= wrapper.is_some();
         let text = brief(
             self.args.mode,
             &self.brief_spec(),
@@ -540,17 +674,33 @@ impl<'a, 'd> Run<'a, 'd> {
     }
 
     fn new_worktree(&mut self, number: u32) -> Step<PathBuf> {
-        // SWAP(Task 15): `create` will also return the real git dir and the base sha.
-        let (path, branch) =
-            worktree::create(self.env(), self.repo, &self.run_id, number, &self.args.base)
-                .map_err(|e| Stop::unavailable(format!("cannot create the worktree: {e}")))?;
-        self.wt = Some((path.clone(), branch));
+        let wt = worktree::create(self.env(), self.repo, &self.run_id, number, &self.args.base)
+            .map_err(|e| Stop::unavailable(format!("cannot create the worktree: {e}")))?;
+        let path = wt.path.clone();
+        // The worker has not run yet: this is the file git wrote.
+        self.git_pointer = fs::read(path.join(".git")).unwrap_or_default();
+        self.wt = Some(wt);
         Ok(path)
+    }
+
+    /// Fails the job when the folder's `.git` file is not what git wrote. Called before any git
+    /// call that runs in the folder: that file is the worker's to change, and git follows it.
+    fn check_git_pointer(&self, folder: &Path) -> Step<()> {
+        let path = folder.join(".git");
+        let intact = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
+            && fs::read(&path).is_ok_and(|bytes| bytes == self.git_pointer);
+        if intact {
+            return Ok(());
+        }
+        Err(Stop::failed(
+            "the worker or the tests changed the .git file of the job folder",
+        ))
     }
 
     fn write_wrapper(&self, folder: &Path, test: &TestSpec) -> Step<PathBuf> {
         let meta = fs::metadata(folder)
             .map_err(|e| Stop::unavailable(format!("cannot read the job folder: {e}")))?;
+        // The wrapper pins the Docker host and context the caller has, and no other variable.
         scripts::write_test_wrapper(
             &self.run_dir,
             folder,
@@ -559,8 +709,102 @@ impl<'a, 'd> Run<'a, 'd> {
             &test.command,
             meta.uid(),
             meta.gid(),
+            &self.run_id,
+            self.env().get("DOCKER_HOST"),
+            self.env().get("DOCKER_CONTEXT"),
         )
         .map_err(|e| Stop::unavailable(format!("cannot write the test wrapper: {e}")))
+    }
+
+    /// The environment of `docker` calls of ours: the wrapper's own (`env -i`, a fixed `PATH`,
+    /// `HOME`, and the host and context pinned from the caller's environment).
+    fn docker_env(&self) -> Vec<(&'static str, String)> {
+        let home = self.env().get("HOME").unwrap_or("/").to_string();
+        let mut vars = vec![("PATH", "/usr/bin:/bin".to_string()), ("HOME", home)];
+        for name in ["DOCKER_HOST", "DOCKER_CONTEXT"] {
+            if let Some(v) = self.env().get(name).filter(|v| !v.is_empty()) {
+                vars.push((name, v.to_string()));
+            }
+        }
+        vars
+    }
+
+    /// Runs `docker <args>` with the job's pinned environment and returns its output. It ends the
+    /// call after [`DOCKER_CALL`].
+    fn docker(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let (mut reader, writer) = std::io::pipe().map_err(|e| format!("no pipe: {e}"))?;
+        let mut cmd = Command::new(self.deps.docker);
+        cmd.args(args)
+            .env_clear()
+            .envs(self.docker_env())
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::null());
+        anthology_core::sys::new_session(&mut cmd);
+        let spawned = cmd.spawn();
+        // The pipe ends when the child's copy closes: ours must go first.
+        drop(cmd);
+        let mut child = spawned.map_err(|e| format!("cannot start docker: {e}"))?;
+        let read = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = reader.read_to_end(&mut out);
+            out
+        });
+        let deadline = std::time::Instant::now() + DOCKER_CALL;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    anthology_core::sys::kill_group(child.id());
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let out = read.join().unwrap_or_default();
+        match status {
+            Some(s) if s.success() => Ok(out),
+            Some(s) => Err(format!(
+                "docker {} ended with {s}",
+                args.first().unwrap_or(&"")
+            )),
+            None => Err(format!(
+                "docker {} did not finish",
+                args.first().unwrap_or(&"")
+            )),
+        }
+    }
+
+    /// Kills the test containers this job's `run-tests` wrapper started (they carry the label
+    /// `anthology-helper-run=<run_id>`): a worker that is stopped can leave one running. An error
+    /// is noted in the run's log and nothing more.
+    fn kill_test_containers(&self) {
+        if !self.wrapper_written {
+            return;
+        }
+        let label = format!("label=anthology-helper-run={}", self.run_id);
+        let listed = match self.docker(&["ps", "-q", "--filter", &label]) {
+            Ok(out) => out,
+            Err(e) => return self.note(&format!("listing the test containers failed: {e}")),
+        };
+        let text = String::from_utf8_lossy(&listed);
+        let ids: Vec<&str> = text
+            .split_whitespace()
+            .filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut args = vec!["kill"];
+        args.extend(ids);
+        if let Err(e) = self.docker(&args) {
+            self.note(&format!("killing the test containers failed: {e}"));
+        }
     }
 
     /// The spec, and where the worker finds the input files.
@@ -614,7 +858,16 @@ impl<'a, 'd> Run<'a, 'd> {
         wrapper: Option<&Path>,
         text: String,
     ) -> Step<AttemptEnd> {
+        // Before each start: the first, a retry, the next candidate.
+        self.check_cancel()?;
         let _ = write_private(&self.run_dir.join("brief.md"), text.as_bytes());
+        let mcp_config = match &self.mcp_subset {
+            Some(subset) => Some(
+                mcp::write_subset(&self.run_dir, subset)
+                    .map_err(|e| Stop::unavailable(format!("cannot write the MCP subset: {e}")))?,
+            ),
+            None => None,
+        };
         let job = EngineJob {
             folder: folder.to_path_buf(),
             run_dir: self.run_dir.clone(),
@@ -622,7 +875,7 @@ impl<'a, 'd> Run<'a, 'd> {
             model_id: id.to_string(),
             brief: text,
             filter: self.filter(folder, wrapper),
-            mcp_config: self.mcp_config.clone(),
+            mcp_config,
             key_helper: self.key_helper.clone(),
             log: self.run_dir.join("log.jsonl"),
         };
@@ -642,16 +895,36 @@ impl<'a, 'd> Run<'a, 'd> {
             start: Duration::from_secs(self.cfg.start_secs),
             stall: Duration::from_secs(self.cfg.stall_secs),
         };
-        let end = drive(run.as_mut(), &expect, &windows);
+        let end = match self.deps.cancel.as_deref() {
+            Some(cancel) => drive(
+                &mut Watched {
+                    inner: run.as_mut(),
+                    cancel,
+                },
+                &expect,
+                &windows,
+            ),
+            None => drive(run.as_mut(), &expect, &windows),
+        };
         // The worker and everything it started end before the folder is read.
         run.stop();
         drop(run);
+        // The Go route reports a cost it cannot price: it is dropped here, so it is never booked.
+        let end = if cand.spec.endpoint == Endpoint::Go {
+            end.ignoring_cost()
+        } else {
+            end
+        };
+        // A test container the worker started through `run-tests` outlives the worker.
+        self.kill_test_containers();
         if let AttemptEnd::Completed {
             tokens, cost_usd, ..
         } = &end
         {
             self.count(cand, *tokens, *cost_usd);
         }
+        // A stop signal during the run ends the job, whatever the worker last said.
+        self.check_cancel()?;
         Ok(end)
     }
 
@@ -663,9 +936,7 @@ impl<'a, 'd> Run<'a, 'd> {
         t.cache_read = t.cache_read.saturating_add(tokens.cache_read);
         t.cache_write = t.cache_write.saturating_add(tokens.cache_write);
         t.output = t.output.saturating_add(tokens.output);
-        if cand.spec.endpoint != Endpoint::Console {
-            return;
-        }
+        // A Go run arrives here with no cost: `run_engine` dropped it.
         if let Some(usd) = cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.res.cost_usd = Some(self.res.cost_usd.unwrap_or(0.0) + usd);
             if let Some(conn) = &cand.conn {
@@ -716,13 +987,19 @@ impl<'a, 'd> Run<'a, 'd> {
                 if retry {
                     return Err(stop_on_retry("the connection hit its quota"));
                 }
-                self.last_resets_at = resets_at;
+                if let Some(new) = resets_at {
+                    self.earliest_reset = Some(match self.earliest_reset.take() {
+                        Some(old) if !is_earlier(&new, &old) => old,
+                        _ => new,
+                    });
+                }
                 Ok(None)
             }
             // Credit, auth and access: the connection is no good until the user acts.
             dead => {
                 let word = failure_word(&dead);
                 self.mark(cand, word);
+                self.refused |= matches!(dead, Failure::Auth | Failure::Access);
                 if retry {
                     return Err(stop_on_retry(&format!("the connection failed ({word})")));
                 }
@@ -765,9 +1042,17 @@ impl<'a, 'd> Run<'a, 'd> {
     ) -> Step<()> {
         let env = self.deps.env;
         let stall = Duration::from_secs(self.cfg.stall_secs);
+        let mut artifacts: Vec<String> = Vec::new();
+        let Some(wt) = self.wt.clone() else {
+            return Err(Stop::failed("the job has no worktree"));
+        };
         let changes = loop {
-            let changes = scope::changes(env, folder)
-                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
+            self.check_git_pointer(folder)?;
+            let changes: Vec<_> = scope::changes(env, folder)
+                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?
+                .into_iter()
+                .filter(|c| !artifacts.contains(&c.path))
+                .collect();
             let violations = scope::check(&changes, &self.args.scope, self.args.writes_tests);
             if !violations.is_empty() {
                 return Err(Stop::failed(violations_text(&violations)));
@@ -778,7 +1063,14 @@ impl<'a, 'd> Run<'a, 'd> {
             let Some(test) = &self.args.test else {
                 break changes;
             };
-            let outcome = self.deps.tests.run_capped(folder, test, stall, TEST_WALL);
+            // Before the test run: nothing new starts once the flag is set.
+            self.check_cancel()?;
+            let outcome = match self.deps.cancel.as_deref() {
+                Some(cancel) => self.deps.tests.run_cancellable(folder, test, stall, cancel),
+                None => self.deps.tests.run(folder, test, stall),
+            };
+            // A run that was stopped by the flag says nothing about the tests.
+            self.check_cancel()?;
             if outcome.stalled {
                 self.res.tests = "stalled";
                 return Err(Stop::failed("test stalled"));
@@ -792,6 +1084,18 @@ impl<'a, 'd> Run<'a, 'd> {
                 return Err(Stop::failed("the tests failed twice"));
             }
             self.retried = true;
+            // What the test run left in the folder (an unignored build file, a rewritten lock
+            // file) is not the worker's change: the retry is judged without it, and it is never
+            // committed.
+            self.check_git_pointer(folder)?;
+            let after = scope::changes(env, folder)
+                .map_err(|e| Stop::failed(format!("the diff could not be read: {e}")))?;
+            artifacts.extend(
+                after
+                    .into_iter()
+                    .map(|c| c.path)
+                    .filter(|p| !changes.iter().any(|c| &c.path == p)),
+            );
             let text = brief(
                 self.args.mode,
                 &self.brief_spec(),
@@ -811,27 +1115,33 @@ impl<'a, 'd> Run<'a, 'd> {
             ));
         };
         let paths: Vec<String> = changes.into_iter().map(|c| c.path).collect();
-        // SWAP(Task 15): `commit` will take `expected_head`, the base sha from `create`.
-        let sha = commit(env, folder, &paths, &title)
+        // The commit names the worktree's own git directory and the sha the branch was cut from;
+        // the folder's `.git` file is not read. It is checked all the same.
+        self.check_cancel()?;
+        self.check_git_pointer(folder)?;
+        let made = commit(env, folder, &wt.git_dir, &wt.base_sha, &paths, &title)
             .map_err(|e| Stop::failed(format!("the commit was refused: {e}")))?;
-        self.res.commit = Some(sha);
-        self.res.changed_lines = changed_lines(env, folder);
-        if let Some((path, branch)) = &self.wt {
-            self.res.worktree = Some(path.clone());
-            self.res.branch = Some(branch.clone());
+        if made.sha.is_none() {
+            self.notes
+                .push("the commit was made but its sha could not be read".to_string());
         }
+        self.notes.extend(made.note);
+        self.res.commit = made.sha;
+        self.res.changed_lines = changed_lines(env, folder, &wt);
+        self.res.worktree = Some(wt.path);
+        self.res.branch = Some(wt.branch);
         Ok(())
     }
 
     /// Removes the current worktree and its branch. A failure is logged, and the run goes on; the
     /// worktree is named in the result.
     fn discard_current(&mut self) {
-        let Some((path, branch)) = self.wt.take() else {
+        let Some(wt) = self.wt.take() else {
             return;
         };
-        if let Err(e) = worktree::discard(self.env(), self.repo, &path, &branch) {
-            self.note(&format!("discard failed for {}: {e}", path.display()));
-            self.leftovers.push(path);
+        if let Err(e) = worktree::discard(self.env(), self.repo, &wt.path, &wt.branch) {
+            self.note(&format!("discard failed for {}: {e}", wt.path.display()));
+            self.leftovers.push(wt.path);
         }
     }
 
@@ -857,6 +1167,8 @@ impl<'a, 'd> Run<'a, 'd> {
             Ok(()) => {
                 self.res.status = Status::Done;
                 self.res.reason = None;
+                // The finished job keeps its worktree: it is the result.
+                self.wt = None;
             }
             Err(stop) => {
                 self.res.status = stop.status;
@@ -868,17 +1180,19 @@ impl<'a, 'd> Run<'a, 'd> {
                 self.res.branch = None;
             }
         }
+        let mut more = std::mem::take(&mut self.notes);
         if !self.leftovers.is_empty() {
             let names: Vec<String> = self
                 .leftovers
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect();
-            let note = format!("worktree left behind: {}", names.join(", "));
-            self.res.reason = Some(match self.res.reason.take() {
-                Some(reason) => format!("{reason}; {note}"),
-                None => note,
-            });
+            more.push(format!("worktree left behind: {}", names.join(", ")));
+        }
+        if !more.is_empty() {
+            let mut parts: Vec<String> = self.res.reason.take().into_iter().collect();
+            parts.extend(more);
+            self.res.reason = Some(parts.join("; "));
         }
         let now = (self.deps.now)();
         self.res.secs = u64::try_from(now.saturating_sub(self.started)).unwrap_or(0);
@@ -890,7 +1204,9 @@ impl<'a, 'd> Run<'a, 'd> {
         if self.went_to_go {
             self.snapshot_go_usage(now);
         }
-        if self.res.attempts > 0 {
+        // A job that was interrupted says nothing about its model: no entry, so a Ctrl-C never
+        // lowers a pass rate.
+        if self.res.attempts > 0 && !self.interrupted {
             let outcome = match (self.res.status, self.retried) {
                 (Status::Done, false) => Outcome::FirstRun,
                 (Status::Done, true) => Outcome::AfterRetry,
@@ -917,15 +1233,13 @@ impl<'a, 'd> Run<'a, 'd> {
         }
         // `self.files` goes with `self`: the key helper, settings, MCP subset, wrapper and the
         // input copies are deleted here.
-        self.res
+        self.res.clone()
     }
 
     /// One line in `go-usage.jsonl`: the windows as the Go meter shows them now, and this job's
     /// tokens. Best effort, written for the report, never read to decide anything.
     fn snapshot_go_usage(&self, now: i64) {
-        // SWAP(Task 18): `http::Secret` becomes `keyfile::Secret`; pass `self.deps.key` as is.
-        let key = crate::http::Secret::new(self.deps.key.expose());
-        let Ok(usage) = go_usage(self.deps.http, &key) else {
+        let Ok(usage) = go_usage(self.deps.http, self.deps.key) else {
             return;
         };
         let count = |n: u64| Value::Int(Int::Small(i64::try_from(n).unwrap_or(i64::MAX)));
@@ -960,6 +1274,16 @@ impl<'a, 'd> Run<'a, 'd> {
     }
 }
 
+/// A worker that panics the run (or any bug in it) must not leave its worktree and branch: a job
+/// that did not finish keeps neither. A finished job has cleared `wt` already.
+impl Drop for Run<'_, '_> {
+    fn drop(&mut self) {
+        // A worker that panicked the run may have left a test container that mounts the folder.
+        self.kill_test_containers();
+        self.discard_current();
+    }
+}
+
 /// One line, with no space after `,` or `:`.
 const ONE_LINE: DumpOpts = DumpOpts {
     item_sep: ",",
@@ -976,6 +1300,52 @@ fn percent(p: Option<f64>) -> Value {
         Some(p) if p.is_finite() => Value::Float(p),
         _ => Value::Null,
     }
+}
+
+/// Is the ISO-8601 time `a` before `b`? A time that does not parse is never earlier.
+fn is_earlier(a: &str, b: &str) -> bool {
+    match (iso_epoch(a), iso_epoch(b)) {
+        (Some(a), Some(b)) => a < b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Epoch seconds of `YYYY-MM-DDTHH:MM[:SS[.fraction]][Z|+HH[:MM]|-HH[:MM]]`; no zone is UTC.
+fn iso_epoch(text: &str) -> Option<i64> {
+    let num = |s: &str| s.parse::<i64>().ok();
+    let (date, time) = text.split_once('T')?;
+    let mut d = date.split('-');
+    let (y, m, day) = (num(d.next()?)?, num(d.next()?)?, num(d.next()?)?);
+    let zone_at = time.find(['Z', '+', '-']).unwrap_or(time.len());
+    let (clock, zone) = time.split_at(zone_at);
+    let mut c = clock.split(':');
+    let hour = num(c.next()?)?;
+    let minute = num(c.next()?)?;
+    let second = c
+        .next()
+        .and_then(|s| num(s.split('.').next()?))
+        .unwrap_or(0);
+    let offset = match zone.chars().next() {
+        Some(sign @ ('+' | '-')) => {
+            let digits: String = zone[1..].chars().filter(char::is_ascii_digit).collect();
+            let (h, mi) = (
+                num(digits.get(..2)?)?,
+                num(digits.get(2..4).unwrap_or("0"))?,
+            );
+            let secs = h * 3600 + mi * 60;
+            if sign == '+' { secs } else { -secs }
+        }
+        _ => 0,
+    };
+    // Days from the civil date (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 /// The word a failed connection is marked with.
@@ -1009,9 +1379,24 @@ fn one_line(text: &str, max: usize) -> String {
         .collect()
 }
 
-/// The lines added and removed by the last commit, from `git diff --numstat HEAD~1`.
-fn changed_lines(env: &Env, folder: &Path) -> Option<u64> {
-    let out = TimedGit::default().run(env, folder, &["diff", "--numstat", "HEAD~1"])?;
+/// The lines added and removed since the commit the branch was cut from, from
+/// `git diff --numstat <base> HEAD` on the worktree's own git directory (never the folder's
+/// `.git` file), with no hooks and no external diff or text conversion.
+fn changed_lines(env: &Env, folder: &Path, wt: &Worktree) -> Option<u64> {
+    let git_dir = wt.git_dir.to_str()?;
+    let mut args: Vec<&str> = SAFE_CONFIG.to_vec();
+    args.extend([
+        "--git-dir",
+        git_dir,
+        "diff",
+        "--numstat",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        &wt.base_sha,
+        "HEAD",
+    ]);
+    let out = TimedGit::default().run(&git_env(env), folder, &args)?;
     if out.code != 0 {
         return None;
     }

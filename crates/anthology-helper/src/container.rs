@@ -8,7 +8,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,9 @@ const KEEP_BYTES: usize = 4 * TAIL_CHARS;
 
 /// How long `docker rm -f` of a stalled container may take.
 const REMOVE_TIME: Duration = Duration::from_secs(30);
+
+/// How often a run that can be cancelled looks at its flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What to run: a shell command, in this image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,16 +46,16 @@ pub struct TestOutcome {
 pub trait TestRunner {
     fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome;
 
-    /// [`run`](TestRunner::run), and a run that lasts longer than `wall` in all, whatever it
-    /// prints, is stopped and comes back `stalled`. The cap is a safety stop for a test that
-    /// loops while it still prints, not a budget. A runner that cannot stop its test keeps this
-    /// default, which has no cap.
-    fn run_capped(
+    /// [`run`](TestRunner::run), and a run is stopped (its container removed) soon after `cancel`
+    /// is set. It then comes back as not passed and not stalled. The stall timer is unchanged and
+    /// no other time limit is added. A runner that cannot be stopped keeps this default, which
+    /// waits for the run to end.
+    fn run_cancellable(
         &self,
         folder: &Path,
         spec: &TestSpec,
         stall: Duration,
-        _wall: Duration,
+        _cancel: &AtomicBool,
     ) -> TestOutcome {
         self.run(folder, spec, stall)
     }
@@ -91,6 +94,35 @@ pub fn test_args(folder: &Path, spec: &TestSpec, uid: u32, gid: u32, name: &str)
     .into()
 }
 
+/// Refuses what would change the meaning of the `docker run` line: an image that starts with `-`
+/// (it would be read as an option), a folder whose name holds `:` or `,` (the `-v` value would be
+/// read as another mount or option), and a job folder owned by root (the container would run as
+/// root).
+pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), String> {
+    if spec.image.is_empty() || spec.image.starts_with('-') {
+        return Err("refused: the image name is empty or starts with -".to_string());
+    }
+    let Some(folder) = folder.to_str() else {
+        return Err("refused: the job folder is not valid UTF-8".to_string());
+    };
+    if folder.contains([':', ',']) {
+        return Err("refused: the job folder name holds : or ,".to_string());
+    }
+    if uid == 0 {
+        return Err("refused: the job folder is owned by root".to_string());
+    }
+    Ok(())
+}
+
+/// Refuses a job folder whose group is root's: the container would run with group 0. The user
+/// check is in [`check_inputs`].
+pub fn check_gid(gid: u32) -> Result<(), String> {
+    if gid == 0 {
+        return Err("refused: the job folder belongs to the root group".to_string());
+    }
+    Ok(())
+}
+
 /// The real Docker. `env` is the whole environment `docker` gets.
 #[derive(Clone, Debug)]
 pub struct DockerTests {
@@ -103,25 +135,25 @@ impl TestRunner for DockerTests {
         self.run_for(folder, spec, stall, None)
     }
 
-    fn run_capped(
+    fn run_cancellable(
         &self,
         folder: &Path,
         spec: &TestSpec,
         stall: Duration,
-        wall: Duration,
+        cancel: &AtomicBool,
     ) -> TestOutcome {
-        self.run_for(folder, spec, stall, Some(wall))
+        self.run_for(folder, spec, stall, Some(cancel))
     }
 }
 
 impl DockerTests {
-    /// One run: stopped after `stall` of silence and, when `wall` is given, after `wall` in all.
+    /// One run: stopped after `stall` of silence and, when `cancel` is given, soon after it is set.
     fn run_for(
         &self,
         folder: &Path,
         spec: &TestSpec,
         stall: Duration,
-        wall: Option<Duration>,
+        cancel: Option<&AtomicBool>,
     ) -> TestOutcome {
         let failed = |why: String| TestOutcome {
             passed: false,
@@ -135,6 +167,11 @@ impl DockerTests {
         let Ok(meta) = folder.metadata() else {
             return failed("the job folder cannot be read".to_string());
         };
+        if let Err(why) =
+            check_inputs(&folder, spec, meta.uid()).and_then(|()| check_gid(meta.gid()))
+        {
+            return failed(why);
+        }
         let name = container_name();
         let args = test_args(&folder, spec, meta.uid(), meta.gid(), &name);
 
@@ -173,28 +210,36 @@ impl DockerTests {
 
         let mut kept: Vec<u8> = Vec::new();
         let mut stalled = false;
-        let deadline = wall.and_then(|w| Instant::now().checked_add(w));
+        let mut cancelled = false;
+        let mut last_output = Instant::now();
         loop {
-            // Output that keeps coming never times out on its own: the wall is checked each turn.
-            let wait = deadline.map_or(stall, |d| {
-                stall.min(d.saturating_duration_since(Instant::now()))
-            });
-            let got = if wait.is_zero() {
-                Err(RecvTimeoutError::Timeout)
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                cancelled = true;
+                // The child is not reaped yet, so its group id is still its own.
+                sys::kill_group(child.id());
+                break;
+            }
+            // With a cancel flag the wait is cut into short turns, so the flag is seen; the stall
+            // time is still counted from the last output.
+            let left = stall.saturating_sub(last_output.elapsed());
+            let wait = if cancel.is_some() {
+                left.min(CANCEL_POLL)
             } else {
-                rx.recv_timeout(wait)
+                left
             };
-            match got {
+            match rx.recv_timeout(wait) {
                 Ok(chunk) => {
+                    last_output = Instant::now();
                     kept.extend_from_slice(&chunk);
                     if kept.len() > 2 * KEEP_BYTES {
                         kept.drain(..kept.len() - KEEP_BYTES);
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if last_output.elapsed() < stall => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    // Silent for the stall time, or past the wall. A child that already ended
-                    // only left a process behind that holds the pipe: that is no stall.
+                    // Silent for the stall time. A child that already ended only left a process
+                    // behind that holds the pipe: that is no stall.
                     stalled = !sys::exited(child.id()).unwrap_or(false);
                     // The child is not reaped yet, so its group id is still its own.
                     sys::kill_group(child.id());
@@ -203,11 +248,11 @@ impl DockerTests {
             }
         }
         let status = child.wait();
-        if stalled {
+        if stalled || cancelled {
             self.remove(&name);
         }
         TestOutcome {
-            passed: !stalled && status.is_ok_and(|s| s.success()),
+            passed: !stalled && !cancelled && status.is_ok_and(|s| s.success()),
             stalled,
             tail: last_chars(&kept),
         }

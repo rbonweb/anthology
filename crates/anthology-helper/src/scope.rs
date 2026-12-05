@@ -17,7 +17,13 @@ use anthology_core::git::{Git, TimedGit};
 /// How much of a file is probed for a NUL byte.
 const TEXT_PROBE: u64 = 8 * 1024;
 
-/// Folder names that are protected wherever they appear in a path.
+/// Does `name`, with its letter case folded, equal `lower` (a lower-case name)? File systems on
+/// macOS and Windows fold case, so `.GitHub` is `.github` there.
+fn is_named(name: &str, lower: &str) -> bool {
+    name.to_lowercase() == lower
+}
+
+/// Folder names (lower case) that are protected wherever they appear in a path.
 const PROTECTED_DIRS: [&str; 10] = [
     ".git",
     ".claude",
@@ -31,13 +37,14 @@ const PROTECTED_DIRS: [&str; 10] = [
     ".devcontainer",
 ];
 
-/// File names that are protected wherever they appear; `.env` and `.env.*` are matched apart.
+/// File names (lower case) that are protected wherever they appear; `.env` and `.env.*` are
+/// matched apart.
 const PROTECTED_FILES: [&str; 10] = [
     ".gitlab-ci.yml",
     ".pre-commit-config.yaml",
     ".travis.yml",
     "azure-pipelines.yml",
-    "Jenkinsfile",
+    "jenkinsfile",
     ".mcp.json",
     ".envrc",
     ".gitmodules",
@@ -45,7 +52,7 @@ const PROTECTED_FILES: [&str; 10] = [
     "package.json",
 ];
 
-/// Path components that mark a test folder.
+/// Path components (lower case) that mark a test folder.
 const TEST_DIRS: [&str; 6] = ["test", "tests", "__tests__", "spec", "specs", "testdata"];
 
 /// A name in quotes, with control characters, quotes and backslashes escaped and a long one cut.
@@ -86,7 +93,7 @@ fn normalize(item: &str) -> Result<String, String> {
         match part {
             "" | "." => {}
             ".." => return Err(format!("scope entry {} climbs out with ..", show(item))),
-            p if p.eq_ignore_ascii_case(".git") => {
+            p if is_named(p, ".git") => {
                 return Err(format!("scope entry {} reaches into .git", show(item)));
             }
             p => parts.push(p),
@@ -133,12 +140,15 @@ impl Scope {
 /// One path the working tree differs in from the last commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
+    /// Repo-relative, as git prints it. A nested repository ends in `/`.
     pub path: String,
     pub untracked: bool,
+    /// The path is a symlink on disk now (a type change to a link included).
+    pub link: bool,
 }
 
 /// The changes in `folder`, from `git status` (staged, unstaged, deleted and untracked files; a
-/// rename is a delete and an add).
+/// rename is a delete and an add), each marked when it is a link.
 pub fn changes(env: &Env, folder: &Path) -> Result<Vec<Change>, String> {
     let out = TimedGit::default()
         .run(
@@ -158,7 +168,9 @@ pub fn changes(env: &Env, folder: &Path) -> Result<Vec<Change>, String> {
         let line = stderr.lines().next().unwrap_or("");
         return Err(format!("git status failed ({}): {}", out.code, show(line)));
     }
-    parse_porcelain(&out.stdout)
+    let mut found = parse_porcelain(&out.stdout)?;
+    mark_links(folder, &mut found);
+    Ok(found)
 }
 
 /// The records of `status --porcelain=v1 -z`: `XY`, a space, the path, a NUL.
@@ -175,9 +187,18 @@ fn parse_porcelain(raw: &[u8]) -> Result<Vec<Change>, String> {
         found.push(Change {
             path: path.to_string(),
             untracked: status == b"??",
+            link: false,
         });
     }
     Ok(found)
+}
+
+/// Marks each change whose path is a symlink on disk now (a deleted path is none).
+fn mark_links(folder: &Path, found: &mut [Change]) {
+    for change in found {
+        change.link = std::fs::symlink_metadata(folder.join(&change.path))
+            .is_ok_and(|m| m.file_type().is_symlink());
+    }
 }
 
 /// A change that breaks the rules of the job.
@@ -191,6 +212,12 @@ pub enum Violation {
     TestEdited(String),
     /// A new file appeared outside the scope.
     Stray(String),
+    /// The path is a symlink, whatever it points at: a link can reach a protected file or
+    /// anything outside the scope.
+    Link(String),
+    /// The path is a folder git shows as one record because it holds its own repository; its
+    /// files would never be committed with this one.
+    Nested(String),
 }
 
 impl fmt::Display for Violation {
@@ -210,13 +237,22 @@ impl fmt::Display for Violation {
                 )
             }
             Violation::Stray(p) => write!(f, "created a file outside the scope: {}", show(p)),
+            Violation::Link(p) => {
+                write!(f, "made a symbolic link, which a job may not: {}", show(p))
+            }
+            Violation::Nested(p) => write!(
+                f,
+                "made a nested git repository, which a job may not: {}",
+                show(p)
+            ),
         }
     }
 }
 
 /// Every change that breaks a rule, in the order given. Each change reports at most one
-/// violation: protected first, then outside the scope, then a test edit. Writing tests does not
-/// widen the scope.
+/// violation: protected first, then a link, then a nested repository, then outside the scope,
+/// then a test edit. A link and a nested repository are refused whatever the scope names, and
+/// writing tests does not widen the scope.
 pub fn check(changes: &[Change], scope: &Scope, writes_tests: bool) -> Vec<Violation> {
     changes
         .iter()
@@ -226,9 +262,15 @@ pub fn check(changes: &[Change], scope: &Scope, writes_tests: bool) -> Vec<Viola
 
 fn violation(change: &Change, scope: &Scope, writes_tests: bool) -> Option<Violation> {
     let path = change.path.as_str();
-    let in_git = components(path).any(|c| c.eq_ignore_ascii_case(".git"));
+    let in_git = components(path).any(|c| is_named(c, ".git"));
     if in_git || (is_protected(path) && !scope.names_exactly(path)) {
         return Some(Violation::Protected(path.to_string()));
+    }
+    if change.link {
+        return Some(Violation::Link(path.to_string()));
+    }
+    if path.ends_with('/') {
+        return Some(Violation::Nested(path.to_string()));
     }
     if !scope.contains(path) {
         let path = path.to_string();
@@ -248,24 +290,23 @@ pub fn is_protected(path: &str) -> bool {
     let Some(last) = components(path).last() else {
         return false;
     };
-    let in_folder =
-        components(path).any(|c| PROTECTED_DIRS.iter().any(|d| c.eq_ignore_ascii_case(d)));
+    let in_folder = components(path).any(|c| PROTECTED_DIRS.iter().any(|d| is_named(c, d)));
     let env_name = {
-        let lower = last.to_ascii_lowercase();
+        let lower = last.to_lowercase();
         lower == ".env" || lower.starts_with(".env.")
     };
-    in_folder || env_name || PROTECTED_FILES.iter().any(|f| last.eq_ignore_ascii_case(f))
+    in_folder || env_name || PROTECTED_FILES.iter().any(|f| is_named(last, f))
 }
 
 /// Is this a test file or in a test folder? A component `test`, `tests`, `__tests__`, `spec`,
 /// `specs` or `testdata`; or a file `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `*_spec.*` or
 /// `conftest.py`.
 pub fn is_test_path(path: &str) -> bool {
-    let in_folder = components(path).any(|c| TEST_DIRS.iter().any(|d| c.eq_ignore_ascii_case(d)));
+    let in_folder = components(path).any(|c| TEST_DIRS.iter().any(|d| is_named(c, d)));
     let Some(last) = components(path).last() else {
         return false;
     };
-    let name = last.to_ascii_lowercase();
+    let name = last.to_lowercase();
     in_folder
         || name.starts_with("test_")
         || name.contains("_test.")
@@ -276,19 +317,32 @@ pub fn is_test_path(path: &str) -> bool {
 }
 
 /// The bytes of the regular files under the scope that hold no NUL in their first 8 KiB: the text
-/// a reviewer would read. Links are not followed and not counted; an entry that does not exist
-/// counts for nothing. It stops once the total passes `cap` and returns a value above `cap`; a
-/// total at or under `cap` is exact.
+/// a reviewer would read. Links are not followed and not counted, and an entry behind a linked
+/// folder is skipped; an entry that does not exist counts for nothing. It stops once the total
+/// passes `cap` and returns a value above `cap`; a total at or under `cap` is exact.
 pub fn text_size(folder: &Path, scope: &Scope, cap: u64) -> Result<u64, String> {
     let mut total = 0;
     let mut seen = BTreeSet::new();
     for entry in scope.entries() {
+        if behind_link(folder, entry) {
+            continue;
+        }
         walk(&folder.join(entry), cap, &mut total, &mut seen)?;
         if total > cap {
             break;
         }
     }
     Ok(total)
+}
+
+/// Is any part of `entry`, taken from `folder` down, a symlink? Reading through one would leave
+/// the folder.
+fn behind_link(folder: &Path, entry: &str) -> bool {
+    let mut path = folder.to_path_buf();
+    entry.split('/').any(|part| {
+        path.push(part);
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+    })
 }
 
 fn walk(
@@ -304,7 +358,7 @@ fn walk(
     };
     if meta.is_file() {
         if seen.insert(path.to_path_buf()) && holds_text(path)? {
-            *total += meta.len();
+            *total = total.saturating_add(meta.len());
         }
     } else if meta.is_dir() {
         let mut names = Vec::new();

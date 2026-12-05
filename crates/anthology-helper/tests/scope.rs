@@ -20,6 +20,7 @@ fn tracked(path: &str) -> Change {
     Change {
         path: path.to_string(),
         untracked: false,
+        link: false,
     }
 }
 
@@ -27,7 +28,47 @@ fn untracked(path: &str) -> Change {
     Change {
         path: path.to_string(),
         untracked: true,
+        link: false,
     }
+}
+
+fn link(path: &str) -> Change {
+    Change {
+        path: path.to_string(),
+        untracked: true,
+        link: true,
+    }
+}
+
+#[test]
+fn a_link_in_a_change_is_refused_whatever_the_scope() {
+    let scope = scope_of(&["src/", "docs/a.md"]);
+    assert_eq!(
+        check(&[link("src/ci"), link("docs/a.md")], &scope, true),
+        vec![
+            Violation::Link("src/ci".to_string()),
+            Violation::Link("docs/a.md".to_string()),
+        ]
+    );
+    // A tracked path that became a link (a type change) counts too.
+    let retyped = Change {
+        path: "src/a.rs".to_string(),
+        untracked: false,
+        link: true,
+    };
+    assert_eq!(
+        check(&[retyped], &scope, true),
+        vec![Violation::Link("src/a.rs".to_string())]
+    );
+}
+
+#[test]
+fn a_nested_repo_is_refused_whatever_the_scope() {
+    let scope = scope_of(&["src/"]);
+    assert_eq!(
+        check(&[untracked("src/nested/")], &scope, true),
+        vec![Violation::Nested("src/nested/".to_string())]
+    );
 }
 
 #[test]
@@ -161,6 +202,14 @@ fn the_protected_list_matches_the_brief() {
         "pkg/package.json",
         "sub/.github/x.yml",
         ".GitHub/x.yml",
+        "package.JSON",
+        "sub/Package.Json",
+        ".ENV",
+        "a/.ENV.Local",
+        ".ENVRC",
+        "JENKINSFILE",
+        ".Git/config",
+        "AZURE-PIPELINES.YML",
     ] {
         assert!(is_protected(path), "{path}");
     }
@@ -214,6 +263,10 @@ fn the_test_path_list_matches_the_brief() {
         "src/specs/a.rb",
         "testdata/x.json",
         "a/Tests/b.cs",
+        "src/TEST_a.py",
+        "src/A_Test.go",
+        "src/CONFTEST.PY",
+        "src/__TESTS__/a.js",
         "test_a.py",
         "src/a_test.go",
         "src/a.test.ts",
@@ -250,6 +303,8 @@ fn violations_print_a_quoted_cut_path() {
     let long = Violation::Stray("x".repeat(200)).to_string();
     assert!(long.len() < 140, "{} bytes", long.len());
     for v in [
+        Violation::Link("p".to_string()),
+        Violation::Nested("p".to_string()),
         Violation::Outside("p".to_string()),
         Violation::Protected("p".to_string()),
         Violation::TestEdited("p".to_string()),
@@ -295,6 +350,19 @@ fn text_size_counts_text_and_stops_at_the_cap() {
     assert_eq!(text_size(many.path(), &scope, 400), Ok(400));
     let capped = text_size(many.path(), &scope, 150).expect("size");
     assert!(capped > 150 && capped < 400, "{capped}");
+}
+
+#[test]
+fn text_size_skips_an_entry_behind_a_linked_folder() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    write(root, "elsewhere/sub/x.txt", &[b'x'; 50]);
+    write(root, "real/sub/y.txt", &[b'y'; 7]);
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("link")).expect("link");
+    let behind = scope_of(&["link/sub"]);
+    assert_eq!(text_size(root, &behind, u64::MAX), Ok(0));
+    let mixed = scope_of(&["link/sub/x.txt", "real/sub"]);
+    assert_eq!(text_size(root, &mixed, u64::MAX), Ok(7));
 }
 
 #[test]
@@ -387,6 +455,69 @@ fn changes_reads_porcelain_with_spaces_in_names() {
             ("q\"uote.txt", true),
             ("renamed to.txt", false),
             ("renamed-from.txt", false),
+        ]
+    );
+}
+
+#[test]
+fn links_and_nested_repos_in_real_git_are_violations() {
+    let home = tempfile::tempdir().expect("home");
+    let Some(env) = real_git_env(home.path()) else {
+        eprintln!("skipped: no git on PATH");
+        return;
+    };
+    let repo = tempfile::tempdir().expect("repo");
+    let root = repo.path();
+    git(&env, root, &["init", "-q"]);
+    write(root, "src/a.rs", b"fn a() {}\n");
+    write(root, "src/t.txt", b"text\n");
+    git(&env, root, &["add", "-A"]);
+    git(
+        &env,
+        root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    );
+    // A link into a protected folder, a link to a system file, a tracked file that becomes a
+    // link, and a nested repository.
+    std::os::unix::fs::symlink("../.github", root.join("src/ci")).expect("ci link");
+    std::os::unix::fs::symlink("/etc/passwd", root.join("src/pw")).expect("pw link");
+    std::fs::remove_file(root.join("src/t.txt")).expect("rm");
+    std::os::unix::fs::symlink("a.rs", root.join("src/t.txt")).expect("retype");
+    write(root, "src/nested/file.txt", b"inner\n");
+    git(&env, &root.join("src/nested"), &["init", "-q"]);
+    write(root, "src/plain.rs", b"fn p() {}\n");
+
+    // Git lists tracked changes before untracked ones.
+    let mut found = changes(&env, root).expect("changes");
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    let flags: Vec<(&str, bool)> = found.iter().map(|c| (c.path.as_str(), c.link)).collect();
+    assert_eq!(
+        flags,
+        vec![
+            ("src/ci", true),
+            ("src/nested/", false),
+            ("src/plain.rs", false),
+            ("src/pw", true),
+            ("src/t.txt", true),
+        ]
+    );
+    let scope = scope_of(&["src/"]);
+    assert_eq!(
+        check(&found, &scope, false),
+        vec![
+            Violation::Link("src/ci".to_string()),
+            Violation::Nested("src/nested/".to_string()),
+            Violation::Link("src/pw".to_string()),
+            Violation::Link("src/t.txt".to_string()),
         ]
     );
 }
