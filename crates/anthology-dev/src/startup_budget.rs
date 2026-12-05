@@ -28,20 +28,21 @@ pub const SUPERPOWERS: &str = "plugins/anthology-superpowers";
 
 /// Startup budget in bytes, per agent (plan GC-13, verbatim): the size measured when the roster
 /// landed, times 1.15, rounded up. Growth fails the roster test on purpose.
-pub const BUDGET: [(&str, u64); 13] = [
+pub const BUDGET: [(&str, u64); 14] = [
     ("researcher", 59014), // measured 51316 after audit B (synthesize-research always, the rest on demand; was 80894): always + largest conditional (journey-mapping)
-    ("architect", 24789), // measured 20532, +126 atl rule, +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M)
-    ("implementer", 27601), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28); +551 audit B; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
-    ("debugger", 23774), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N)
+    ("architect", 25134), // measured 20532, +126 atl rule, +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M); +345 skill discovery sentence (attachable skills, 2026-12-04)
+    ("implementer", 27946), // measured 23096 (karpathy-guidelines); 26601 with the Docker cache rule (owner, 2026-11-28); +86 US English line (owner, 2026-11-28); +551 audit B; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
+    ("debugger", 24119), // measured 19275 (karpathy-guidelines), +126 atl rule, +393 credential path rule (owner, 2026-11-28), +88 Docker cache rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
     ("reviewer", 37538), // measured 32641: always + largest conditional (copy-editing), copy plan 2026-11-28
     ("scout", 8442), // measured 5168, +1143 Shell, +71 wait and memory rules, +126 atl, +393 credential path rule (owner, 2026-11-28), +86 US English line (owner, 2026-11-28); +551 audit B; +128 still-running wait line (audit 2 M)
     ("docs-writer", 56465), // measured 49100 after audit B (documentation always, the rest on demand; was 102158): always + largest conditional (ux-microcopy)
     ("ui-designer", 72886), // measured 63379 after audit B (frontend-design and avoid-ai-design always; was 157615): always + largest conditional (ux-microcopy)
-    ("ui-reviewer", 66537), // measured 57379; +551 audit B
+    ("ui-reviewer", 66882), // measured 57379; +551 audit B; +345 skill discovery sentence (attachable skills, 2026-12-04)
     ("product-planner", 63990), // measured 55643 after audit B (write-spec always; was 126918): always + largest conditional (humanizer)
     ("marketer", 72817), // measured 63319 after audit B (product-marketing always; was 96338): always + largest conditional (ai-seo)
     ("blog-writer", 73948), // measured 64302 after audit B (blog-write always; was 96174): always + largest conditional (humanizer)
     ("ops", 10708),         // measured 9311 (caveman only), new agent, audit 2 task N
+    ("specialist", 32619), // measured 28364: the implementer's Startup and preloads plus the specialist rules (attachable skills, 2026-12-04)
 ];
 
 /// What follows the closing backtick of the last path on a conditional Startup line.

@@ -1,0 +1,1 @@
+- Add: `"agents"` in an approved repo's `.claude/anthology.json` chooses Anthology's agents (default), the project's own, or one per job; session start shows the choice.
