@@ -11,3 +11,7 @@
 
 pub mod config;
 pub mod pairing;
+pub mod record;
+pub mod spend;
+pub mod status;
+pub mod store;
