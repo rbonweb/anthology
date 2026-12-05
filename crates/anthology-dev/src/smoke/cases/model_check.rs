@@ -26,8 +26,12 @@ pub fn run(ctx: &Ctx) -> Res<Outcome> {
     for (agent, family) in &roster {
         let tmp = scratch()?;
         let repo = ctx.make_repo(&tmp)?;
+        // The routing guide tells the lead to pass `model` per task (haiku for a small job such as
+        // this one), and a `model` parameter beats the agent's frontmatter. This smoke checks the
+        // frontmatter, so the prompt forbids the parameter.
         let prompt = format!(
-            "Use the Agent tool to run the anthology:{agent} agent with the prompt 'Reply OK.' and quote its reply."
+            "Use the Agent tool to run the anthology:{agent} agent with the prompt 'Reply OK.' and quote its reply. \
+Do not pass a model parameter: the agent runs on its own model."
         );
         // Never the agent's own model.
         let other = if family == "haiku" { "sonnet" } else { "haiku" };
