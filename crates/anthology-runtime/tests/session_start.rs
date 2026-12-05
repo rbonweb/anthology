@@ -3035,7 +3035,10 @@ mod guide_test {
         // ops hand-off line (owner, 2026-12-05); the guide was 5349 with them.
         // 5400: the 1-2 file fresh-Haiku fix round and the Sonnet final review (review round 3,
         // 2026-12-05); the guide is 5389 with them.
-        assert!(text.chars().count() <= 5400);
+        // 5587: the scout and researcher rows split by job, the pick-by-job line, the Opus line,
+        // the rounds 1-3 qualifier on the fix round and the Long run line as it was (lead,
+        // 2026-12-05); the guide is 5587 with them.
+        assert!(text.chars().count() <= 5587);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3086,10 +3089,13 @@ mod guide_test {
         for needle in [
             "Models: pass `model` per task, never the agent's own.\n",
             "\nHaiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.",
-            "\nHaiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.\n",
+            "\nHaiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round in rounds 1-3 (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.\n",
             "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.\n",
             "\nSonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.\n",
-            "\nResearch, architecture, planning, final review: Sonnet; Opus only when the problem or branch is large or open.\n",
+            "\nResearch, architecture, planning, final review: Sonnet. No agent defaults to Opus, which is the lead's: pass `opus` only when the problem or branch is large or open.\n",
+            // Pick by the job, not the word (lead, 2026-12-05): "research" often means look.
+            "\nfind, check, read, fetch a known page|anthology:scout\nanalysis, audits, comparing options|anthology:researcher\n",
+            "\nPick the agent by the job, not the user's word: \"research\" often means look.\n",
             "Haiku briefs: self-contained, \"run a real check before reporting done\", never low effort, under 100K context.",
             "Hand merges, CI watching and bumps to `anthology:ops`, not the lead.",
         ] {

@@ -1,0 +1,1 @@
+- Change: the no-subagents clauses in the implementer, task-reviewer, re-review and code-reviewer prompts and in `subagent-driven-development` now say never to dispatch a reviewer or an implementer; a Haiku lookup or test-run helper is allowed.

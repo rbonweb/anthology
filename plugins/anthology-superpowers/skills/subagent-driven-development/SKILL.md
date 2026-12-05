@@ -229,12 +229,12 @@ and fix-round diffs need it.
   later dispatches — a real session's dispatch hit 42k chars of which 99%
   was pasted history. A fresh subagent needs its task, the interfaces it
   touches, and the global constraints. Nothing else.
-- The dispatch carries the no-subagents contract (it is in the
-  implementer template): the implementer never dispatches subagents —
-  not helpers, and never a reviewer. Review arrives from you, after the
-  report. In real sessions, every reviewer a worker spawned duplicated
-  the task review the controller dispatched anyway — a full extra
-  review seat per task.
+- The dispatch carries the helper contract (it is in the implementer
+  template): the implementer never dispatches a reviewer or an
+  implementer; Haiku lookup and test-run helpers are allowed. Review
+  arrives from you, after the report. In real sessions, every reviewer a
+  worker spawned duplicated the task review the controller dispatched
+  anyway — a full extra review seat per task.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
 - Record the implementer's agent identity from the dispatch result — a
