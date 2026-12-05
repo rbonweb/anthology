@@ -1,5 +1,6 @@
-//! The helper's record of finished jobs, in `<ah>/helper/record.json`: the last [`KEEP`] per
-//! model and mode. The pass bars and the offers read it.
+//! The helper's record of finished jobs, in `<ah>/helper/record.json`: at most [`KEEP`] per model
+//! and mode, the last [`KEEP`] runs that ran the model first (see [`ran_model`]); what room is
+//! left goes to the newest jobs that did not run it. The pass bars and the offers read it.
 //!
 //! The file is `{"entries": [<entry>, ...]}`, oldest first. An entry that does not parse is
 //! dropped the next time the file is written.
@@ -12,6 +13,7 @@ use anthology_pycompat::json::{Int, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::config::{Mode, helper_dir};
+use crate::result::Status;
 use crate::store;
 pub use crate::store::Tokens;
 
@@ -154,23 +156,39 @@ fn entries_of(root: &Value) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
-/// Keeps the newest [`KEEP`] entries of each `(model, mode)`, in their order.
-fn trim(entries: Vec<Entry>) -> Vec<Entry> {
-    let mut seen: HashMap<(String, Mode), usize> = HashMap::new();
-    let mut kept: Vec<Entry> = entries
-        .into_iter()
-        .rev()
-        .filter(|e| {
-            let n = seen.entry((e.model.clone(), e.mode)).or_insert(0);
-            *n += 1;
-            *n <= KEEP
-        })
-        .collect();
-    kept.reverse();
-    kept
+/// Whether the job ran the model: its status is `done` or `failed`. A `quota` or `unavailable`
+/// job started an engine but never reached the model, so it says nothing of the model's quality.
+pub fn ran_model(e: &Entry) -> bool {
+    e.status == Status::Done.name() || e.status == Status::Failed.name()
 }
 
-/// Adds an entry, then keeps the last [`KEEP`] per `(model, mode)`, under the store's lock.
+/// Per `(model, mode)`, keeps the newest [`KEEP`] entries that ran the model, then fills what is
+/// left of [`KEEP`] with the newest others; the order is kept. A week on quota thus never pushes
+/// the real runs out.
+fn trim(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut groups: HashMap<(String, Mode), (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let (ran, other) = groups.entry((e.model.clone(), e.mode)).or_default();
+        let list = if ran_model(e) { ran } else { other };
+        list.push(i);
+    }
+    let mut keep = vec![false; entries.len()];
+    for (ran, other) in groups.values() {
+        let ran = &ran[ran.len().saturating_sub(KEEP)..];
+        let room = KEEP - ran.len();
+        let other = &other[other.len().saturating_sub(room)..];
+        for &i in ran.iter().chain(other) {
+            keep[i] = true;
+        }
+    }
+    entries
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(e, k)| k.then_some(e))
+        .collect()
+}
+
+/// Adds an entry, then trims the record (see [`trim`]), under the store's lock.
 pub fn append(env: &Env, e: &Entry) -> Result<(), String> {
     store::update_json(&path(env), |root| {
         let mut entries = entries_of(root);

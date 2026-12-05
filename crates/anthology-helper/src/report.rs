@@ -10,9 +10,10 @@
 //!   jobs per model and mode, whatever the period.
 //! - Spend is what the spend store holds, whole months. A Console job with no cost (the engine did
 //!   not report one) is counted in `unknown_cost_jobs` and never added as 0.
-//! - Go has no price: its tokens come from the usage log, and the points are the change of the
-//!   monthly meter between the first and the last reading of the period. The cost in a Go job's
-//!   result is not read.
+//! - Go has no price: its tokens come from the usage log, and the points are what the monthly
+//!   meter rose by across the readings of the period. A drop between two readings is the meter's
+//!   monthly reset: the new reading counts as use since the reset. The cost in a Go job's result
+//!   is not read.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ use anthology_pycompat::json::{self, DumpOpts, Int, Map, Value};
 use crate::config::{Mode, helper_dir};
 use crate::pairing::is_claude;
 use crate::record::{self, Entry, KEEP, Outcome};
+use crate::result::Status;
 use crate::spend;
 use crate::store::Tokens;
 
@@ -40,7 +42,7 @@ const OFFER_JOBS: u64 = 20;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub days: u32,
-    /// Every job of the period by its result status.
+    /// Every job of the period that started a worker, by its result status.
     pub jobs_by_status: BTreeMap<String, u64>,
     pub models: Vec<ModelLine>,
     /// `(connection, month, usd)` for each month the period touches, ordered by connection and
@@ -50,8 +52,8 @@ pub struct Report {
     pub unknown_cost_jobs: u64,
     /// Go tokens of the period by model.
     pub go_tokens: BTreeMap<String, Tokens>,
-    /// The last monthly meter figure minus the first of the period; `None` with fewer than two
-    /// figures.
+    /// How far the monthly meter rose in the period, resets counted (see the module note), to one
+    /// decimal; `None` with fewer than two figures.
     pub go_monthly_points: Option<f64>,
     /// Jobs of the period by repo hash.
     pub by_repo: BTreeMap<String, u64>,
@@ -83,9 +85,10 @@ fn bar_percent(model: &str) -> u64 {
     }
 }
 
-/// Whether the job ran the model. A `quota` or `unavailable` job did not.
+/// Whether the job ran the model (`done` or `failed`; a `quota` or `unavailable` job did not) and
+/// names it.
 fn ran_model(e: &Entry) -> bool {
-    matches!(e.status.as_str(), "done" | "failed") && !e.model.is_empty()
+    record::ran_model(e) && !e.model.is_empty()
 }
 
 fn model_lines(all: &[Entry]) -> Vec<ModelLine> {
@@ -100,7 +103,7 @@ fn model_lines(all: &[Entry]) -> Vec<ModelLine> {
             let n = last.len() as u64;
             let first = last
                 .iter()
-                .filter(|e| e.outcome == Outcome::FirstRun && e.status == "done")
+                .filter(|e| e.outcome == Outcome::FirstRun && e.status == Status::Done.name())
                 .count() as u64;
             // Whole-percent arithmetic: 18 of 20 is at the 90 bar, with no float rounding.
             ModelLine {
@@ -208,10 +211,13 @@ pub fn build(env: &Env, now: i64, days: u32) -> Report {
         add_tokens(go_tokens.entry(l.model.clone()).or_default(), l.tokens);
     }
     let figures: Vec<f64> = go.iter().filter_map(|l| l.monthly).collect();
-    let go_monthly_points = match (figures.first(), figures.last()) {
-        (Some(first), Some(last)) if figures.len() >= 2 => Some(last - first),
-        _ => None,
-    };
+    let go_monthly_points = (figures.len() >= 2).then(|| {
+        let rise: f64 = figures
+            .windows(2)
+            .map(|w| if w[1] >= w[0] { w[1] - w[0] } else { w[1] })
+            .sum();
+        (rise * 10.0).round() / 10.0
+    });
 
     Report {
         days,
@@ -243,14 +249,17 @@ pub fn render_text(r: &Report) -> String {
     out.push('\n');
     let total: u64 = r.jobs_by_status.values().sum();
     if total == 0 {
-        out.push_str("Jobs: none\n");
+        out.push_str("Jobs that started a worker: none\n");
     } else {
         let parts: Vec<String> = r
             .jobs_by_status
             .iter()
             .map(|(status, n)| format!("{status} {n}"))
             .collect();
-        out.push_str(&format!("Jobs: {total} ({})\n", parts.join(", ")));
+        out.push_str(&format!(
+            "Jobs that started a worker: {total} ({})\n",
+            parts.join(", ")
+        ));
     }
 
     if !r.models.is_empty() {

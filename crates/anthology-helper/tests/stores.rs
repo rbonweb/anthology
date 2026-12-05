@@ -94,6 +94,55 @@ fn the_record_keeps_fifty_per_model_and_mode() {
 }
 
 #[test]
+fn quota_and_unavailable_entries_never_push_out_runs_of_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    // 30 runs (done and failed), then a long stretch on quota and with no service.
+    for ts in 0..30 {
+        let mut e = entry(ts, "haiku", Mode::Write);
+        if ts % 3 == 0 {
+            e.status = "failed".to_string();
+            e.outcome = Outcome::Failed;
+        }
+        record::append(&env, &e).unwrap();
+    }
+    for ts in 100..180 {
+        let mut e = entry(ts, "haiku", Mode::Write);
+        e.status = if ts % 2 == 0 { "quota" } else { "unavailable" }.to_string();
+        e.outcome = Outcome::Failed;
+        record::append(&env, &e).unwrap();
+    }
+    let all = record::load(&env);
+    let ran: Vec<i64> = all
+        .iter()
+        .filter(|e| e.status == "done" || e.status == "failed")
+        .map(|e| e.ts)
+        .collect();
+    assert_eq!(ran, (0..30).collect::<Vec<i64>>(), "every run is kept");
+    assert_eq!(
+        all.len(),
+        record::KEEP,
+        "the rest of the room goes to the newest others"
+    );
+    let others: Vec<i64> = all
+        .iter()
+        .filter(|e| e.status == "quota" || e.status == "unavailable")
+        .map(|e| e.ts)
+        .collect();
+    assert_eq!(others, (160..180).collect::<Vec<i64>>());
+
+    // Fifty more runs push the older runs out, and the others with them.
+    for ts in 200..250 {
+        record::append(&env, &entry(ts, "haiku", Mode::Write)).unwrap();
+    }
+    let all = record::load(&env);
+    assert_eq!(
+        all.iter().map(|e| e.ts).collect::<Vec<_>>(),
+        (200..250).collect::<Vec<i64>>()
+    );
+}
+
+#[test]
 fn another_model_does_not_push_out_a_models_entries() {
     let dir = tempfile::tempdir().unwrap();
     let env = env_in(dir.path());

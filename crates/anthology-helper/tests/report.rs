@@ -331,6 +331,85 @@ fn go_points_come_from_the_usage_log() {
 }
 
 #[test]
+fn a_meter_reset_inside_the_period_adds_the_new_month_and_never_goes_negative() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    // 40 to 47 and 47 to 80 rise by 40; 80 to 20 is a reset, so the 20 is new use; 20 to 30 rises
+    // by 10. The last minus the first would be -10.
+    write_usage(
+        &env,
+        &[
+            usage(NOW - 6 * DAY, "glm-5.3-flash", 1, "40"),
+            usage(NOW - 5 * DAY, "glm-5.3-flash", 1, "47"),
+            usage(NOW - 4 * DAY, "glm-5.3-flash", 1, "80"),
+            usage(NOW - 3 * DAY, "glm-5.3-flash", 1, "20"),
+            usage(NOW - 2 * DAY, "glm-5.3-flash", 1, "30"),
+        ],
+    );
+
+    let r = report::build(&env, NOW, 7);
+
+    assert_eq!(r.go_monthly_points, Some(70.0));
+    assert!(report::render_text(&r).contains("+70"));
+}
+
+#[test]
+fn go_points_are_rounded_to_one_decimal() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    write_usage(
+        &env,
+        &[
+            usage(NOW - 2 * DAY, "glm-5.3-flash", 1, "12.34"),
+            usage(NOW - DAY, "glm-5.3-flash", 1, "20.01"),
+        ],
+    );
+
+    let r = report::build(&env, NOW, 7);
+
+    assert_eq!(r.go_monthly_points, Some(7.7));
+}
+
+#[test]
+fn a_long_stretch_on_quota_does_not_push_real_runs_out_of_the_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    add_jobs(&env, "claude-haiku-5-5", Mode::Write, 18, 2);
+    for i in 0..80 {
+        let status = if i % 2 == 0 { "quota" } else { "unavailable" };
+        let e = entry(
+            NOW - 10,
+            "claude-haiku-5-5",
+            Mode::Write,
+            status,
+            Outcome::Failed,
+        );
+        record::append(&env, &e).unwrap();
+    }
+
+    let r = report::build(&env, NOW, 7);
+
+    let haiku = line(&r, "claude-haiku-5-5", Mode::Write);
+    assert_eq!(haiku.jobs, 20);
+    assert_eq!(haiku.first_run_rate, 0.9);
+    assert!(haiku.offer_harder);
+}
+
+#[test]
+fn the_text_counts_jobs_that_started_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    add_jobs(&env, "claude-haiku-5-5", Mode::Write, 2, 1);
+
+    let text = report::render_text(&report::build(&env, NOW, 7));
+
+    assert!(
+        text.contains("Jobs that started a worker: 3 (done 2, failed 1)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn go_points_are_unknown_without_two_readings() {
     let dir = tempfile::tempdir().unwrap();
     let env = env_in(dir.path());

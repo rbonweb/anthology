@@ -10,7 +10,7 @@ use anthology_helper::report::{build, render_json, render_text};
 use crate::cmd::Output;
 
 /// The period of a report without `--days`.
-const DEFAULT_DAYS: u32 = 30;
+const DEFAULT_DAYS: u32 = 7;
 
 pub fn run(args: &[OsString]) -> Output {
     run_with(args, &Env::from_process(), clock::now_epoch() as i64)
@@ -79,12 +79,12 @@ mod tests {
     }
 
     #[test]
-    fn with_no_flags_it_reports_the_last_30_days() {
+    fn with_no_flags_it_reports_the_last_7_days() {
         let dir = tempfile::tempdir().unwrap();
         let out = call(&[], dir.path());
         assert_eq!(out.code, 0);
         assert!(out.stderr.is_empty());
-        assert!(stdout(&out).starts_with("Helper report: the last 30 days\n"));
+        assert!(stdout(&out).starts_with("Helper report: the last 7 days\n"));
     }
 
     #[test]
