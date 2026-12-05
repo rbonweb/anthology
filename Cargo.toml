@@ -39,7 +39,7 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # Reading only in the shipped crates; export writes its own headers (m-20).
 tar = { version = "=0.4.46", default-features = false }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 # rustls with ring, plus the OS trust store (platform-verifier). No `json` (m-11), no `gzip`.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 libc = "=0.2.191"
