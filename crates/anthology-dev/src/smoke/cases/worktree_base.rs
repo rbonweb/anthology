@@ -48,6 +48,7 @@ fn worktree_run(ctx: &Ctx, base_ref_head: bool) -> Res<(Proc, bool, bool)> {
         cwd: Some(repo.clone()),
         variadic: sv(["Agent", "Read", "Bash(git log*)"]),
         extra_env: Some(no_scrub()),
+        ..PromptOpts::default()
     };
     let p = ctx.prompt_run(&tmp, PROMPT_WORKTREE, &flags, &opts)?;
     let mut texts = Vec::new();

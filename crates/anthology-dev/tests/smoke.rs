@@ -44,7 +44,7 @@ const EV1B_NAMES: [&str; 6] = [
     "live-guard",
 ];
 /// The smokes of the skill packs, after `live-guard`.
-const SKILL_NAMES: [&str; 1] = ["skill-packs"];
+const SKILL_NAMES: [&str; 2] = ["skill-packs", "skill-discovery"];
 const MODEL_SMOKES: [&str; 10] = [
     "eval-ceiling",
     "context-cap",
@@ -1332,6 +1332,17 @@ mod main_with_stub_tests {
             out.lines().next(),
             Some(format!("SKIP guard-timeout: {NO_AUTH}").as_str())
         );
+        // skill-discovery calls the model three times: it needs credentials too.
+        let (code, out) = run_main(
+            &["--claude", &s(&f.stub), "skill-discovery"],
+            no_auth_env(),
+            deps(),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            out.lines().next(),
+            Some(format!("SKIP skill-discovery: {NO_AUTH}").as_str())
+        );
     }
 
     #[test]
@@ -1440,6 +1451,15 @@ mod main_with_stub_tests {
         let (status, reason) = run_smoke("cli-syntax", &ctx, true);
         assert_eq!(status, Status::Fail);
         assert!(reason.contains("smoke budget exhausted"), "{reason}");
+    }
+
+    /// A smoke's own cap raises the run's budget, never lowers the flag's.
+    #[test]
+    fn test_a_smokes_cap_raises_the_per_run_budget_and_never_lowers_it() {
+        assert_eq!(run_budget("1.00", None), "1.00");
+        assert_eq!(run_budget("1.00", Some(3.0)), "3.00");
+        assert_eq!(run_budget("5", Some(3.0)), "5");
+        assert_eq!(run_budget("abc", Some(3.0)), "abc");
     }
 
     #[test]
@@ -1929,7 +1949,7 @@ mod framework_extra {
                 .join("plugins/anthology/.claude-plugin/plugin.json")
                 .is_file()
         );
-        assert_eq!(smoke::names().len(), 20);
+        assert_eq!(smoke::names().len(), 21);
     }
 }
 
