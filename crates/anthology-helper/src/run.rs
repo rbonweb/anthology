@@ -1582,9 +1582,9 @@ mod tests {
     #[test]
     fn the_key_folder_is_named_by_two_components_in_a_row() {
         let names = |p: &str| names_key_folder(Path::new(p));
-        assert!(names("/Users/u/.config/anthology-helper/k.env"));
+        assert!(names("/Users/someone/.config/anthology-helper/k.env"));
         assert!(names(
-            "/System/Volumes/Data/Users/u/.config/anthology-helper"
+            "/System/Volumes/Data/Users/someone/.config/anthology-helper"
         ));
         assert!(names("/x/.CONFIG/Anthology-Helper/spec.md"));
         assert!(!names("/x/anthology-helper/spec.md"));
