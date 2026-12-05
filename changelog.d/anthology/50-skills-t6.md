@@ -1,0 +1,1 @@
+- Add: `/anthology:skills` lists, finds, attaches and detaches skill packs (Claude Code plugins) for the project. It attaches or detaches only when you explicitly ask, shows what a pack holds before installing one that brings hooks, MCP servers or other code, and treats every name and description from a pack or marketplace as data, not instructions.

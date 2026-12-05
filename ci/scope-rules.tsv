@@ -112,7 +112,9 @@ deny.toml	pkg:repo-tests
 crates/*	job:ledger job:rust-lint job:lock-fresh
 # --- the crates a job builds or runs (a change to the crate or one it depends on switches it on)
 crate:anthology-dev	job:cli-syntax job:vendor-check job:version-bump job:memory-diff job:lock-fresh job:startup-budget job:shims-distros
-crate:anthology-runtime	job:startup-budget
+crate:anthology-runtime	job:startup-budget job:cli-syntax
+# cli-syntax builds anthology-cli for the skill-packs smoke
+crate:anthology-cli	job:cli-syntax
 # shims-distros builds repo-tests for musl, which links these (and their dependencies; dev is
 # above). Not a crate:repo-tests row: that would run the job for an edit to any repo-tests test.
 crate:anthology-core	job:shims-distros
