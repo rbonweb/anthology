@@ -42,7 +42,8 @@ pub fn exit_code(s: Status) -> i32 {
 }
 
 /// The result of one job. `tests` is `passed`, `failed`, `stalled` or `not-run`; `cost_basis` is
-/// `list` (a list-price figure) or `go-tokens` (Go reports tokens, never a cost).
+/// `list` (a list-price figure) or `go-tokens` (Go reports tokens, never a cost). `out` is the file
+/// a `read` job's answer was written to (`<ah>/helper/out/<run_id>.md`), `None` when none was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobResult {
     pub status: Status,
@@ -64,6 +65,8 @@ pub struct JobResult {
     pub cost_usd: Option<f64>,
     pub cost_basis: &'static str,
     pub resets_at: Option<String>,
+    /// What the lead does on a `quota` result: `wait` or `sonnet`. `None` for every other status.
+    pub on_quota: Option<&'static str>,
     pub log: Option<PathBuf>,
     pub secs: u64,
 }
@@ -133,6 +136,7 @@ impl JobResult {
         );
         put("cost_basis", text(self.cost_basis));
         put("resets_at", opt_text(&self.resets_at));
+        put("on_quota", self.on_quota.map_or(Value::Null, text));
         put("log", opt_path(&self.log));
         put("secs", int(self.secs));
         json::dumps(&Value::Object(m), &LINE)

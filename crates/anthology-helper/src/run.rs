@@ -25,7 +25,9 @@ use crate::attempt::{AttemptEnd, Expect, Windows, drive};
 use crate::brief::brief;
 use crate::claude::EXPECTED_API_KEY_SOURCE;
 use crate::commit::{commit, commit_title};
-use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, model_id};
+use crate::config::{
+    Connection, HelperConfig, Mode, QuotaBehavior, Role, RoleSpec, helper_dir, model_id,
+};
 use crate::container::{TestRunner, TestSpec};
 use crate::engine::{Engine, EngineJob, EngineRun, Filter, Next};
 use crate::failover::{Failure, iso_utc};
@@ -120,14 +122,13 @@ pub struct JobArgs {
     /// The test command and its image; a `write` job without one is committed on the diff checks.
     pub test: Option<TestSpec>,
     pub writes_tests: bool,
-    /// Read by the caller (it decides whether to wait for a quota reset); the runner ignores it.
+    /// The caller will not wait for a quota reset: a `quota` result says `on_quota: sonnet`,
+    /// whatever the config says.
     pub urgent: bool,
-    /// The folder a `read` job reads; the repo when `None`.
+    /// The folder a `read` job reads; the repo when `None`. A `write` job runs on the repo.
     pub folder: Option<PathBuf>,
     /// The ref a `write` job's worktree is cut from.
     pub base: String,
-    /// The file a `read` job's answer goes to; it must lie outside the repo.
-    pub out: Option<PathBuf>,
     /// Extra files the job may read. Each is copied to `<ah>/helper/inputs/<run_id>/`.
     pub inputs: Vec<PathBuf>,
 }
@@ -295,6 +296,7 @@ impl<'a, 'd> Run<'a, 'd> {
             cost_usd: None,
             cost_basis: "list",
             resets_at: None,
+            on_quota: None,
             log: None,
             secs: 0,
         };
@@ -366,9 +368,22 @@ impl<'a, 'd> Run<'a, 'd> {
         if self.args.mode == Mode::Read {
             self.check_read_job()?;
         }
+        // A quota mark whose reset time has passed is cleared before the chain is made. A mark that
+        // cannot be cleared stays: the connection is skipped, as a mark with no end is.
+        let _ = status::clear_expired(self.env(), (self.deps.now)());
+        let candidates = self.candidates(&spec);
+        if candidates.is_empty() {
+            let ids = self.marked_connections();
+            if !ids.is_empty() {
+                return Err(Stop::unavailable(format!(
+                    "all connections marked failed: {}; run anthology helper connections check",
+                    ids.join(", ")
+                )));
+            }
+        }
         self.prepare()?;
         let mut number = 0;
-        for cand in self.candidates(&spec) {
+        for cand in candidates {
             // Before each candidate: nothing new starts once the flag is set.
             self.check_cancel()?;
             number += 1;
@@ -411,7 +426,11 @@ impl<'a, 'd> Run<'a, 'd> {
 
     /// The real path of a file the job is given (the spec, an input), refused when it lies in the
     /// key folder or in the helper's own folder: what the spec holds goes to the model, and an
-    /// input is copied where the worker can read it.
+    /// input is copied where the worker can read it. A folder can have two real names (a macOS
+    /// firmlink: `/System/Volumes/Data/Users/<u>/...` is `/Users/<u>/...`), and the system
+    /// resolves neither to the other, so the path is also refused when it names `.config` and then
+    /// `anthology-helper`, and when it or a folder above it is the same folder (device and inode)
+    /// as a private one.
     fn real_path(&self, what: &str, given: &Path) -> Step<PathBuf> {
         let real = fs::canonicalize(given).map_err(|e| {
             Stop::unavailable(format!("cannot read the {what} {}: {e}", given.display()))
@@ -421,7 +440,8 @@ impl<'a, 'd> Run<'a, 'd> {
             let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
             real.starts_with(dir)
         });
-        if inside {
+        let ids: Vec<(u64, u64)> = private.iter().filter_map(|dir| identity(dir)).collect();
+        if inside || names_key_folder(&real) || is_or_under(&real, &ids) {
             return Err(Stop::unavailable(format!(
                 "the {what} {} lies in a private folder of the helper",
                 given.display()
@@ -462,35 +482,13 @@ impl<'a, 'd> Run<'a, 'd> {
         fs::read_to_string(path).map_err(|e| unreadable(&e.to_string()))
     }
 
-    /// Step 2 and the output rule: a read job's scope fits the limit, and its answer goes outside
-    /// the repo.
+    /// Step 2: a read job's folder is a folder and its scope fits the limit.
     fn check_read_job(&mut self) -> Step<()> {
         if let Some(folder) = &self.args.folder {
             self.read_folder = folder.clone();
         }
         if !self.read_folder.is_dir() {
             return Err(Stop::unavailable("the folder to read is not a folder"));
-        }
-        let Some(out) = &self.args.out else {
-            return Err(Stop::unavailable("a read job needs an output file (--out)"));
-        };
-        let outside = "the output file must lie outside the repo";
-        let (Some(name), Some(parent)) = (out.file_name(), out.parent()) else {
-            return Err(Stop::unavailable(outside));
-        };
-        let parent = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        let Ok(parent) = fs::canonicalize(parent) else {
-            return Err(Stop::unavailable(
-                "the folder of the output file does not exist",
-            ));
-        };
-        let repo = fs::canonicalize(self.repo).unwrap_or_else(|_| self.repo.to_path_buf());
-        if parent.join(name).starts_with(&repo) {
-            return Err(Stop::unavailable(outside));
         }
         let limit = self.cfg.read_limit_bytes;
         match scope::text_size(&self.read_folder, &self.args.scope, limit) {
@@ -642,6 +640,17 @@ impl<'a, 'd> Run<'a, 'd> {
             new
         });
         all
+    }
+
+    /// The ids of the enabled connections that are marked failed, in config order.
+    fn marked_connections(&self) -> Vec<String> {
+        let marked = status::failed(self.env());
+        self.cfg
+            .connections
+            .iter()
+            .filter(|c| c.enabled && marked.contains_key(&c.id))
+            .map(|c| c.id.clone())
+            .collect()
     }
 
     /// Step 4 for one candidate.
@@ -1067,7 +1076,8 @@ impl<'a, 'd> Run<'a, 'd> {
                     stop.resets_at = self.go_quota_reset().or(resets_at);
                     return Err(stop);
                 }
-                self.mark(cand, "quota");
+                // A quota that named its reset time is over then: the mark ends with it.
+                self.mark(cand, "quota", resets_at.as_deref().and_then(iso_epoch));
                 if retry {
                     return Err(stop_on_retry("the connection hit its quota"));
                 }
@@ -1082,7 +1092,7 @@ impl<'a, 'd> Run<'a, 'd> {
             // Credit, auth and access: the connection is no good until the user acts.
             dead => {
                 let word = failure_word(&dead);
-                self.mark(cand, word);
+                self.mark(cand, word, None);
                 self.refused |= matches!(dead, Failure::Auth | Failure::Access);
                 if retry {
                     return Err(stop_on_retry(&format!("the connection failed ({word})")));
@@ -1092,26 +1102,44 @@ impl<'a, 'd> Run<'a, 'd> {
         }
     }
 
-    /// Marks a connection failed. A Go role has no connection to mark.
-    fn mark(&self, cand: &Candidate, reason: &str) {
+    /// Marks a connection failed; the mark ends at `until` when it has one. A Go role has no
+    /// connection to mark.
+    fn mark(&self, cand: &Candidate, reason: &str, until: Option<i64>) {
         if let Some(conn) = &cand.conn {
-            let _ = status::mark_failed(self.env(), &conn.id, reason, (self.deps.now)());
+            let _ =
+                status::mark_failed_until(self.env(), &conn.id, reason, (self.deps.now)(), until);
         }
     }
 
-    /// Step 6: the answer goes to `out`.
+    /// Step 6: the answer goes to `<ah>/helper/out/<run_id>.md` (folder 700, file 600, a file that
+    /// is new). No caller names the path: the result's `out` field does.
     fn finish_read(&mut self, answer: &str) -> Step<()> {
-        let Some(out) = self.args.out.clone() else {
-            return Err(Stop::unavailable("a read job needs an output file (--out)"));
-        };
         if answer.trim().is_empty() {
             return Err(Stop::failed("the worker's answer is empty"));
         }
         if answer.len() > MAX_ANSWER_BYTES {
             return Err(Stop::failed("the worker's answer is over 1 MiB"));
         }
-        fsx::atomic_write(&out, answer.as_bytes(), 0o600, ".tmp-", ".part")
-            .map_err(|e| Stop::failed(format!("cannot write {}: {}", out.display(), e.py_str())))?;
+        let dir = helper_dir(self.env()).join("out");
+        let out = dir.join(format!("{}.md", self.run_id));
+        let fail = |e: std::io::Error| Stop::failed(format!("cannot write {}: {e}", out.display()));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(fail)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(fail)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&out)
+            .map_err(fail)?;
+        if let Err(e) = file.write_all(answer.as_bytes()) {
+            // A half answer is no answer: the result names a file only when it holds all of it.
+            let _ = fs::remove_file(&out);
+            return Err(fail(e));
+        }
         self.res.out = Some(out);
         Ok(())
     }
@@ -1274,6 +1302,14 @@ impl<'a, 'd> Run<'a, 'd> {
                 self.res.status = stop.status;
                 self.res.reason = Some(stop.reason);
                 self.res.resets_at = stop.resets_at;
+                // What the lead does about a quota: the config says, and `--urgent` says now.
+                if stop.status == Status::Quota {
+                    self.res.on_quota = Some(if self.args.urgent {
+                        QuotaBehavior::SonnetNow.name()
+                    } else {
+                        self.cfg.quota.name()
+                    });
+                }
                 // Only a finished job keeps its worktree.
                 self.discard_current();
                 self.res.worktree = None;
@@ -1383,6 +1419,27 @@ impl Drop for Run<'_, '_> {
         let _ = self.kill_test_containers();
         self.discard_current();
     }
+}
+
+/// The device and inode of `path`, when it exists.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Whether `path` or a folder above it is one of the folders `ids` names.
+fn is_or_under(path: &Path, ids: &[(u64, u64)]) -> bool {
+    path.ancestors()
+        .any(|a| identity(a).is_some_and(|id| ids.contains(&id)))
+}
+
+/// Whether the components of `path` hold `.config` and, right after it, `anthology-helper`: the
+/// key folder, by whatever the folders above it are called.
+fn names_key_folder(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().collect();
+    parts.windows(2).any(|w| {
+        w[0].as_os_str().eq_ignore_ascii_case(".config")
+            && w[1].as_os_str().eq_ignore_ascii_case("anthology-helper")
+    })
 }
 
 /// One line, with no space after `,` or `:`.
@@ -1516,4 +1573,48 @@ fn changed_lines(env: &Env, folder: &Path, wt: &Worktree) -> Option<u64> {
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fsx::atomic_write(path, bytes, 0o600, ".tmp-", ".part").map_err(|e| e.py_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_key_folder_is_named_by_two_components_in_a_row() {
+        let names = |p: &str| names_key_folder(Path::new(p));
+        assert!(names("/Users/someone/.config/anthology-helper/k.env"));
+        assert!(names(
+            "/System/Volumes/Data/Users/someone/.config/anthology-helper"
+        ));
+        assert!(names("/x/.CONFIG/Anthology-Helper/spec.md"));
+        assert!(!names("/x/anthology-helper/spec.md"));
+        assert!(!names("/x/.config/other/anthology-helper/spec.md"));
+        assert!(!names("/x/.config-anthology-helper/spec.md"));
+        assert!(!names("/x/anthology-helper/.config/spec.md"));
+    }
+
+    #[test]
+    fn a_folder_with_the_same_device_and_inode_is_found_above_a_path() {
+        // A firmlink or a bind mount gives one folder two paths that canonicalize to themselves;
+        // the identity of the folder is what they share.
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private");
+        let other = dir.path().join("other");
+        fs::create_dir_all(private.join("deep/er")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(private.join("deep/er/note.md"), "x").unwrap();
+        fs::write(other.join("note.md"), "x").unwrap();
+        let ids = [identity(&private).unwrap()];
+
+        assert!(is_or_under(&private, &ids));
+        assert!(is_or_under(&private.join("deep/er/note.md"), &ids));
+        assert!(!is_or_under(&other.join("note.md"), &ids));
+        assert!(!is_or_under(&dir.path().join("private-not"), &ids));
+        assert!(!is_or_under(&private.join("deep/er/note.md"), &[]));
+    }
+
+    #[test]
+    fn a_path_that_is_not_there_has_no_identity() {
+        assert_eq!(identity(Path::new("/nonexistent/anthology/x")), None);
+    }
 }

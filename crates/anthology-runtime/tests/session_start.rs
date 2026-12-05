@@ -290,7 +290,7 @@ fn guide() -> String {
 }
 
 /// The helper line (spec, section 4).
-const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path.";
+const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run --mode write|read --spec FILE --scope PATH,... [--test CMD --test-image IMG] [--mcp SERVER] [--input FILE] [--urgent]` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result; a read job's answer is the file at its `out` path. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, dispatch Sonnet now when `on_quota` is `sonnet` or `resets_at` is null, else wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path when there is one.";
 
 /// A helper config that passes the gate, and the key file it names (mode 600 in a 700 folder).
 fn ready_helper(f: &Fx) {
