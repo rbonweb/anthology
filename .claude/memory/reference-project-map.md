@@ -4,7 +4,7 @@ description: "How the pieces of this project connect, and the cleanups each kind
 metadata:
   node_type: memory
   type: reference
-  modified: 2026-11-28T22:14:37.771Z
+  modified: 2026-12-05T04:37:06.847Z
   originSessionId: 1c9fb279-a45d-4d27-8e78-1ddd82c1e344
 ---
 
@@ -66,7 +66,7 @@ Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, 
 - `perm classify` output change: update `classifiedPaths` in `hooks/mods/permissions.ts`. `evals/baseline.json` is recorded only from CI `evals.yml`.
 - `atl.lock`, `bin/*` or `hooks/*` change: release `anthology`. A `hooks.json` edit means updating the pins in `repo-tests/tests/shims/statics.rs`, `cutover_hooks.rs` and `anthology-runtime/tests/atl_install.rs`.
 - Agent prompts: run `scripts/dev.sh startup-budget`, and raise `BUDGET` only with a reason. Setup, session start, doctor or memory output changes: `scripts/dev.sh golden bless --surface X`.
-- Docs: `README.md` ≤120 lines; detail goes in `docs/*.md` (`DOC_PAGES`, `docs.rs`).
+- Docs: `README.md` ≤120 lines; detail goes in `docs/*.md` (`DOC_PAGES`, `docs.rs`). `docs/skill-packs.md` mirrors `crates/anthology-runtime/src/packs.rs` (exit codes, size limits, `runs_code` keys, attach checks): change both together.
 - A dependency change in `anthology-scan` also updates `fuzz/Cargo.lock`.
 - New crate: a row in `ci/test-weights.tsv`. New golden surface: `golden_replay`. New top-level folder: a row in `ci/scope-rules.tsv`. `ci_scope.rs` pins all three.
 - Adding, removing or rewiring a piece: put the map line in the PR body, and the lead applies it. Memory notes get their own `chore(memory): ...` commit.

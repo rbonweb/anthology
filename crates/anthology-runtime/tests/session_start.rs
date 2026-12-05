@@ -2202,10 +2202,18 @@ mod skills_folder_test {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        // `check-repo` is the model-invoked check that setup offers.
+        // `check-repo` is the model-invoked check that setup offers; `skills` is the model-invoked
+        // command that lists, finds, attaches and detaches skill packs.
         assert_eq!(
             names,
-            vec!["check-repo", "export", "import", "large-builds", "setup"]
+            vec![
+                "check-repo",
+                "export",
+                "import",
+                "large-builds",
+                "setup",
+                "skills"
+            ]
         );
     }
 

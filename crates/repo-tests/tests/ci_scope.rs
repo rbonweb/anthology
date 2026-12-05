@@ -782,23 +782,28 @@ fn a_crate_change_switches_on_the_jobs_that_build_that_crate() {
             "version-bump",
         ])
     );
-    // guard and memory (shell reaches them): the shim build, nothing else of the dev tool, since
-    // the fixture's anthology-dev uses only pycompat.
+    // guard and memory (shell reaches them): the shim build, and cli-syntax through anthology-cli
+    // (the binary the skill-packs smoke runs), nothing else of the dev tool, since the fixture's
+    // anthology-dev uses only pycompat.
     for krate in ["anthology-guard", "anthology-memory", "anthology-shell"] {
         assert_eq!(
             jobs_for(&format!("crates/{krate}/src/lib.rs")),
-            with(&["shims-distros"]),
+            with(&["cli-syntax", "shims-distros"]),
             "{krate}"
         );
     }
     // Nothing the shim tests link, and the fixture's anthology-dev does not use them.
-    for krate in ["anthology-cli", "difftest"] {
-        assert_eq!(
-            jobs_for(&format!("crates/{krate}/src/lib.rs")),
-            with(&[]),
-            "{krate}"
-        );
-    }
+    assert_eq!(
+        jobs_for("crates/difftest/src/lib.rs"),
+        with(&[]),
+        "difftest"
+    );
+    // cli-syntax builds anthology-cli, the binary the skill-packs smoke runs.
+    assert_eq!(
+        jobs_for("crates/anthology-cli/src/lib.rs"),
+        with(&["cli-syntax"]),
+        "anthology-cli"
+    );
 }
 
 #[test]

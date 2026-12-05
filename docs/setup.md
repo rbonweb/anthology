@@ -30,6 +30,7 @@ It checks your machine, then shows every change and applies them only after you 
    - The same step adds the `attribution` setting to that file (see [Commits carry only your name](guardrails.md#commits-carry-only-your-name)). A value you already set for either key is left as it is, and the preview says so. `remove` takes out only what setup added.
    - Setup also creates the personal-memory folder.
    - If Claude Code kept notes for this folder before Anthology (the old path-keyed `~/.claude/projects/<encoded path>/memory/`), setup lists each one and where it would go. If you say yes (recommended), `project`, `feedback` and `reference` notes are copied into the repo's `.claude/memory/` as `<type>-<slug>.md`, and `user` notes into personal memory. The originals are left in place, never deleted, and Claude Code no longer loads them. Notes the privacy scan flags (home paths, emails, IP addresses, private host names, ssh targets and key paths, secrets) and notes without a type are listed and not moved. Without your yes, nothing goes into the repo.
+6. **Project rules and agent choice.** Asks which rules files the project has and which agents should do its jobs, then records the answers in `.claude/anthology.json`. It counts only in the repo you approved in step 5. See [Project rules and agent choice](#project-rules-and-agent-choice).
 
 When it finishes, restart the session so the new permissions and the ATL hook take effect. Nothing is written to `~/.claude/CLAUDE.md`.
 
@@ -50,6 +51,37 @@ It also tells you when something needs attention:
 - When the repo holds files that run code when Claude Code or an editor opens it (hooks, env or helper commands in `.claude/settings.json` or `.claude/settings.local.json`, `.mcp.json` servers, a VS Code task that runs on folder open, `.envrc`), it prints one line naming them, once for each repo, and points to `/anthology:check-repo`. It is not printed on resume, clear or compact (see [If the repo is already open](check-repo.md#if-the-repo-is-already-open)).
 
 When another program drives the session, Anthology stays quiet instead (see [Host mode](agents.md#host-mode)).
+
+## Project rules and agent choice
+
+`.claude/anthology.json` at the repo root holds two settings that shape the Anthology agents in that repo: the rules files they read first, and the agent choice. Setup writes them when you pass `--rules` or `--agents`, and you can also edit the file by hand. Both count only in a repo you approved in `/anthology:setup`. In any other repo, agents read no rules, and session start says the agent choice was ignored.
+
+### Rules files
+
+Every Anthology agent reads these files, in this order, before any other work:
+
+1. `CLAUDE.md` at the repo root, when the file exists.
+2. The files in the `rules` key. With no `rules` key, the one file is `.claude/anthology/project-rules.md`, the place setup suggests for a new rules file.
+
+To add a file, pass it with `--rules <path>`. Setup writes the whole `rules` list each time, so pass every file that should count, including the ones already listed. A path is relative to the repo root. It must not contain `..` or start with `/`, and it must stay inside the repo once links are followed. An entry is at most 256 bytes and holds no backtick, no control or invisible character, and no space other than a plain one. At most seven entries fit, because `CLAUDE.md` takes the eighth place. A `rules` value that is not a list names no files, and the default file is not read either. `CLAUDE.md` is still read.
+
+A file that does not exist yet is skipped until you create it. A file larger than 256 KiB is skipped too. The list reaches Anthology's agents when they start, and the rules rank above attached skills. See [Project rules and skill text](skill-packs.md#project-rules-and-skill-text).
+
+### Agent choice
+
+The `agents` key says which agents do a job:
+
+- `"anthology"`, the default when the key is unset: Anthology's agents do the work. A project agent runs only when you ask for it.
+- `"project"`: the project's own agents do the jobs they cover, and Anthology's agents do the rest.
+- An object that maps a job to an agent name, for example `{"release notes": "release-bot"}`. Those jobs go to the named agents, and every other job goes to Anthology's agents. Setup does not write this form, so edit the file by hand. [Your own agents and skills](agents.md#your-own-agents-and-skills) lists the rules for job labels and names.
+
+Setup takes `--agents anthology` or `--agents project`. Passing `--agents` replaces a job map that is already in the file, so check the file first.
+
+### Commit the files
+
+Commit `.claude/anthology.json` and every rules file. Agents that work in a worktree read the rules from their own checkout, so a rules file that is not committed reaches only agents that work in the main folder.
+
+`--rules` and `--agents` need an approved repo, so setup refuses them together with `--skip-approve` and writes nothing. `/anthology:setup remove` leaves `.claude/anthology.json` and your rules files alone, so removing Anthology does not undo either setting. Once the repo is no longer approved, the file has no effect.
 
 ## Replacing the official superpowers and design-skills
 
@@ -98,7 +130,7 @@ Run `/anthology:setup remove`. It shows every change first and asks you to confi
 - deletes the downloaded ATL, ATL's local history (`~/.claude/anthology/atl/`), the same two for the legacy rtk install if they are still there (`<plugin data>/rtk/` and `~/.claude/anthology/rtk/`) and `~/.claude/anthology/state.json`;
 - optionally removes the repo approvals. It asks, and recommends keeping them, so memory keeps working if you reinstall.
 
-It never deletes memory notes, the `.gitattributes` lines, the personal-memory folder or your exports.
+It never deletes memory notes, the `.gitattributes` lines, the personal-memory folder or your exports. It also leaves `.claude/anthology.json` and your rules files alone.
 
 Then uninstall the plugin:
 

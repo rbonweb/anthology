@@ -37,7 +37,7 @@ For what the product is and why it is built this way, read the [README](README.m
 | `ci/` | Pinned Docker images, the pinned Claude Code, and one script per CI job in `ci/jobs/` |
 | `.github/workflows/` | `ci.yml`, `evals.yml`, `upstream-watch.yml`, `fuzz.yml`, `atl-release.yml`, `anthology-release.yml` |
 
-`skills/` holds only the four user commands. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
+`skills/` holds the user commands, such as `setup` and `skills`, and `large-builds`, the rulebook for long builds. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
 
 ## Development setup
 
@@ -106,7 +106,7 @@ The Rust jobs of a push, or of a pull request from a branch of this repository, 
 | gitleaks | No secrets in the history, using `.gitleaks.toml` |
 | `memory-diff` (`scripts/dev.sh memory-diff`, pull requests) | Lists changed files under `.claude/memory/` and `.claude/agent-memory/` in the job summary, so a memory note is reviewed like code |
 | `startup-budget` (`scripts/dev.sh startup-budget`, then the budget tests) | The per-agent startup budgets and the session-start output budget (9,000 characters) hold |
-| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code. No model is called |
+| `cli-syntax` (`ci/jobs/cli-syntax.sh`) | The `claude plugin` subcommands and flags the plugins and evals rely on exist in the pinned Claude Code, and the `skill-packs` smoke attaches, lists, confirms and detaches the fixture packs with the built `anthology skills`. No model is called |
 
 ### What a pull request runs
 

@@ -196,8 +196,10 @@ jobs:
   cli-syntax:
     # The Claude Code CLI surface the plugins and the evals rely on (U4): every `claude plugin`
     # subcommand answers --help with the flags we use, `validate --strict` passes for each plugin
-    # and `tag --dry-run` names the release tag. No model is called and no credentials are needed.
-    # Reads plugins/, the pinned Claude Code and anthology-dev.
+    # and `tag --dry-run` names the release tag. The skill-packs smoke then runs the built
+    # `anthology skills` against the pinned Claude Code (attach, list, confirm and detach the
+    # fixture packs in a scratch config). No model is called and no credentials are needed.
+    # Reads plugins/, the pinned Claude Code, anthology-dev and anthology-cli.
     needs: rust-scope
     if: contains(needs.rust-scope.outputs.jobs, ',cli-syntax,')
     runs-on: ubuntu-latest
