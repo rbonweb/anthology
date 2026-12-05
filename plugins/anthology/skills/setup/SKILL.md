@@ -199,8 +199,8 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    8.5. Ask whether to set up the helper; on no, stop.
    8.6. Collect, one question at a time. Ask each question again at most once if the answer is unusable, then stop the helper step; never loop:
       - The key file and the variable inside it. Offer the names in `key_files` (names only). If `key_files` is empty, tell the user to create the key file in their own terminal (never in the chat) and point them to `docs/helper.md`; then stop the helper step. Pass `--key-file '<name>' --key-var '<VAR>'`.
-      - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each.
-      - Whether to use Go: yes or no. Pass `--go` for yes.
+      - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each. A user who uses Go only has no Console connection: skip this question and pass no `--connection`.
+      - Whether to use Go: yes or no. Pass `--go` for yes. With Go and no Console connection, the Console roles are dropped from the defaults, so the user must give a default role: ask which Go model it should use and pass `--role 'default=go:<model>'`. Never give a Claude model a `go` role.
       - Any role changes. The preview's `roles` shows the defaults; pass `--role '<role>=<endpoint>:<model>'` once for each change.
       - What to do when a quota runs out: wait, or move to Sonnet. Pass `--quota wait` or `--quota sonnet`.
 

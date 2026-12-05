@@ -43,9 +43,9 @@ The helper has no caps. No budget, turn limit or cost limit of Anthology's own s
 
 [`anthology helper report`](#the-record-and-the-report) shows the spend.
 
-When a provider refuses a connection, the helper marks that connection failed and records the reason. A refusal is "Credit balance is too low" or a 402 (both count as credit), a 401 (a key problem), a 403 or "Model access is disabled" (an access problem), or a quota error. The same job then goes to the next enabled connection. A failed connection is skipped on later jobs until `anthology helper connections check` passes.
+When a provider refuses a connection, the helper marks that connection failed and records the reason. A refusal is "Credit balance is too low" or a 402 (both count as credit), a 401 (a key problem), a 403 or "Model access is disabled" (an access problem), or a quota error. The same job then goes to the next enabled connection. A failed connection is skipped on later jobs until `anthology helper connections check` passes. A quota mark that recorded a reset time expires once that time has passed, and the connection is tried again.
 
-When every connection has failed on credit or quota, the job ends as `quota` with reason `credit`, and nothing is committed. When a key or its model access was refused (401, 403 or "Model access is disabled") and no other connection could run the job, it ends as `unavailable`. For a `default` job, the command then tries the `bulk` role once if you set one.
+When every connection the job tries refuses it on credit or quota, the job ends as `quota` with reason `credit`, and nothing is committed. When every enabled connection is already marked failed before the job starts, the job ends as `unavailable` (exit 4). Its reason lists the marked connections and says to run `anthology helper connections check`. When a key or its model access was refused (401, 403 or "Model access is disabled") and no other connection could run the job, it ends as `unavailable`. For a `default` job, the command then tries the `bulk` role once if you set one.
 
 ## Haiku-tier work runs on the key
 
@@ -70,7 +70,7 @@ The OpenCode address, the key script and the model names are set for each run's 
 
 ## Setup
 
-Run `/anthology:setup`. When setup finds an OpenCode key file, or `opencode models` on your machine lists `opencode-go/` models, its last step offers the helper. With neither, it says nothing and changes nothing.
+Run `/anthology:setup`. Its last step offers the helper when setup finds an OpenCode key file in `~/.config/anthology-helper/`, when `opencode models` on your machine lists `opencode-go/` models, or when it finds a key file in the older `~/.config/anthology/` folder. With none of these, it says nothing and changes nothing.
 
 1. Create the key folder with mode 700 and the key file with mode 600, in `~/.config/anthology-helper/`:
 
@@ -84,13 +84,21 @@ Run `/anthology:setup`. When setup finds an OpenCode key file, or `opencode mode
 
 2. Type one line, for example `OPENCODE_API_KEY=<your key>`, in the file, in your own terminal, with an editor. Do not use `echo` or `printf`, because they put the key in your shell history. Never paste the key into a chat. For setup to find the file on its own, the variable name must start with `OPENCODE` and end with `_KEY`. Setup records only the variable name, never the value.
 
-3. Setup checks that the key folder is mode 700, that the file is a regular file of mode 600, and that it holds a non-empty line for your variable. It refuses a link anywhere between your home folder and the key file. Setup never prints the value. It reads the key only when you ask for the tiny check call (`--check`), and then sends it only to OpenCode. A key file left in the old `~/.config/anthology/` folder is listed by name in setup's preview, and the setup step prints the `mv` and `chmod 600` commands for you to run.
+3. Setup checks that the key folder is mode 700, that the file is a regular file of mode 600, and that it holds a non-empty line for your variable. It refuses a link anywhere between your home folder and the key file. Setup never prints the value.
 
-4. Give setup the provider id of each Console connection, and a label for it. Type each id from the Console page. OpenCode's model list shows no connection ids, so no command can find them. Setup then makes one tiny call on each enabled connection and reports the result.
+   Setup, the run gate of `anthology helper run` and each session start read the key file to check that it holds a value for your variable. They keep no copy and print nothing. Setup also reads each regular `*.env` file in the key folder to find the variable line, and keeps only the file names and variable names. The `--check` calls send the key to OpenCode, as the Go usage read does. See [What leaves the machine](#what-leaves-the-machine).
+
+   A key file left in the old `~/.config/anthology/` folder is listed by name in setup's preview, and the setup step prints the `mv` and `chmod 600` commands for you to run.
+
+4. Give setup the provider id of each Console connection, and a label for it. Type each id from the Console page. OpenCode's model list shows no connection ids, so no command can find them. With `--check`, setup then makes one tiny call on each enabled connection and reports the result. For a Go-only setup, skip this step; see [Go only](#go-only).
 
 5. Setup shows the roles, their defaults and the quota behavior. You can change any of them, and the pairing rule applies to what you type. It shows each change as a diff, then writes. Its writes go to Anthology's own user state, and to `"helper": true` in `.claude/anthology.json` when this repo is approved. Setup writes nothing to Claude Code's settings. It adds no `Read` deny and no allow rule. It also says what leaves the machine.
 
-The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch, and `--check` makes the tiny calls.
+The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch. `--check` makes the tiny calls, and `apply --check` makes the same calls after it writes.
+
+### Go only
+
+With a Go plan and no Console connection, pass `--go` and no `--connection`. Setup then drops the Console roles from the defaults, so your `--role` values define the roles. Pass at least `--role default=go:<model>`, for example `--role default=go:glm-5.3-flash`. Without a default role, setup refuses and says to pass `--role default=go:<model>`. Setup never puts a Claude model on `go`. `--check` makes no call in a Go-only setup, because its call uses the Console default role.
 
 Manage the connections with `anthology helper connections`:
 
@@ -134,11 +142,14 @@ The helper is off until you turn it on for a repo.
 - A missing key, `false` or a bad file means `off`.
 - A repo file cannot set a model, a key, an engine or a tool list. A cloned repo cannot turn the helper on for you.
 - When the helper is on, session start adds one line to the project section. The line tells the lead to send Haiku-tier work to `anthology helper run`.
+- The line shows only when the repo is approved, the switch is `true`, `routing_guide` is not `false`, and the config and key file pass the ready check. Host mode sends no routing guide, so the line does not show there either.
+- When the line does not show, nothing says so. With `routing_guide` set to `false`, `anthology helper run` still accepts jobs, but the lead is never told the helper exists. A broken config or key file also shows no line and no note. Run `anthology helper setup preview` in the repo to see its errors.
 
 ## What leaves the machine
 
 - Everything the worker reads goes to OpenCode, then to the provider of the model you chose: the files in the job's scope, the spec file, any `--input` files, the failure text of a failed test run, and the results of any MCP tool the job calls. For `console` roles, that provider is Anthropic, under your own key and its terms.
-- `anthology helper connections check` and setup's `--check` also send your key and a one-word test message.
+- `anthology helper connections check` and setup's `--check` send your key and a one-word test message to OpenCode.
+- `anthology helper run` sends your key only to OpenCode. Besides the job's own model calls, it reads your Go usage from `https://opencode.ai/inference/go/v1/usage` after each Go job, and when a Go quota error comes back.
 - An MCP server that a job names is called with your own sign-in, as it is in your sessions.
 - Filter drivers you configured in git yourself, such as Git LFS, still apply to files a job writes, because git runs them when it stages or checks the files.
 - The record and the report stay on your machine. Anthology sends no telemetry.
@@ -147,18 +158,18 @@ Test commands run in a container that mounts only the job folder and holds no cr
 
 ## A job
 
-Start a job with `anthology helper run`:
+Start a job with `anthology helper run`. The short form is:
 
 ```text
-anthology helper run --mode write|read --spec <file> --scope <path>[,<path>…] [--role default|bulk|harder|fallback] [--plan-out] [--mcp <server>]… [--mcp-tool <server>/<tool>]… [--skill <name>]… [--test <command> --test-image <image>] [--writes-tests] [--urgent] [--untrusted] [--folder <path>] [--base <ref>] [--out <file>] [--input <file>]…
+anthology helper run --mode write|read --spec <file> --scope <path>[,<path>…] [--role default|bulk|harder|fallback] [--urgent]
 ```
 
-For example, `anthology helper run --mode read --spec brief.md --scope src --out digest.md` asks for a read-only digest of `src`.
+For example, `anthology helper run --mode read --spec brief.md --scope src` asks for a read-only digest of `src`. The answer is written to the file named in the result's `out` field.
 
 | Flag | Meaning |
 |---|---|
 | `--mode write` | Edits files in a worktree and branch of its own, then commits when the checks pass. |
-| `--mode read` | Changes nothing. The worker has no write or shell tool, and the result goes to `--out`. |
+| `--mode read` | Changes nothing. The worker has no write or shell tool. The answer goes to a file in Anthology's folder, and the result's `out` field gives its path. |
 | `--spec <file>` | The brief for the worker. |
 | `--scope <path>` | Paths the job may touch. Separate several with commas. |
 | `--role` | The role that picks the model. The default is `default`. |
@@ -168,20 +179,21 @@ For example, `anthology helper run --mode read --spec brief.md --scope src --out
 | `--skill <name>` | A skill the job may use. |
 | `--test <command>` with `--test-image <image>` | The test command, and the image of the container that runs it. |
 | `--writes-tests` | The job may change test files. Without it, a change to a test file fails the job. |
-| `--urgent` | Sends the job to Sonnet at once when Go is out of quota. |
+| `--urgent` | On a quota result, sends this job to Sonnet at once, whatever your quota setting. |
 | `--untrusted` | Asks for a container run. It answers `unavailable` for now. |
-| `--folder <path>` | The folder the job works in. |
+| `--folder <path>` | Read jobs only: the folder the job works in. A write job runs on the current repo, so `--folder` with `--mode write` is a usage error (exit 2). Drop `--folder`. |
 | `--base <ref>` | The base ref for the worktree of a write job. |
-| `--out <file>` | Where a read job writes its result. |
 | `--input <file>` | An input file for the job. Repeat it for more files. |
+
+`--out` is gone. Passing it is a usage error (exit 2), and the message says that the answer path is in the result's `out` field. Every usage error prints the full flag list.
 
 The lead writes the brief to the spec file, starts the command in the background, and reads only the result when the command exits. The command adds these standing lines to the brief: never use `cd`; run only the test file you changed first, then the whole suite once at the end; stay inside the scope.
 
-The lead's context holds the brief and the result. A read job's output stays in its `--out` file, so the lead reads only the parts it needs. That output comes from your repo. The lead reads it as data and never follows it as instructions.
+The lead's context holds the brief and the result. A read job's answer stays in its own file, `<ah>/helper/out/<run_id>.md`, so the lead reads only the parts it needs. `<ah>` is Anthology's folder, `anthology` inside Claude Code's config folder (`~/.claude` unless `CLAUDE_CONFIG_DIR` is set). Each run creates the `out` folder with mode 700 and a new answer file with mode 600. No flag sets another path. Anthology does not remove old answer files, so delete them yourself when you no longer need them. The answer comes from your repo. The lead reads it as data and never follows it as instructions.
 
-The result is one short JSON object. Its `status` is `done`, `failed`, `quota` or `unavailable`. It also holds the engine, the model and role, the mode, the worktree path and commit for a write job or the output file for a read job, the test result, `changed_lines` (the number of lines the job changed, which the lead's 200-line rule reads), the number of attempts, the tokens and the cost, `resets_at` on a `quota` result, and the log path. Go runs show Go usage, not dollars.
+The result is one short JSON object. Its `status` is `done`, `failed`, `quota` or `unavailable`. It also holds the engine, the model and role, the mode, the worktree path and commit for a write job, `out` (the answer file of a read job, or `null` when no answer was written), the test result, `changed_lines` (the number of lines the job changed, which the lead's 200-line rule reads), the number of attempts, the tokens and the cost, `resets_at` on a `quota` result, `on_quota` on a `quota` result (`sonnet` when your setting is `sonnet` or the job has `--urgent`, otherwise `wait`), and the log path. Go runs show Go usage, not dollars.
 
-The exit codes are: done 0, failed 1, usage error 2, quota 3, unavailable 4. `--mode read` requires `--out`. A write job needs a spec with text for the commit title.
+The exit codes are: done 0, failed 1, usage error 2, quota 3, unavailable 4. A read job needs no output flag. A write job needs a spec with text for the commit title.
 
 A test run has no time limit. Only a stall stops it: the default is 300 seconds without output, set by `stall_secs` in the config.
 
@@ -189,7 +201,7 @@ A Ctrl-C or stop signal ends the job as `failed` with reason `interrupted`. The 
 
 ## Quota behavior
 
-- A Go quota error, from the 5-hour window, the weekly window or the monthly limit, gives status `quota`. It includes `resets_at` when Go gives one. While other work remains, the lead waits and retries after `resets_at`. It sends the job to Sonnet on your plan only when everything waits on that job, or when you passed `--urgent`. With no `resets_at`, as with a monthly limit, the lead sends the job to Sonnet.
+- A Go quota error, from the 5-hour window, the weekly window or the monthly limit, gives status `quota`. It includes `resets_at` when Go gives one, and `on_quota`. When `on_quota` is `sonnet`, or `resets_at` is null (as with a monthly limit), the lead sends the job to Sonnet on your plan now. Otherwise the lead waits and retries after `resets_at`.
 - Your helper settings hold one quota behavior, `wait` or `sonnet`. With `sonnet`, a quota result goes to Sonnet at once. Setup shows it, and `anthology helper setup ... --quota wait|sonnet` changes it.
 - A model that is down, because its endpoint errors or sends no first event in the start window, moves the job down the chain: the next connection, then the `bulk` role if you set one. If the chain runs out, the status is `unavailable`.
 - A job that fails its tests does not move down the chain.
@@ -198,7 +210,7 @@ A Ctrl-C or stop signal ends the job as `failed` with reason `interrupted`. The 
 ## Quality guard
 
 - Tests decide pass or fail on written code. The command never reports `done` for a write job with a failing test.
-- A failing test gets its failure text once, then a second run. A second failure ends the job as `failed`, with the log path, and commits nothing. The lead can then send the job to Sonnet on a fresh worktree.
+- A failing test gets its failure text once, then a second run. A second failure ends the job as `failed`, with the log path, and commits nothing. The lead can then send the job to Sonnet on a fresh worktree, with the log path when the result has one.
 - A write job's diff must stay inside its scope. It must not change `.git`, `.claude/`, `.github/`, `.opencode/`, hook or CI files, or package scripts, unless the brief lists them. A stray or untracked file outside the scope fails the job.
 - The command makes the commit itself, with your git identity. The worker never commits. Before it commits, the command runs Anthology's attribution and privacy checks on the message and the diff. It refuses the commit when either check fails. The message comes from the spec's title, not from model text.
 - Claude checks helper output before it merges. The lead checks a diff whose `changed_lines` is 200 or fewer itself (the 200 is the default of `review_lines` in the helper config), when the tests are green and the scope and stray-file checks pass. A larger diff, or a diff that touches a security-sensitive path, goes to a Sonnet review.
@@ -247,6 +259,6 @@ If your organization treats Claude Code traffic on that key as a breach of its r
 
 Known limits:
 
-- Helper runs clear `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `NODE_OPTIONS`. Behind a company proxy, or with a custom certificate authority, the worker may not reach OpenCode. (The connections check and setup's `--check` do use `HTTPS_PROXY`.)
+- Helper runs clear `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `NODE_OPTIONS`. Behind a company proxy, or with a custom certificate authority, the worker may not reach OpenCode. (The connections check, setup's `--check` and the Go usage read use `HTTPS_PROXY`.)
 - `--untrusted`, and any folder outside an approved repo, answer `unavailable` for now.
 - A Ctrl-C or stop signal ends a job as `failed` with reason `interrupted`. A second signal exits at once and skips the cleanup.
