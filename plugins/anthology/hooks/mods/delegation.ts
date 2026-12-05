@@ -2,7 +2,7 @@
 // briefs agents, checks and merges; it does not make the changes. Two parts:
 //   - `prompt.compose` adds a short coordinator section when the session has the Agent tool;
 //   - `tool.call` refuses the main loop's Edit, Write and NotebookEdit, says why, names the agent
-//     to hand the change to (the project's own matching agent when one fits, else ours), and lets
+//     to hand the change to (the agent the session's agent choice names for the job, else ours), and lets
 //     through the lead's own notes (memory, plans, `.superpowers/`), files that are not project
 //     code (the Claude config folder; anything outside every git repo; a file in the repo that git
 //     ignores and does not track, which only the main checkout holds and no agent in a worktree can
@@ -56,7 +56,7 @@ const COORDINATOR: PromptComposeSection = {
   scope: 'session',
   text:
     'Coordinator: you lead, you do not make. Plan, brief agents, check their work and merge. ' +
-    "Hand every change to the matching agent: the project's own when one fits, else " +
+    "Hand every change to the agent the session's agent choice names, else " +
     'anthology:implementer, anthology:debugger, anthology:docs-writer or anthology:ui-designer. ' +
     'Inline only a fix of at most a few lines in one file that the user asked for (5 lines, ' +
     '3 edits a turn). Memory, plans, .superpowers are yours.',
@@ -401,7 +401,7 @@ async function refusal($: EngineInterface, file: string, why: string): Promise<s
   const rule = (await hasSection($)) ? '' : ` ${COORDINATOR.text}`
   return (
     `anthology: the lead hands off making and changing (${why}). ` +
-    `Dispatch the project's own matching agent when one fits, else ${agent}${bug}, with this change. ` +
+    `Dispatch the agent the session's agent choice names for this job, else ${agent}${bug}, with this change. ` +
     `Inline only: an Edit of at most ${MAX_EDIT_LINES} lines (${MAX_CONFIG_LINES} in a config file, ${MAX_DELETE_LINES} for a pure deletion) ` +
     `in one file, at most ${MAX_EDITS_PER_TURN} per turn. Files outside a git repo, the Claude config folder and files in the repo that git ignores and does not track (a gitignored and untracked file is local setup no agent can reach) are yours. ` +
     `Set ANTHOLOGY_DELEGATION=0, or "delegation": false in .claude/anthology.json of a repo approved in /anthology:setup, to turn this off.${rule}`
