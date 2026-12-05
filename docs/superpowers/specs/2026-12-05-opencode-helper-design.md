@@ -41,9 +41,14 @@ Users with neither a key nor a Go plan are not served and see no change.
 
 ### Evidence we have and evidence we lack
 
-We have the cost audit above, the OpenCode Go plan and model research of 2026-12-05, the OpenCode V2 headless-flag research of the same day, the research on Anthropic API keys as a helper engine (Agent SDK, OpenCode, OpenClaw, terms and cost) and the Claude 5.5 tier evidence. We have no user research. The requests for the researcher are under Open questions: how much of the audited usage was work the helper could take, and whether users with a key or a Go plan want this. The research on a gateway or router that reaches Go models from Claude Code is still pending, and so is the research on reusing the user's MCP servers and plugins in the worker.
+We have the cost audit above, the OpenCode Go plan and model research of 2026-12-05, the OpenCode V2 headless-flag research of the same day, the research on Anthropic API keys as a helper engine (Agent SDK, OpenCode, OpenClaw, terms and cost) and the Claude 5.5 tier evidence. We have no user research. The requests for the researcher are under Open questions: how much of the audited usage was work the helper could take, and whether users with a key or a Go plan want this. The research on reusing the user's MCP servers and plugins in the worker is still pending.
 
-One fact is measured, not researched: the owner's Anthropic API key works with headless `claude -p` on Haiku 5.5 and on Sonnet 5.5, with the key in `ANTHROPIC_API_KEY`, the OAuth token unset and a separate config directory. Interactive Claude Code refuses the same key. So the key needs no other engine, and the helper can only use it headless.
+Two facts are measured, not researched:
+
+- The owner's Anthropic API key works with headless `claude -p` on Haiku 5.5 and on Sonnet 5.5, with the key in `ANTHROPIC_API_KEY`, the OAuth token unset and a separate config directory. Interactive Claude Code refuses the same key. So the key needs no other engine, and the helper can only use it headless.
+- Headless `claude -p` 2.1.332 reaches OpenCode Go directly, with no proxy and no gateway: `ANTHROPIC_BASE_URL` set to `https://opencode.ai/inference/go/anthropic`, `ANTHROPIC_AUTH_TOKEN` set to the Go key, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` unset, and `--model glm-5.3-flash`. A plain reply and a Read tool call both worked, in 2 turns. Go's docs list Claude Code as a validated client, and Go accepts Claude Code's built-in session header ([Go docs, "Where can I use it"](https://opencode.ai/docs/console/go/)). Claude Code prints `unrecognized_model` for a Go model name, and its `total_cost_usd` is only a guess for a model it does not know, so the real Go cost is read from `https://opencode.ai/inference/go/v1/usage`.
+
+The research on fx (Vercel Labs) found no cost reporting, probably no prompt caching on the Anthropic path, no validation against Go and a 0.0.x release history that changes often.
 
 ## Decisions
 
@@ -70,6 +75,7 @@ This log is kept in order. Where a later decision replaces an earlier one, the e
 - Keep the container, the permission list, no plan login, the proxy where possible and the per-run cap.
 - The engine decision (latest): the helper engine is Claude Code itself, run headless as `claude -p` or the Agent SDK. The helper then uses the same MCP servers, skills, agents and Anthology guard as the user's Claude setup: one source of connections, no copying. The owner left the how to the lead.
 - Measured fact, from the lead: the owner's Anthropic API key works with headless `claude -p` (Haiku 5.5 and Sonnet 5.5, key in `ANTHROPIC_API_KEY`, OAuth token unset, a separate config directory), although interactive Claude Code refuses it. So the API-key engine is the Claude Code engine directly, and OpenCode is not needed for the key. No key details are recorded here.
+- Measured fact, from the lead: headless `claude -p` 2.1.332 reaches OpenCode Go directly, with no proxy: `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic`, `ANTHROPIC_AUTH_TOKEN` set to the Go key (kept in `~/.config/anthology/opencode-go.env`), `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` unset, and `--model glm-5.3-flash`. A plain reply and a Read tool call both worked, in 2 turns. No key value is recorded here.
 
 ### The lead's design calls (2026-12-05)
 
@@ -114,11 +120,18 @@ The lead's earlier key-pool design (named profiles, a project or job mapping, fa
 Round 3, answering the owner's engine decision (the details marked Pending wait on the research):
 
 28. The engine is Claude Code itself, spawned by `anthology helper run` as headless `claude -p` or the Agent SDK. The same MCP servers, skills, agents and Anthology guard apply, with no copy of any of them (section 10.2).
-29. The helper run never uses the plan login. It runs on an API key, or on `ANTHROPIC_BASE_URL` pointing at a gateway or router that reaches Go models (section 10.3). The gateway or router specifics are Pending: the owner will send them.
+29. The helper run never uses the plan login. It runs on an API key, or on Go directly through `ANTHROPIC_BASE_URL` set to Go's Anthropic endpoint with the Go key in `ANTHROPIC_AUTH_TOKEN` (section 10.3). The first version of this call expected a gateway or router for Go; the measurement below removed that need.
 30. Each job gets a filtered subset of MCP servers and tools, read-only where possible (section 10.4).
 31. Tests and the diff decide. Failures escalate to Sonnet on the plan, by the existing rule in section 7.
 32. OpenCode is an optional alternative engine behind the same engine interface, not the default (section 10.5). The container and permission-list design of rounds 1 and 2 belongs to that engine.
-33. A second engine, fx from Vercel Labs, is under research. Nothing depends on it, and the engine slot stays pluggable (section 10.6).
+33. A second engine, fx from Vercel Labs, was under research. It is skipped for now: no cost reporting, probably no prompt caching on the Anthropic path, Go not validated against it and a 0.0.x release history that changes often. The engine slot stays pluggable (section 10.6).
+
+Round 4, after the measurement that Claude Code reaches Go directly:
+
+34. One engine, Claude Code, serves both the Anthropic key and Go. Q19 (the gateway or router) is closed: there is none. OpenCode stays only as an optional alternative engine.
+35. Claude Code prints `unrecognized_model` for Go model names, and its `total_cost_usd` is a guess for models it does not know. For Go jobs the real cost is read from `https://opencode.ai/inference/go/v1/usage`, before and after the run (section 10.7). `total_cost_usd` is used only for the key's Sonnet and Haiku.
+36. Helper transcripts go to a helper-only location and are cleaned after each run, so repo content and Go or key traffic do not pile up in the user's own Claude transcripts, and the weekly report does not count helper runs as Claude plan tokens (section 10.2).
+37. The Go key lives in `~/.config/anthology/<name>.env` like the Anthropic key, mode 600, and the `Read` deny covers it. For a Go run the command sets `ANTHROPIC_AUTH_TOKEN` to it. A user without OpenCode reaches the Go step through an explicit setup option, `--helper-go <variable name>` (planner's proposal, parallel to `--helper-key`; Q22).
 
 ## Goals
 
@@ -201,10 +214,10 @@ Round 3, answering the owner's engine decision (the details marked Pending wait 
 `anthology helper run` starts a job only when all of these hold:
 
 1. At least one engine passes its own check. There is no required minimum (the owner's answer to Q13): the helper works with a key, a Go plan, both, or neither, and with neither nothing changes.
-   - The Claude Code engine passes when the `claude` program is found (the way the release tooling finds it, or `CLAUDE_BIN`) and a credential source is configured: the key entry (variable name, key file with mode 600, not stopped for credit or cap) or, once specified, a gateway entry (Pending, section 10.3). Claude Code itself being installed is not enough, because the plan login is never a source.
-   - The OpenCode engine passes when OpenCode is installed, `opencode models` lists `opencode-go/*` and the Go roles are set (section 10.5). It is not needed for the key.
+   - The Claude Code engine passes when the `claude` program is found (the way the release tooling finds it, or `CLAUDE_BIN`) and a credential source is configured: the key entry (variable name, key file with mode 600, not stopped for credit or cap) or the Go entry (variable name, key file with mode 600, Go roles set). Claude Code itself being installed is not enough, because the plan login is never a source.
+   - The OpenCode engine, optional, passes when OpenCode is installed, `opencode models` lists `opencode-go/*` and the Go roles are set to run on it (section 10.5). Neither the key nor Go needs it.
 2. The repo is approved in `/anthology:setup` and its `.claude/anthology.json` says `"helper": true`.
-3. Docker is installed and running, because the test command runs in a container under the project's Docker rule, and the OpenCode engine runs in one.
+3. Docker is installed and running, because the test command runs in a container under the project's Docker rule, and the optional OpenCode engine runs in one.
 
 Setup checks these when it offers the helper. The command checks them again at each run, because the user can remove a key, sign out or edit settings by hand. A job needs a model from an engine that passes. A gate that fails makes the command print `unavailable` with the reason and do no work; the lead then routes the job to Sonnet.
 
@@ -220,7 +233,7 @@ A role names an engine and a model. The Go roles below apply only when Go is con
 | harder | Harder bulk jobs and large digests | Kimi K3.1 Pro | Terminal-Bench 4.1 59.7 (Sonnet 5.5: 63.9); cap 60 USD, about 588 requests per 5 hours | about 11 |
 | backup | When the model for the job is down | Hy4, once its hosting is confirmed (Q4) | Terminal-Bench 4.1 37.9; cap 60 USD, about 2,710 requests per 5 hours | about 2.3 |
 
-How Go models are reached depends on the engine. Through the OpenCode engine they run today as `opencode-go/<id>`. Through the Claude Code engine they need the gateway or router of section 10.3, which is Pending. Until it lands, a Go role runs on the OpenCode engine.
+Go models run on the Claude Code engine directly: the command sets `ANTHROPIC_BASE_URL` to Go's Anthropic endpoint and passes the model name, for example `--model glm-5.3-flash` (measured, section 10.3). No gateway, router or OpenCode is needed. A Go role can still name the optional OpenCode engine, where the model is `opencode-go/<id>`.
 
 With a key and no Go plan, the roles are the key's two models, run on the Claude Code engine: Haiku for mechanical and exact-spec jobs (the `everyday` level) and Sonnet for the harder ones (the `harder` level). With both, the defaults are the lead's call in round 2: the Go everyday model, the key's Sonnet for harder jobs, and the key's Haiku for exact-spec jobs when Go's window is near full. The user can change any role. With both configured, the Go harder-jobs model and its budget share apply only if the user picks that model for the role. The key spends real money, so its Haiku takes over only for the near-full case, and the key's own cap still stops it.
 
@@ -230,7 +243,7 @@ GLM-5.4 (44.2; about 198 requests per 5 hours, about 32 Flash requests per reque
 
 Each Go role also has a budget share: the largest part of the monthly allowance that the role's model may use. The harder role defaults to about 15 percent. The everyday and backup roles have no share by default, because the window guard in section 7 covers them; the user can set one. The caps change often and a Go plan's allowance is shared across models, so the builder rechecks all of these numbers before the defaults ship.
 
-Which models. The owner's decision: any provider and model the user configures is allowed, including free "Contributor" ones. Anthology has no allow-list and no deny-list. The only check is that the role's value is an engine and a model id that the engine lists (for OpenCode, `opencode models`; for Claude Code, the key's two recorded ids or, Pending, the gateway's ids), so a typo fails at setup and not in the middle of a job. A model that is neither a Go model nor on the user's key bills whatever account its provider uses, and the quota guard and budget shares in section 7 do not see it.
+Which models. The owner's decision: any provider and model the user configures is allowed, including free "Contributor" ones. Anthology has no allow-list and no deny-list. The only check is that the role's value is an engine and a model id that the engine lists (for the key, its two recorded ids; for Go on Claude Code, the id list from Go, with how to read it left to the builder; for OpenCode, `opencode models`), so a typo fails at setup and not in the middle of a job. Claude Code itself prints `unrecognized_model` for a Go name and does not validate it. A model that is neither a Go model nor on the user's key bills whatever account its provider uses, and the quota guard and budget shares in section 7 do not see it.
 
 The command always passes the model explicitly. It never relies on an engine's default, because over a limit an engine can fall back to a model the user never chose.
 
@@ -244,9 +257,9 @@ The roles live in the user's settings, never in the repo. A repo that could name
 
 A new step at the end of `/anthology:setup`, after project rules and agent choice:
 
-1. Detect what the helper could use, without asking users who have nothing: a user who has only an API key reaches the step through an explicit setup option `--helper-key <variable name>` (the lead accepted this; the builder settles its exact form). A Go plan is detected with `opencode models` on the host when OpenCode is installed. With neither, the step says nothing and changes nothing, so a user with neither sees no change. The docs explain what the helper works with.
-2. With a key, a Go plan or both, ask whether to set up the helper. For a key, show the variable name, the monthly cap and the two recorded model ids, and check the key file (section 10.7). For Go, show the three roles with their defaults, each role's budget share and the quota behavior (wait, or Sonnet at once). The user can change any role. For a model in the built-in table, setup shows the one-line data-terms note beside it.
-3. Show the changes as diffs, like the rest of setup: the roles, shares, key entry and quota behavior written to the user's settings, the `Read` deny for `~/.config/anthology/` when a key is set up, an allow entry for `anthology helper run` so the lead can start it without a prompt each time, and, for the current repo only when it was approved in the memory step, `"helper": true` in `.claude/anthology.json`. Apply them after the single confirmation.
+1. Detect what the helper could use, without asking users who have nothing: a user who has only an API key reaches the step through an explicit setup option `--helper-key <variable name>` (the lead accepted this; the builder settles its exact form). A user who has only Go reaches it the same way, through `--helper-go <variable name>` (planner's proposal, Q22); a Go plan is also detected with `opencode models` on the host when OpenCode is installed, because OpenCode is no longer required for it. With neither, the step says nothing and changes nothing, so a user with neither sees no change. The docs explain what the helper works with.
+2. With a key, a Go plan or both, ask whether to set up the helper. For a key, show the variable name, the monthly cap and the two recorded model ids, and check the key file (section 10.7). For Go, check the Go key file the same way, and show the three roles with their defaults, each role's budget share and the quota behavior (wait, or Sonnet at once). The user can change any role. For a model in the built-in table, setup shows the one-line data-terms note beside it.
+3. Show the changes as diffs, like the rest of setup: the roles, shares, key entry and quota behavior written to the user's settings, the `Read` deny for `~/.config/anthology/` when a key or a Go key is set up, an allow entry for `anthology helper run` so the lead can start it without a prompt each time, and, for the current repo only when it was approved in the memory step, `"helper": true` in `.claude/anthology.json`. Apply them after the single confirmation.
 4. Say what leaves the machine: the files in the job's scope go to the provider of the chosen model, under that provider's terms. Say that Extra Usage should stay off for Go. Say that the defaults were picked for Europe and US regions. Say that the worker is Claude Code, so it can reach the MCP servers the job lists, and that each job lists only what it needs. Point to the disclaimer in the helper docs.
 
 `/anthology:setup remove` takes out what step 3 wrote to the user's settings and deletes the per-model record, which is state and not notes. As with the other repo files, it leaves `.claude/anthology.json` alone, and the file stops mattering once the repo is no longer approved.
@@ -314,7 +327,7 @@ No agent can call another, and the command does not call Claude on the plan, so 
 
 The backup applies only when the model is down. A model that wrote code that fails its tests is not down, and the backup gets no second chance at it. A down harder model goes to Sonnet and not to the backup, because the backup has everyday ability and a digest or harder job on it would lower quality. This reads the owner's "backup when the default is down", the lead's "failures escalate to Sonnet" and the lead's wait rule together. The lead agreed to these rules on 2026-12-05.
 
-The quota guard applies only when Go is configured. Before each job the command reads the Go usage (the 5-hour window, the weekly window, and the share of the month used by the role's model) and does not start the job when either window is near full or the role's share is used. "Near full" is 90 percent of the window (the lead's call). The reading also counts the user's own OpenCode use, because the pool is shared. After the job, the usage in the events is added to what the guard knows. Anthology never turns on Extra Usage and calls nothing that does, and setup tells the user to leave it off, because with it on a runaway job bills Console credit. How the guard reads the usage without Anthology holding the Go credential, and whether it can see the Extra Usage setting, are left to the builder. Whether the guard works when Go is reached through a gateway is Pending.
+The quota guard applies only when Go is configured. Before each job the command reads the Go usage (the 5-hour window, the weekly window, and the share of the month used by the role's model) and does not start the job when either window is near full or the role's share is used. "Near full" is 90 percent of the window (the lead's call). The reading counts the user's own OpenCode and other Go use, because the pool is shared. The source is `https://opencode.ai/inference/go/v1/usage`, read with the Go key, which the command already holds to run the job. The command reads it before the job and again after, and the difference is the allowance the job used. Claude Code's own cost figure is not used for Go, because it is a guess for models it does not know. Anthology never turns on Extra Usage and calls nothing that does, and setup tells the user to leave it off, because with it on a runaway job bills Console credit. The shape of the usage response, and whether it shows the Extra Usage setting, are left to the builder.
 
 ### 8. The per-model record and the weekly measurement
 
@@ -353,28 +366,29 @@ The command talks to an engine through one small interface: start a run from a j
 
 The worker is Claude Code run headless by the binary, as `claude -p` or the Agent SDK (the TypeScript or Python package, each of which bundles a native Claude Code binary). Which of the two, and which flags, is left to the builder. What the research found that the choice must respect:
 
-- Auth. `ANTHROPIC_API_KEY` is read from the process environment. In non-interactive `claude -p` the key beats a plan login whenever it is present. A run that has no key and no gateway must refuse to start and must not fall through to the plan login (section 10.3).
+- Auth. `ANTHROPIC_API_KEY` is read from the process environment. In non-interactive `claude -p` the key beats a plan login whenever it is present. For Go, `ANTHROPIC_AUTH_TOKEN` carries the Go key and `ANTHROPIC_BASE_URL` points at Go's Anthropic endpoint. A run that has neither a key nor a Go key must refuse to start and must not fall through to the plan login (section 10.3).
 - No bare mode. `--bare` never reads OAuth or the keychain, but it also skips every hook, plugin hook and SDK hook callback, so the Anthology guard would not run. The engine does not use bare mode.
 - The user's setup. With the default setting sources, Claude Code loads the user, project and local settings, and with them the hooks, `CLAUDE.md`, agents, skills and MCP servers the user already has. That is the owner's intent: one source, no copying. The plugins `anthology` and `anthology-guardrails` load through the user's settings, so the Anthology guard runs inside the worker.
 - Embedded session. Anthology treats a session as embedded when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, or when the entrypoint starts with `sdk-` and the flag is unset (see [Host mode](../../agents.md#host-mode)). In an embedded session Anthology adds no routing guide, no memory index and no delegation text, and the guardrails stay on. The helper's worker is such a session, which is what it needs: it gets the guard and none of the lead's coordinator rules. The builder proves that `claude -p` run by the binary is detected as embedded, or sets the flag.
 - Clean environment. The SDK's `env` option replaces the subprocess environment. The command builds the worker's environment explicitly from a short list (what Claude Code needs to run, the key or base URL, and the caps), so no other secret in the lead's environment reaches the worker.
 - Built-in limits and results. The SDK offers `maxBudgetUsd`, `maxTurns`, `disallowedTools`, `permissionMode`, structured JSON output and a programmatic PreToolUse hook that can deny a call, and its result carries `total_cost_usd` and `modelUsage`. Those figures are client-side estimates, not the bill. The CLI equivalents are checked by the builder.
+- Transcripts. Claude Code writes a transcript of every run under its config directory, where the user's own sessions live. Helper transcripts go to a helper-only location and are deleted after each run, once the command has taken what it needs from the result (the lead's call). That keeps repo content and key or Go traffic from piling up in the user's own history, and it keeps the weekly report from counting helper runs as Claude plan tokens. How the location is set is tied to the config directory question below.
 - Repo hooks. Project settings load, so the repo's own hooks and MCP servers run in the worker as they do for the user. The helper only runs in a repo the user approved in `/anthology:setup`, so this is the user's own code, but it means the key in the process environment is visible to every hook and MCP server the run starts. That is a reason for the proxy of section 10.4.
 
 Pending: the exact Claude Code flags, and whether the worker can use the user's own config directory. The measured run used a separate config directory, which keeps the plan login out of the way but also holds none of the user's MCP servers, plugins or settings. A separate directory therefore conflicts with "same setup, no copying". The default to test is the user's own config with only the authentication overridden. The builder proves by a test that, with the user's plan login present and a key set, a run bills the key and not the plan. If that fails, the fallback is a helper config directory that links to the user's MCP, plugin and settings sources by reference rather than copying them, and the lead decides from the research.
 
 Pending: a no-key spike that proves, under `claude -p` with default setting sources, that the Anthology guard fires on a denied command, that the session is detected as embedded and that no plugin errors are reported. The spike is a separate task with its own report.
 
-#### 10.3 Authentication, the key and the gateway
+#### 10.3 Authentication, the keys and Go
 
 The helper run never uses the plan login (the lead's call). For every run the command sets one of two sources:
 
 - An Anthropic API key in `ANTHROPIC_API_KEY`, with `ANTHROPIC_BASE_URL` left at Anthropic or pointed at the credential-injecting proxy of section 10.4. This is measured: the owner's key works with headless `claude -p` on Haiku 5.5 and Sonnet 5.5, with the OAuth token unset and a separate config directory, and interactive Claude Code refuses it. The helper therefore always runs headless. What the measurement does not show is whether it also works with the user's own config directory, which the reuse of MCP servers and plugins needs (section 10.2).
-- Pending, the owner will send the specifics: `ANTHROPIC_BASE_URL` pointing at a gateway or router that reaches Go models, so the Go roles can run on the Claude Code engine. The open points are which gateway or router, how it maps Claude Code's model names to Go models, how it authenticates, whether it passes the Go usage and errors through so the guard of section 7 still works, and how it is installed and kept running. Nothing in this section is final until those arrive.
+- An OpenCode Go key, used directly. This is measured, with no proxy, gateway or router: headless `claude -p` 2.1.332 ran with `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic`, `ANTHROPIC_AUTH_TOKEN` set to the Go key from `~/.config/anthology/opencode-go.env`, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` unset, and `--model glm-5.3-flash`. A plain reply and a Read tool call both worked, in 2 turns. Go's docs list Claude Code as a validated client and Go accepts Claude Code's built-in session header ([Go docs, "Where can I use it"](https://opencode.ai/docs/console/go/)). Claude Code prints `unrecognized_model` for the Go model name, which the builder checks for side effects (the context window it assumes, effort and compaction). So Q19, the gateway or router, is closed: there is none.
 
-For every run the command also unsets the OAuth and auth-token variables (for example `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN`; the builder lists the full set) and does not enable OpenCode's `claude-agent` provider. A plan login would draw on the plan limits, which defeats the goal. Anthropic's Claude Code legal page says developers using the Agent SDK should use API keys, that third-party Claude.ai logins are not allowed, and that routing requests through Free, Pro, Max or Ultra credentials for users is not allowed. A key the user provisioned and that bills to the user is fine.
+For every run the command also unsets the plan's OAuth variables (for example `CLAUDE_CODE_OAUTH_TOKEN`; the builder lists the full set) and does not enable OpenCode's `claude-agent` provider. `ANTHROPIC_AUTH_TOKEN` is set only to the Go key on a Go run and is unset on a key run, and `ANTHROPIC_API_KEY` is set only on a key run. A run never carries both. A plan login would draw on the plan limits, which defeats the goal. Anthropic's Claude Code legal page says developers using the Agent SDK should use API keys, that third-party Claude.ai logins are not allowed, and that routing requests through Free, Pro, Max or Ultra credentials for users is not allowed. A key the user provisioned and that bills to the user is fine.
 
-The key entry. The user's settings hold one entry: the name of the environment variable that holds the key (never the key), a monthly spend cap in USD, and the two models below. The key itself lives only in `~/.config/anthology/<name>.env`, as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the variable. Setup does not ask for the key value. It writes the entry after the user states the variable name and the cap, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the file. A repo cannot name a key, a cap or a key file, for the same reason it cannot pick a model.
+The key entry. The user's settings hold one entry for the Anthropic key: the name of the environment variable that holds the key (never the key), a monthly spend cap in USD, and the two models below. A second entry, for Go, holds the name of the variable that holds the Go key and the Go roles. Both follow the same rules. Each key itself lives only in `~/.config/anthology/<name>.env` (the Go key's file is `opencode-go.env` in the measured setup), as a `KEY=value` line, in a folder of mode 700 and a file of mode 600, the same rule the routing guide sets for every credential. The command reads that file itself. A key value never appears in a settings file, a repo, a commit, a log, a result or a report, which name only the variable. Setup does not ask for the key value. It writes the entry after the user states the variable name and the cap, checks that the file exists and has mode 600 without reading the value into any output, and says how to create the file. Setup also adds a `Read` deny for `~/.config/anthology/` to the user's settings, as it does for the Chrome profile folders, so no agent reads the file. A repo cannot name a key, a cap or a key file, for the same reason it cannot pick a model.
 
 Models on the key. Only the latest Sonnet and the latest Haiku run on it. The owner's rule is that setup resolves "latest" to the current model ids and records them in the user's settings, and a later Anthology release updates them. Claude Code also accepts the aliases `sonnet` and `haiku`, which follow new models by themselves. Pending: whether the helper passes the recorded ids, as the owner's rule says, or the aliases; the lead decides with the research. Which jobs go to which model follows the tier rules: Haiku for mechanical and exact-spec jobs (the `everyday` level), Sonnet for the harder helper jobs (the `harder` level).
 
@@ -387,12 +401,12 @@ Claude Code can reach everything the user has connected, so the safety of this e
 - Skills and agents. They load from the user's setup like the rest, and the filter decides what the worker may call. Pending (the lead): whether the default allows skills (instructions only, bounded by the tool list) and whether subagents are always off or the brief can allow a named one.
 - The Anthology guard. The user's `anthology-guardrails` hooks run inside the worker (section 10.2), fail-closed, as they do for the user. The filter is added to the guard and does not replace it.
 - Caps. A per-run dollar cap and a turn cap (section 10.7), and a wall-clock timeout.
-- The key out of reach. Where possible (the lead's call), the command runs a small credential-injecting proxy for the length of a run. The worker gets `ANTHROPIC_BASE_URL` pointing at the proxy and a placeholder in place of the key, and the proxy adds the real key and forwards to Anthropic or, Pending, the gateway. Then the worker, the hooks and the MCP servers it starts, and any code the job runs, never hold the key, and a prompt injection cannot read it. Anthropic's secure-deployment guidance recommends this pattern. Where the proxy cannot be built, the fallback is the key in the worker's environment for that one run, with the hazard named in the docs and the per-run cap kept.
+- The key out of reach. Where possible (the lead's call), the command runs a small credential-injecting proxy for the length of a run. The worker gets `ANTHROPIC_BASE_URL` pointing at the proxy and a placeholder in place of the key, and the proxy adds the real key and forwards to Anthropic or to Go's Anthropic endpoint. The measured Go run used no proxy, so the proxy is an addition to test, not a requirement for Go to work. Then the worker, the hooks and the MCP servers it starts, and any code the job runs, never hold the key, and a prompt injection cannot read it. Anthropic's secure-deployment guidance recommends this pattern. Where the proxy cannot be built, the fallback is the key in the worker's environment for that one run, with the hazard named in the docs and the per-run cap kept.
 - Where the worker runs. Pending (the lead, Q18): on the host, or in a container that mounts only the folder. A container keeps the worker away from the rest of the machine and holds the Docker rule, but a stdio MCP server that runs on the host, and the user's hooks that call host programs, are not reachable from inside it, which cuts against "same setup". On the host, the filter, the guard and the worktree are the isolation. The test command runs in a container with no credential in either case.
 
 #### 10.5 The OpenCode engine (optional alternative)
 
-OpenCode stays available behind the same interface for users who have a Go plan and no gateway, and as a fallback engine. It carries the round 1 and round 2 design:
+OpenCode stays only as an optional alternative behind the same interface, for example for a user who prefers it or for a model that Claude Code handles badly through Go. It is not needed for the key or for Go. It carries the round 1 and round 2 design:
 
 - Container. The run starts in a container that mounts only the folder, runs as a non-root user with no Docker socket and no other mounts, and drops all capabilities. Network access is limited to what OpenCode needs to reach the chosen model's provider, if the builder can enforce that. A `read` job's folder is mounted read-only.
 - Command. `opencode run --model <provider>/<id> --format json` with an inline config (`OPENCODE_CONFIG_CONTENT`) and `OPENCODE_DISABLE_CLAUDE_CODE=1`, so OpenCode reads neither the repo's `CLAUDE.md` nor its `.claude/skills`. OpenCode also loads `.opencode/plugins` from the repo it runs in, which makes an untrusted repo a way to run code in OpenCode, so the run must not load that folder (left open for the builder).
@@ -405,7 +419,7 @@ The OpenCode engine does not load the user's MCP servers, skills, agents or Anth
 
 #### 10.6 A second engine
 
-fx, from Vercel Labs, is under research. Nothing in this design depends on it. The interface of section 10.1 is the slot it would use.
+fx, from Vercel Labs, is skipped for now. The research found no cost reporting, probably no prompt caching on the Anthropic path, no validation against Go and a 0.0.x release history that changes often. Nothing in this design depends on it. The interface of section 10.1 is the slot it would use if that changes.
 
 #### 10.7 Credit, caps and costs
 
@@ -414,7 +428,8 @@ Credit and caps. When the key's credit or the configured monthly cap is used up,
 Costs.
 
 - Per-run cap: each run has its own dollar cap, from the job brief or a default, and a turn cap. The Claude Code engine passes them as its own budget and turn options and the proxy can enforce the dollar cap as well, since it sees every usage figure. A run that reaches the cap ends as `quota` with reason `cap`.
-- Cost from the result: the command adds the cost the run reported (`total_cost_usd` for Claude Code, the `step-finish` cost for OpenCode) to the key's month-to-date tally in the user's Anthology folder. Reported costs are client-side estimates, not the bill, so the cap in Anthology limits spending in practice and the limit on the key or its source is the hard stop. The docs say so. How the month is cut and how the tally is checked against the real bill are left to the builder.
+- Cost from the result, for the Anthropic key: the command adds `total_cost_usd` from the Claude Code result (the `step-finish` cost for OpenCode) to the key's month-to-date tally in the user's Anthology folder. This works because Claude Code knows the Sonnet and Haiku prices. Reported costs are client-side estimates, not the bill, so the cap in Anthology limits spending in practice and the limit on the key or its source is the hard stop. The docs say so. How the month is cut and how the tally is checked against the real bill are left to the builder.
+- Cost for Go: Claude Code's `total_cost_usd` is only a guess for a model it does not know, so the command ignores it for Go jobs and reads the allowance from `https://opencode.ai/inference/go/v1/usage` before and after the run (section 7). The per-run cap for a Go job is therefore a turn cap, a timeout and, where the usage endpoint allows a check during the run, an allowance cap; the builder settles which.
 - Sizing, an inference from list prices and not a measurement: a 20-turn job with 40K tokens of average context, 90 percent cache reads and 15K output tokens costs about 0.02 USD on Haiku 5.5 and about 0.35 USD on Sonnet 5.5, against about 0.09 and 1.75 USD with no caching. Haiku prices every token five times higher above a 100K-token prompt. The evaluation replaces these figures.
 
 A key pool, with several keys and failover between them, is a later phase. This design does not specify it. The rate-limit and account rules that matter for several keys need their own look then.
@@ -431,7 +446,7 @@ A key pool, with several keys and failover between them, is a later phase. This 
    - [ ] The helper is offered with a key alone, with Go alone, or with both.
    - [ ] Go-specific parts (the Go roles, the quota guard, the budget shares) apply only when Go is configured.
    - [ ] `anthology helper run` prints `unavailable` when no engine passes its gate, with a reason, and does no work.
-   - [ ] Claude Code being installed and signed in to a plan is not a credential source: with no key entry and no gateway the run refuses to start.
+   - [ ] Claude Code being installed and signed in to a plan is not a credential source: with no key entry and no Go entry the run refuses to start.
 3. The engine interface.
    - [ ] The checks, the commit, the record and the result do not depend on the engine, and a fake engine can drive them in tests.
    - [ ] A role names its engine and model, and the command passes the model explicitly and runs no other.
@@ -441,6 +456,10 @@ A key pool, with several keys and failover between them, is a later phase. This 
    - [ ] The worker's environment is built explicitly, and a secret set in the parent environment is absent from it.
    - [ ] With a plan login present and a key set, the run bills the key and not the plan, shown by a test.
    - [ ] The worker is an embedded session, so it gets the guard and no routing guide or delegation text.
+   - [ ] A Go run sets `ANTHROPIC_BASE_URL` to Go's Anthropic endpoint and `ANTHROPIC_AUTH_TOKEN` to the Go key, and leaves `ANTHROPIC_API_KEY` and the plan's OAuth variables unset. A key run sets only `ANTHROPIC_API_KEY`. No run carries both.
+   - [ ] A Go job's cost and allowance come from the Go usage endpoint, read before and after, and never from Claude Code's `total_cost_usd`.
+   - [ ] A Go model name that Claude Code reports as `unrecognized_model` does not stop the run, and its side effects are covered by a test.
+   - [ ] Helper transcripts are written to a helper-only location and deleted after each run, and the weekly report does not count helper runs as Claude plan tokens.
 5. The filtered worker.
    - [ ] A job reaches no MCP server its brief did not name, and only read-only tools of a named server where the server marks them.
    - [ ] A `read` job has no tool that writes, edits or runs a shell command.
@@ -481,10 +500,11 @@ A key pool, with several keys and failover between them, is a later phase. This 
 
 ### Pending, after the research lands
 
-1. The gateway or router that reaches Go models from Claude Code (section 10.3), with its acceptance lines.
-2. The container-or-host decision for the worker (section 10.4, Q18) and the acceptance lines that follow from it.
-3. The MCP filter mechanism and the default for skills and subagents (section 10.4).
-4. The no-key spike (section 10.2).
+1. The container-or-host decision for the worker (section 10.4, Q18) and the acceptance lines that follow from it.
+2. The MCP filter mechanism, and the default for skills and subagents (section 10.4, Q20).
+3. The research on reusing the user's MCP servers and plugins, and whether the worker can use the user's own config directory (section 10.2).
+4. The no-key spike on the guard (section 10.2).
+5. Recorded model ids or aliases for the key's models (section 10.3, Q21).
 
 ### Nice to have (P1)
 
@@ -534,7 +554,7 @@ Lagging (a month or more):
 - A fake engine behind the engine interface that emits scripted events (success, error, quota, a stall, a diff outside scope, a model that edits tests, a credit error), driving the command's decisions without a network, a key or a Go plan. A fake `claude` executable that emits the Claude Code event stream, and a fake `opencode` for the alternative engine.
 - A fake usage reader, to drive the near-full, budget and wait cases.
 - A fake Anthropic endpoint that returns scripted 200, 401, 402, credit-error and 5xx responses and usage figures, driving the credit stop, the monthly cap, the per-run cap and the model-down retry.
-- A test that sets `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` and a seeded secret in the parent environment and checks that the worker sees none of them, and that a run with no key and no gateway refuses to start.
+- A test that sets `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and a seeded secret in the parent environment and checks that the worker sees only what the command sets for that run (the key on a key run, the Go token and base URL on a Go run, never both), and that a run with no key entry and no Go entry refuses to start.
 - A filter test with a fake MCP server: a job that names no server cannot call it, and a job that names it reaches only the tools it listed.
 - A canary key in the key file, checked absent from the worker's environment, files and mounts, the result and the log, with the proxy and in the fallback.
 - The key-file checks (missing file, mode other than 600, a variable that is not set).
@@ -556,10 +576,10 @@ These are not decided here. The PR that builds each one records the choice and t
 4. Pending: whether the worker works with the user's own config directory or needs a separate one (the measured run used a separate one), and the test that a run bills the key and not the plan when the user's plan login is present.
 5. Pending: the MCP filter mechanism that avoids writing a copy of the user's MCP config, and the default for skills and subagents.
 6. Pending: whether the worker runs on the host or in a container (Q18), and, for a container, which image, how the user's MCP servers and hooks are reached, and how the proxy is reached.
-7. Pending: the gateway or router for Go models (section 10.3), once the owner sends it, including how the quota guard reads Go usage through it.
+7. Go on Claude Code: how Go model ids are listed and validated without OpenCode, the side effects of `unrecognized_model` (assumed context window, effort, compaction), and whether the Go session header Claude Code sends is enough or the builder must set one.
 8. How the credential-injecting proxy is built and run (inside the binary, one listener per run, which interface it binds), and which cases cannot use it.
 9. How "latest Sonnet" and "latest Haiku" are resolved at setup and where the ids are recorded, or whether the aliases are used (Pending).
-10. How the quota guard reads Go usage without Anthology holding the credential, how it measures each model's share of the month and the allowance per request, and whether Extra Usage can be seen. Also a check that a job bills the Go allowance and not a Console credit (OpenCode issue 66855 reports the CLI using the Console one), and where `resets_at` comes from.
+10. The shape of the Go usage response at `https://opencode.ai/inference/go/v1/usage` (the command reads it with the Go key it already holds), how it gives each model's share of the month and the allowance per request, and whether Extra Usage can be seen. Also a check that a job bills the Go allowance and not a Console credit (OpenCode issue 66855 reports the CLI using the Console one), and where `resets_at` comes from.
 11. How the month is cut for the spend cap, how the tally is checked against the real bill, whether Anthropic exposes the remaining credit to a key, and how a credit or cap stop is cleared.
 12. The wall-clock timeout per mode and the start window that decides "the model is down".
 13. The user-settings file for the roles and the key entry (a block in the existing user state file or a file of its own), the exact allow entry setup adds for `anthology helper run`, and how `perm classify` treats the new subcommands (`helper run` writes, so it is never read-only; `report` and a `check` subcommand are).
@@ -567,7 +587,7 @@ These are not decided here. The PR that builds each one records the choice and t
 15. Where the command creates worktrees and which base ref it uses, given that the routing guide tells agents never to run `git worktree add`; and how an input outside the folder (a long log) reaches a `read` job, for example a read-only scratch folder.
 16. The new code: a crate and its row in `ci/test-weights.tsv`, the in-house JSON the workspace uses (the `no_serde_json` guard forbids `serde_json`), a `docs.rs` entry for the new page, the `anthology-cli` graph change that needs a binary tag and `lock write`, and the setup and session-start goldens.
 17. What counts as a fix round for the weekly report.
-18. The exact form of the `--helper-key <variable name>` setup option.
+18. The exact form of the `--helper-key <variable name>` setup option and, if the lead accepts it (Q22), `--helper-go <variable name>`.
 19. For the OpenCode engine: the container image, how its Go sign-in reaches the container, how the run avoids loading `.opencode/plugins`, and whether network egress can be limited to the provider.
 
 ## Open questions
@@ -578,7 +598,6 @@ Blocking:
 - Q2 (owner): is a 70 percent first-run green rate the right bar, what are the pass rate P and job count N at which a model is offered a harder job, and is "fix rounds no worse than Claude" the right quality bar?
 - Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
 - Q18 (lead, Pending): does the Claude Code worker run on the host or in a container? A container isolates the worker but cuts it off from host MCP servers and hooks. The host keeps "same setup" and relies on the filter, the guard and the worktree.
-- Q19 (owner, Pending): the gateway or router that lets Claude Code reach Go models. The owner will send the specifics.
 
 Non-blocking:
 
@@ -589,6 +608,7 @@ Non-blocking:
 - Q10 (lead): should the final check of helper output always be a Sonnet review, or may the lead check small diffs itself? The savings depend on it.
 - Q20 (lead, Pending): the worker's defaults for skills and subagents, and the MCP filter mechanism (section 10.4).
 - Q21 (lead, Pending): the recorded model ids or the aliases `sonnet` and `haiku` for the key's models.
+- Q22 (lead): confirm `--helper-go <variable name>` as the way a user without OpenCode reaches the Go step, parallel to `--helper-key`.
 
 Closed:
 
@@ -600,17 +620,15 @@ Closed:
 - Q14 and Q15 (owner): no organization logic and no plan-credit linking. It is just an Anthropic API key.
 - Q16 (lead): a credit or cap stop only reports. The lead then applies the same rule as for Go quota out: wait if other work can proceed, Claude plan Sonnet only if blocked or urgent.
 - Q17 (lead): the both-configured defaults of section 2.
-- The engine (owner): Claude Code itself, headless, with the user's own MCP servers, skills, agents and Anthology guard. OpenCode is the optional alternative.
+- Q19 (owner): the gateway or router for Go. Closed by measurement: Claude Code reaches Go directly, so there is none.
+- The engine (owner): Claude Code itself, headless, with the user's own MCP servers, skills, agents and Anthology guard. One engine serves both the Anthropic key and Go. OpenCode is the optional alternative, and fx is skipped for now.
 
 ## Phasing
 
 0. Evaluation, already running: confirms the defaults, the cost or allowance per request and the 70 percent bar on real jobs. Nothing ships before it reports.
 1. The no-key spike on the Claude Code engine (section 10.2), a separate task. It settles whether the guard fires in the headless worker.
-2. The binary: the switch key, the engine interface, role validation, the data-terms table, the preflight, the guard and `helper run` with the Claude Code engine on the key, with the filter, the proxy and the caps. Then the setup step, the session-start line and the docs. The docs ship with the feature, not after it. The order inside this phase follows the research on the worker's placement (Q18).
-3. Go models: the gateway or router of section 10.3 once the owner sends it. Until then, Go runs on the OpenCode engine (phase 4).
-4. The OpenCode engine, with its container and permission list, for users who have Go and no gateway.
-5. P1: the weekly report, the record's offers, the secret scan and the status pane.
-
-Which of phases 3 and 4 comes first depends on how soon the gateway research lands. Both are behind the engine interface, so neither reshapes the command.
+2. The binary: the switch key, the engine interface, role validation, the data-terms table, the preflight, the guard and `helper run` with the Claude Code engine on the Anthropic key and on Go, with the filter, the proxy, the caps and the usage reads. Then the setup step, the session-start line and the docs. The docs ship with the feature, not after it. The order inside this phase follows the research on the worker's placement (Q18) and on reusing the user's MCP servers and plugins.
+3. The OpenCode engine, optional, with its container and permission list. It waits for a reason to build it and is not on the path to shipping.
+4. P1: the weekly report, the record's offers, the secret scan and the status pane.
 
 Release steps once built, from the project map: a change to the `anthology-cli` graph needs a bin tag and `lock write`; the plugin folder change needs a `plugin.json` bump above its latest tag and a changelog fragment; the setup and session-start goldens are re-blessed; the new page goes in `DOC_PAGES` and the docs guard; the PR body carries the map line for the new subcommand and the new switch. No agent is added, so the roster, `BUDGET` and routing-guide checks stay as they are.
