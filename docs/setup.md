@@ -21,6 +21,8 @@ It checks your machine, then shows every change and applies them only after you 
    - denies `Read(...)` on the Chrome and Chromium data folders and everything under them: `~/Library/Application Support/Google` and `.../Chromium` on macOS, `~/.config/google-chrome` and `~/.config/chromium` (with the `-beta`, `-dev` and similar channel variants) on Linux;
    - allows `Read(...)` on the parent folder of the plugin's install location, so agents can read their own knowledge files. Outside auto mode, Claude Code does not auto-approve those reads;
    - sets `worktree.baseRef` to `"head"`, so agents that work in a worktree start from your current commit instead of the remote's default branch;
+   - sets `crossSessionInbound` to `"accept"`, so other Claude Code sessions on this machine can send this one messages (see [Messaging between sessions](#messaging-between-sessions)). Setup adds it only when the key is not set yet: a value you already set, whatever it is, is left as it is and the preview does not show the key;
+   - sets `model` to `"sonnet"` and `advisorModel` to `"opus"`, so Sonnet runs the session and consults Opus at decision points (see [Default model](#default-model)). Each key is added only when it is not set yet: a value you already set, whatever it is, is left as it is;
    - only if you say yes to its own question: removes `CLAUDE_CODE_SUBAGENT_MODEL` from the `env` block (see [Agent models](agents.md#agent-models)).
 5. **Memory.** Approves the current repo for memory (you can decline this step). That adds two `merge=union` lines to the repo's `.gitattributes` and `"autoMemoryEnabled": false` to the repo's committed `.claude/settings.json`, merged into what is there.
    - The preview shows the `.gitattributes` change as a diff. It adds only the lines that are missing and keeps the rest of the file. Commit the file: a worktree or clone made from a commit without it does not union-merge the index files.
@@ -98,6 +100,24 @@ claude plugin uninstall <plugin> -s <scope>
 
 `claude plugin list` shows where each copy came from and at which scope it is installed.
 
+## Messaging between sessions
+
+Claude Code sessions on one machine can message each other. Setup sets `crossSessionInbound` to `"accept"` in `~/.claude/settings.json` (see step 4 above), so a session takes in messages from other sessions without asking. The setting has three values:
+
+- `accept`: the message is delivered;
+- `hold`: the session is told a message arrived, and it is not delivered;
+- `refuse`: the message is dropped.
+
+To stop receiving messages, set the key to `"refuse"` (or `"hold"`) in `~/.claude/settings.json`. Setup does not set it again once the key has a value. To also stop a session from sending or listing, add permission deny rules for `SendMessage` and `ListAgents`.
+
+A lead session can message its nested agents too. `ListAgents` lists each running agent with its id, and `SendMessage` with that id delivers the text at the agent's next tool round. A finished agent is resumed with the message. Messaging needs Claude Code 2.1.224 or newer, on macOS or Linux. Messages between sessions on this machine go over a local socket and never through Anthropic.
+
+## Default model
+
+Setup sets `model` to `"sonnet"` and `advisorModel` to `"opus"` in `~/.claude/settings.json` (see step 4 above). Sonnet runs the session, and Opus is the advisor it consults at decision points. For a planning-heavy session, run `/model opus` to get full Opus.
+
+The Opus advisor works on the Anthropic API directly. Behind an LLM gateway (`ANTHROPIC_BASE_URL` set) it can be silently off: the session runs on Sonnet alone and nothing says so. This was measured once, behind one gateway, with `advisorModel` set and the advisor not attached. The cause is not confirmed: Claude Code's binary gates the advisor on the provider, a flag and the model, and which one held it back was not determined. Run `/advisor` to check. If it is off, use `/model opus` for planning-heavy sessions. `/advisor off` turns the advisor off.
+
 ## Updating
 
 Auto-update is off by default for third-party marketplaces such as `anthology`. Turn it on in `/plugin` > **Marketplaces** > `anthology`. Claude Code then checks the marketplace after a session starts and updates the installed plugins on disk. It shows "Plugin updated", and the new version loads after `/reload-plugins` or at your next launch.
@@ -125,7 +145,7 @@ To clean up by hand instead, quit all Claude Code sessions first. Then delete on
 
 Run `/anthology:setup remove`. It shows every change first and asks you to confirm. It:
 
-- takes out the settings entries Anthology added: the `Bash(atl *)` and `Bash(anthology-mem save *)` allows, the Chrome deny rules and the plugin-read allow. Rules you added yourself are never touched. `worktree.baseRef` goes back to its previous value, and so does `CLAUDE_CODE_SUBAGENT_MODEL` if setup removed it;
+- takes out the settings entries Anthology added: the `Bash(atl *)` and `Bash(anthology-mem save *)` allows, the Chrome deny rules and the plugin-read allow. Rules you added yourself are never touched. `worktree.baseRef` goes back to its previous value, and so does `CLAUDE_CODE_SUBAGENT_MODEL` if setup removed it. `crossSessionInbound` goes too, but only while it still reads `"accept"` (a value you set, or changed since, stays). `model` and `advisorModel` go the same way: each is taken out only while it still reads the value setup wrote (`"sonnet"` and `"opus"`);
 - takes out the `autoMemoryEnabled` and `attribution` lines setup added to each approved repo's committed `.claude/settings.json` (or restores the value they had), so Claude Code's own auto memory and attribution run again there. The file is deleted only if setup created it and nothing else is in it. Review and commit that change;
 - deletes the downloaded ATL, ATL's local history (`~/.claude/anthology/atl/`), the same two for the legacy rtk install if they are still there (`<plugin data>/rtk/` and `~/.claude/anthology/rtk/`) and `~/.claude/anthology/state.json`;
 - optionally removes the repo approvals. It asks, and recommends keeping them, so memory keeps working if you reinstall.
