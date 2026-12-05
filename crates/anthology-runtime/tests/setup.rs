@@ -2805,7 +2805,45 @@ mod project_rules_test {
         };
         assert_eq!(names("files"), ["CLAUDE.md", "docs/overrides.md"]);
         assert_eq!(names("rules"), ["docs/overrides.md", "missing.md"]);
+        assert_eq!(at(pr, &["rules_rejected"]).as_i64(), Some(0));
         assert_eq!(text_at(pr, &["agents"]), "per-job");
+    }
+
+    /// The preview never echoes a `rules` entry that no agent would be sent: it counts them.
+    #[test]
+    fn preview_counts_unusable_rules_entries_instead_of_echoing_them() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(
+            &repo,
+            r#"{"rules": ["ok.md", "/etc/hosts", "../x.md", "a`b.md", "a\nb.md", "", 7, "ok2.md"]}"#,
+        );
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        let shown: Vec<&str> = at(pr, &["rules"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(shown, ["ok.md", "ok2.md"]);
+        assert_eq!(at(pr, &["rules_rejected"]).as_i64(), Some(6));
+        // More entries than agents read: the preview shows only what counts.
+        let many: Vec<String> = (0..12).map(|i| format!("\"r{i}.md\"")).collect();
+        write_config(&repo, &format!("{{\"rules\": [{}]}}", many.join(", ")));
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let shown = at(&v, &["project_rules", "rules"]).as_array().unwrap().len();
+        assert_eq!(shown, 8);
+    }
+
+    /// `null` means no `rules` key (the default file is in use); a key that is not a list
+    /// reads as an empty list, so no default file is in use either.
+    #[test]
+    fn preview_shows_an_empty_list_for_a_rules_key_that_is_not_a_list() {
+        let Some((f, repo)) = repo_fx() else { return };
+        write_config(&repo, r#"{"rules": "docs/overrides.md"}"#);
+        let v = f.preview_d(Some(&repo), &f.deps());
+        let pr = at(&v, &["project_rules"]);
+        assert_eq!(at(pr, &["rules"]), &Value::Array(Vec::new()));
     }
 
     #[test]
@@ -2833,6 +2871,7 @@ mod project_rules_test {
             ],
         );
         assert_eq!((code, err.as_str()), (0, ""), "{v:?}");
+        assert!(f.approved(FAKE_REPO_KEY), "the file is written in an approved repo");
         assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
         assert_eq!(
             fs::read_to_string(repo.join(CONFIG)).unwrap(),
@@ -2880,7 +2919,60 @@ mod project_rules_test {
         let (code, v, _) = apply_main(&f, &repo, &["--agents", "project"]);
         assert_eq!(code, 0, "{v:?}");
         assert!(text_at(&v, &["project_rules", "skipped"]).contains("not a JSON object"));
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(false));
         assert_eq!(fs::read_to_string(repo.join(CONFIG)).unwrap(), "[1]");
+    }
+
+    /// A `--rules` value goes into a file every agent is told to read, so one that is not a
+    /// plain path inside the repo is refused before anything is applied (a usage error, exit 2).
+    #[test]
+    fn apply_refuses_rules_that_are_not_plain_paths_inside_the_repo() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let outside = f.c.mem.fake_repo("outside");
+        fs::write(outside.join("evil.md"), "x").unwrap();
+        symlink(outside.join("evil.md"), repo.join("link.md")).unwrap();
+        fs::create_dir(repo.join("adir")).unwrap();
+        let long = format!("{}.md", "a".repeat(300));
+        for bad in [
+            "/etc/x",
+            "../x",
+            "docs/../../x",
+            "",
+            "a`b.md",
+            "a\nb.md",
+            "a\u{fffd}.md",
+            "link.md",
+            "adir",
+            long.as_str(),
+        ] {
+            let (code, v, err) = apply_main(&f, &repo, &["--rules", "fine.md", "--rules", bad]);
+            assert_eq!(code, 2, "{bad:?}: {v:?}");
+            assert!(err.contains("--rules"), "{bad:?}: {err}");
+            if bad.contains(['\n', '`']) {
+                assert!(!err.contains(bad), "the entry is shown escaped: {err}");
+            }
+            assert!(!repo.join(CONFIG).exists(), "{bad:?}");
+            assert!(!f.approved(FAKE_REPO_KEY), "{bad:?}: nothing is applied");
+        }
+        // A file that is not there yet is fine: the user may create it next.
+        let (code, v, _) = apply_main(&f, &repo, &["--rules", "docs/new.md"]);
+        assert_eq!(code, 0, "{v:?}");
+        assert_eq!(at(&v, &["project_rules", "changed"]), &Value::Bool(true));
+    }
+
+    #[test]
+    fn apply_refuses_more_rules_than_agents_read() {
+        let Some((f, repo)) = repo_fx() else { return };
+        let mut flags: Vec<String> = Vec::new();
+        for i in 0..8 {
+            flags.push("--rules".into());
+            flags.push(format!("r{i}.md"));
+        }
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        let (code, v, err) = apply_main(&f, &repo, &flags);
+        assert_eq!(code, 2, "{v:?}");
+        assert!(err.contains("at most 7"), "{err}");
+        assert!(!repo.join(CONFIG).exists());
     }
 
     #[test]
