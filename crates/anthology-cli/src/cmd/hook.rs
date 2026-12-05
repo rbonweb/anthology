@@ -47,7 +47,8 @@ pub fn run(args: &[OsString], stdin: &mut dyn Read) -> Output {
 }
 
 /// The `SubagentStart` hook after reading stdin: the project rules context as one JSON line, or
-/// nothing; always exit 0 (a subagent must start whatever happens here).
+/// nothing; always exit 0 (a subagent must start whatever happens here). A worktree agent's `cwd`
+/// is its own checkout, so it reads the rules committed there, not those only in the main clone.
 pub fn subagent_start_with(env: &Env, raw: &str) -> Output {
     subagent_start_main(env, raw, &project_rules::run)
 }

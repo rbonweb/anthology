@@ -81,10 +81,11 @@ fn code_lines(text: &str) -> Vec<&str> {
 }
 
 /// The shims CO2 moves into place.
-const SHIMS: [(&str, &str); 8] = [
+const SHIMS: [(&str, &str); 9] = [
     ("anthology", "hooks/lib.sh"),
     ("anthology", "hooks/bootstrap.sh"),
     ("anthology", "hooks/session-start.sh"),
+    ("anthology", "hooks/subagent-start.sh"),
     ("anthology", "bin/anthology"),
     ("anthology", "bin/anthology-mem"),
     ("anthology-guardrails", "hooks/lib.sh"),
