@@ -713,16 +713,23 @@ fn a_duplicate_plugin_name_in_one_marketplace_needs_confirmation() {
     marketplace_with(
         &c,
         r#",
-        {"name": "fixture-pack", "source": "./plugins/hooked-pack"}"#,
+        {"name": "fixture-pack", "source": "./plugins/fixture-pack"},
+        {"name": "mixed", "source": "./plugins/fixture-pack"},
+        {"name": "mixed", "source": "./plugins/hooked-pack"}"#,
     );
     let fake = fake_for(&c);
+    // two clean entries: the repeat alone is the reason to ask
     let (code, v) = go(&c, &fake, &["inspect", "fixture-pack"]);
     assert_eq!(code, 0, "{v:?}");
+    assert!(!flag(&v, "hooks") && !flag(&v, "mcp_servers"));
     assert!(flag(&v, "duplicate_entries") && flag(&v, "needs_confirmation"));
-    assert!(flag(&v, "hooks"), "every entry of that name is looked at");
     let (code, v) = go(&c, &fake, &["attach", "fixture-pack"]);
     assert_eq!(code, 3, "{v:?}");
     assert!(!fake.ran("install"));
+    // every entry of that name is looked at, not only the first
+    let (_, v) = go(&c, &fake, &["inspect", "mixed"]);
+    assert!(flag(&v, "hooks") && flag(&v, "mcp_servers"));
+    assert!(flag(&v, "duplicate_entries"));
     let (_, v) = go(&c, &fake, &["inspect", "hooked-pack"]);
     assert!(!flag(&v, "duplicate_entries"));
 }
