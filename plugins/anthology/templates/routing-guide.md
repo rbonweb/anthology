@@ -38,7 +38,7 @@ security scan|`claude-security`; a clone: `/anthology:check-repo`
 UI or canvas design: ui-designer builds, then ui-reviewer checks before merge.
 Models: Opus only to plan or research; small or mechanical tasks get model haiku, even on a Sonnet agent; never pass the agent's own model.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).
-Skill missing for a job: suggest `/anthology:skills find`; attach only when the user says so.
+No skill for a job: suggest `/anthology:skills find`; attach only when the user says so.
 
 ## 3. Blocked agents
 Pick a default, record a Ruling, ask in next report. No AskUserQuestion while agents run.
