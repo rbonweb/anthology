@@ -1,0 +1,9 @@
+---
+name: 'helper setup: repo facts come from the CLI, the lock is the CLI''s, and what the review fixed'
+description: 'Why setup preview and apply take a Repo struct and a switch writer, where the config lock lives, and the diff and key-file rules'
+metadata:
+  type: project
+  modified: 2026-12-06
+---
+
+anthology-runtime depends on anthology-helper, so the helper crate cannot call project::repo_approved or write_setting. setup::preview and setup::apply therefore take a Repo {root, approved, helper} built by the CLI, and apply takes the switch writer as a closure. The CLI (cmd/helper/setup.rs) holds an exclusive lock on config.json.lock around apply, a copy of lock_config in connections.rs, so a concurrent connections add is not overwritten; the lock file exists only when the helper folder already exists. Apply checks everything write_setting would refuse on (.claude link, file link, hard link, not a JSON object, 64 KiB read) in plan(), before config::save; preview reports the same for any approved repo. The config diff is against the raw file text, trims the common start and end, and refuses over 5,000 changed lines. The repo diff is empty when helper is already on. stray_key_files lists names only from ~/.config/anthology/ and counts toward offer. Check rows are {ok} or {ok:false, reason (bare word or unchecked), detail}. The check call reads ANTHOLOGY_HELPER_TEST_CONSOLE from the Env in debug builds only and HTTPS_PROXY/https_proxy for the proxy. Everything under HOME for the helper sits below anthology_home, which is HOME/.claude/anthology, so a test of new paths must allow those parent folders. No guard rules or version query exists in the anthology guard command (only hook and mask), so setup cannot tell whether the installed guard has rule G7. Terms: the live table header over the 0 days cells is Data retention (checked 2026-12-06).
