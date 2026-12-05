@@ -282,6 +282,7 @@ fn go(args: &[&str], rig: &Rig) -> Session {
         .env_remove("ANTHOLOGY_DOCKER_MEMORY")
         .env_remove("ANTHOLOGY_PERF_FACTOR")
         .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
         .env_remove("CI")
         .envs(rig.env.iter().copied());
     for (on, var) in [
@@ -649,6 +650,50 @@ fn the_dev_profile_debug_level_reaches_the_cargo_process() {
     );
     assert_eq!(
         container_env(&unset.calls[0], "CARGO_PROFILE_DEV_DEBUG"),
+        Some("")
+    );
+}
+
+#[test]
+fn the_dev_profile_opt_level_reaches_the_cargo_process_in_a_run_and_in_a_session() {
+    // Unoptimized test code runs about four times slower per thread on the dedicated machine, so
+    // CI sets opt-level 1 for the dev profile. cargo runs under `env -i`: the script has to name
+    // the variable, in a fresh container and in a session.
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        Some("1")
+    );
+    assert!(
+        script_of(&run.calls[0])
+            .contains(r#"CARGO_PROFILE_DEV_OPT_LEVEL="$CARGO_PROFILE_DEV_OPT_LEVEL""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let exec = session(
+        &["lint"],
+        &[
+            ("ANTHOLOGY_RUST_SESSION", NAME),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+        ],
+        false,
+    );
+    assert_eq!(
+        container_env(&exec.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        Some("1")
+    );
+    // Unset on the host: the container gets an empty value, which the script does not pass on.
+    let unset = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&unset.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
         Some("")
     );
 }

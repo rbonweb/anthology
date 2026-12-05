@@ -167,6 +167,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Startup budgets in the pinned Rust image (design §14.2, m-18)
+        env:
+          # See the shard job: optimized test builds, on every runner.
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: |
           scripts/dev.sh startup-budget
           scripts/rust-test.sh run cargo test --locked -p repo-tests --test roster startup_budget
@@ -350,6 +353,11 @@ jobs:
           # sccache keeps what the dependencies compiled in the cached volume; scripts/rust-test.sh
           # leaves it off in CI by default, because a runner starts empty.
           ANTHOLOGY_SCCACHE: "1"
+          # Test builds at opt-level 1, on hosted and dedicated runners alike (scripts/rust-test.sh
+          # passes it on). Unoptimized code runs about four times slower per thread on the
+          # dedicated machine's CPUs; at opt-level 1 its slowest shard went from 619 s to 134 s.
+          # The dev profile keeps debug assertions and overflow checks.
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: ci/jobs/rust-test-linux.sh "$FEATURES" "$PART"
       # Only a push or a manual run saves: a pull request reads the cache of its base branch.
       - name: save the Rust cache

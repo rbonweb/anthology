@@ -33,7 +33,7 @@ docker ps -q | while read -r id; do
     esac
 done
 
-# The four runners keep their build folders (target volumes) on one disk, and a debug build grows
+# The eight runners keep their build folders (target volumes) on one disk, and a debug build grows
 # a folder by tens of GB. When less than ANTHOLOGY_RUNNER_MIN_FREE_GB (default 25) is free, remove
 # the build volumes that no container uses now. Caches (registry, toolchain, sccache) and runner
 # registrations are never touched; a removed build folder is rebuilt by its next job.

@@ -345,6 +345,44 @@ fn a_dedicated_shard_keeps_its_cache_in_docker_volumes_and_leaves_actions_cache_
 }
 
 #[test]
+fn every_linux_step_that_runs_the_rust_tests_builds_at_opt_level_1() {
+    // Unoptimized test code runs about four times slower per thread on the dedicated machine
+    // (indirect calls and returns are 4 to 7 times slower on its vCPUs): at opt-level 1 the
+    // slowest shard went from 619 s to 134 s. The same setting runs on GitHub-hosted runners, so
+    // both measure the same build. The dev profile keeps debug assertions and overflow checks.
+    let ci = ci();
+    let mut seen = Vec::new();
+    for (name, job) in ci["jobs"].as_hash().expect("jobs") {
+        if text(job, "runs-on").starts_with("macos-") {
+            continue;
+        }
+        for step in yaml::items(&job["steps"]) {
+            let run = text(step, "run");
+            if !run.contains("scripts/rust-test.sh") && !run.contains("ci/jobs/rust-test-linux.sh")
+            {
+                continue;
+            }
+            let name = name.as_str().unwrap();
+            assert_eq!(
+                text(&step["env"], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+                "1",
+                "{name}: a step that runs scripts/rust-test.sh sets CARGO_PROFILE_DEV_OPT_LEVEL"
+            );
+            seen.push(name.to_string());
+        }
+    }
+    assert!(
+        seen.contains(&"rust-test-linux-shard".to_string()),
+        "{seen:?}"
+    );
+    assert!(seen.contains(&"startup-budget".to_string()), "{seen:?}");
+    let text = repo::read(".github/workflows/ci.yml");
+    for off in ["DEBUG_ASSERTIONS", "OVERFLOW_CHECKS"] {
+        assert!(!text.contains(off), "ci.yml turns {off} off");
+    }
+}
+
+#[test]
 fn the_dedicated_runner_is_told_how_much_of_the_machine_it_gets() {
     // The shards read these from the runner container's environment.
     let script = repo::read(RUNNER);
@@ -408,15 +446,16 @@ fn start_runs_the_runner_in_a_container_that_restarts_and_holds_no_token() {
         "-v /srv/anthology-runner-2/work:/srv/anthology-runner-2/work",
         "-e ANTHOLOGY_RUNNER_WORK=/srv/anthology-runner-2/work",
         "--security-opt no-new-privileges",
-        // Four runners share the machine: 4 CPUs and 7 GB each by default.
+        // Eight runners share the machine: 4 CPUs (never fewer: a 2 CPU cap made the process-spawn
+        // bound repo-tests shard three times slower) and 3500 MB each by default.
         "--cpus 4",
-        "--memory 7g",
+        "--memory 3500m",
         "-e CARGO_BUILD_JOBS=4",
         "-e ANTHOLOGY_DOCKER_CPUS=4",
-        "-e ANTHOLOGY_DOCKER_MEMORY=7g",
+        "-e ANTHOLOGY_DOCKER_MEMORY=3500m",
         // The machine's CPUs are slower than GitHub's: the timing tests stretch their bounds.
         "-e ANTHOLOGY_PERF_FACTOR=2",
-        // Four target folders share one disk: no debug info keeps each small.
+        // Eight target folders share one disk: no debug info keeps each small.
         "-e CARGO_PROFILE_DEV_DEBUG=0",
     ] {
         assert!(run.contains(part), "{part}: {run}");

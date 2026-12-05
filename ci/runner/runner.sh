@@ -15,15 +15,17 @@
 # anthology-runner-<n>-state). Jobs that need Docker use the host's socket, which is acceptable
 # only because ci/jobs/route.sh sends nothing but this repository's own code here.
 #
-# The share of the machine: four runners, each a quarter (4 CPUs, 7 GB). The container's own limit covers the
-# runner and its steps; the Rust containers that scripts/rust-test.sh starts through the socket are
-# the machine's siblings, not its children, so the same share reaches them as
-# ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY, and cargo as CARGO_BUILD_JOBS.
+# The share of the machine: eight runners, each 4 CPUs and 3500 MB, so every shard has a runner of
+# its own (the 16 vCPUs are shared, as on GitHub's hosted machines). Never fewer than 4 CPUs: a 2
+# CPU cap made the shard that is bound by process spawns three times slower. The container's own
+# limit covers the runner and its steps; the Rust containers that scripts/rust-test.sh starts
+# through the socket are the machine's siblings, not its children, so the same share reaches them
+# as ANTHOLOGY_DOCKER_CPUS and ANTHOLOGY_DOCKER_MEMORY, and cargo as CARGO_BUILD_JOBS.
 set -eu
 
 image=${ANTHOLOGY_RUNNER_IMAGE:-anthology-ci-runner}
 cpus=${ANTHOLOGY_RUNNER_CPUS:-4}
-memory=${ANTHOLOGY_RUNNER_MEMORY:-7g}
+memory=${ANTHOLOGY_RUNNER_MEMORY:-3500m}
 # The machine's CPUs are slower than GitHub's: the timing tests multiply their bounds by this.
 perf_factor=${ANTHOLOGY_PERF_FACTOR:-2}
 
