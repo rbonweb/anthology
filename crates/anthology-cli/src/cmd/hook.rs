@@ -1,4 +1,5 @@
-//! `anthology hook session-start`: the SessionStart hook (GC-7). Owner: RT3.
+//! `anthology hook session-start`: the SessionStart hook (GC-7). Owner: RT3. `subagent-start` is
+//! the SubagentStart hook that sends an approved repo's project rules to Anthology's agents.
 //!
 //! As `session_start.py main()`: stdin is read only when it is not a terminal (and must be
 //! UTF-8, else it counts as empty, as Python's strict decode), the hook output is one JSON line
@@ -9,6 +10,7 @@ use std::ffi::OsString;
 use std::io::{IsTerminal, Read};
 
 use anthology_core::Env;
+use anthology_runtime::project_rules;
 use anthology_runtime::session_start::{self, SessionDeps};
 
 use super::Output;
@@ -30,8 +32,39 @@ pub fn run(args: &[OsString], stdin: &mut dyn Read) -> Output {
             std::panic::set_hook(Box::new(|_| {}));
             session_start_with(&Env::from_process(), &raw, &SessionDeps::default())
         }
+        Some("subagent-start") => {
+            let raw = if std::io::stdin().is_terminal() {
+                String::new()
+            } else {
+                read_input(stdin)
+            };
+            std::panic::set_hook(Box::new(|_| {}));
+            subagent_start_with(&Env::from_process(), &raw)
+        }
         Some(other) => Output::usage(&format!("unknown command: hook {other}")),
-        None => Output::usage("hook needs one of: session-start"),
+        None => Output::usage("hook needs one of: session-start, subagent-start"),
+    }
+}
+
+/// The `SubagentStart` hook after reading stdin: the project rules context as one JSON line, or
+/// nothing; always exit 0 (a subagent must start whatever happens here). A worktree agent's `cwd`
+/// is its own checkout, so it reads the rules committed there, not those only in the main clone.
+pub fn subagent_start_with(env: &Env, raw: &str) -> Output {
+    subagent_start_main(env, raw, &project_rules::run)
+}
+
+/// The runner [`subagent_start_with`] calls, a parameter so a test can make it fail.
+type RulesRunner<'a> = &'a dyn Fn(&Env, &str) -> String;
+
+fn subagent_start_main(env: &Env, raw: &str, run: RulesRunner<'_>) -> Output {
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(env, raw)));
+    let out = attempt.unwrap_or_default();
+    if out.is_empty() {
+        return Output::default();
+    }
+    Output {
+        stdout: format!("{out}\n").into_bytes(),
+        ..Output::default()
     }
 }
 
@@ -125,6 +158,34 @@ mod tests {
         );
         let v = json::loads(&text).unwrap();
         assert!(v.as_object().unwrap().get("hookSpecificOutput").is_some());
+    }
+
+    fn raising_rules(_: &Env, _: &str) -> String {
+        panic!("boom")
+    }
+
+    fn some_rules(_: &Env, _: &str) -> String {
+        r#"{"hookSpecificOutput": {}}"#.to_string()
+    }
+
+    #[test]
+    fn subagent_start_exits_zero_and_prints_nothing_when_the_run_panics() {
+        let c = SessionCase::new();
+        let out = subagent_start_main(&c.env, "{}", &raising_rules);
+        assert_eq!(out.code, 0);
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    }
+
+    #[test]
+    fn subagent_start_prints_one_line_or_nothing() {
+        let c = SessionCase::new();
+        let out = subagent_start_main(&c.env, "{}", &some_rules);
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stdout, b"{\"hookSpecificOutput\": {}}\n");
+        // No approved repo and no rules: the real run says nothing.
+        let out = subagent_start_with(&c.env, "{}");
+        assert_eq!(out.code, 0);
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
     }
 
     #[test]
