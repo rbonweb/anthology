@@ -23,6 +23,7 @@ version = "0.2.15"
 dependencies = [
  "anthology-core",
  "anthology-guard",
+ "anthology-helper",
  "anthology-memory",
  "anthology-pycompat",
  "anthology-runtime",
@@ -79,6 +80,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anthology-helper"
+version = "0.2.15"
+dependencies = [
+ "anthology-core",
+ "anthology-memory",
+ "anthology-pycompat",
+ "anthology-testkit",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "anthology-memory"
 version = "0.2.15"
 dependencies = [
@@ -112,6 +126,7 @@ version = "0.2.15"
 dependencies = [
  "anthology-core",
  "anthology-guard",
+ "anthology-helper",
  "anthology-memory",
  "anthology-pycompat",
  "anthology-settings",
