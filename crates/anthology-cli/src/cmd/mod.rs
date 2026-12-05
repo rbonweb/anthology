@@ -9,6 +9,7 @@ pub mod atl_install;
 pub mod check_repo;
 pub mod doctor;
 pub mod guard;
+pub mod helper;
 pub mod hook;
 pub mod mem;
 pub mod memory;
@@ -76,6 +77,7 @@ commands:
   slop hook|check|rules
   privacy hook
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
+  helper run|connections|setup|report …
   --version
 ";
 
@@ -104,6 +106,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
             ..Output::default()
         },
         Some("guard") => guard::run(rest, stdin),
+        Some("helper") => helper::run(rest, stdin),
         Some("hook") => hook::run(rest, stdin),
         Some("setup") => setup::run(rest, stdin),
         Some("doctor") => doctor::run(rest, stdin),

@@ -28,7 +28,7 @@ use repo_tests::repo;
 const THIS_FILE: &str = "crates/repo-tests/tests/us_english.rs";
 
 /// Folders and files whose text is not ours to edit, or is written by a tool.
-const EXCLUDED: [&str; 9] = [
+const EXCLUDED: [&str; 10] = [
     "vendor/",
     "plugins/anthology-superpowers/",
     "plugins/anthology/knowledge/",
@@ -46,6 +46,9 @@ const EXCLUDED: [&str; 9] = [
     "port/ledger/",
     // Rows copied from the Python guard tests; their case names are the inherited test names.
     "crates/anthology-guard/tests/data/",
+    // Output recorded from Claude Code's stream (a skill description in the init line spells
+    // `behaviour`); the stream parser tests read it as it came.
+    "crates/anthology-helper/tests/data/stream/",
 ];
 
 /// `atl/` is the upstream tool, a fork; only these files are the fork's own.

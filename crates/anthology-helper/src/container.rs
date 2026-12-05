@@ -1,0 +1,355 @@
+//! The test container: a job's tests run in Docker, on the job folder only.
+//!
+//! The container has no network, no capabilities, no Docker socket and no environment of ours; the
+//! same options as the `run-tests` wrapper in the run folder. [`DockerTests`] stops a run that
+//! prints nothing for the stall time, and a job whose tests hang ends as failed instead of never.
+
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anthology_core::{Env, sys};
+
+/// How many characters of the end of the output a result keeps.
+pub const TAIL_CHARS: usize = 8000;
+
+/// The most bytes the output buffer holds before it is cut back to `4 * TAIL_CHARS` (a character is
+/// at most four bytes, so the last [`TAIL_CHARS`] characters always fit in what is kept).
+const KEEP_BYTES: usize = 4 * TAIL_CHARS;
+
+/// How long `docker rm -f` of a stalled container may take.
+const REMOVE_TIME: Duration = Duration::from_secs(30);
+
+/// How often a run that can be canceled looks at its flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// What to run: a shell command, in this image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestSpec {
+    pub command: String,
+    pub image: String,
+}
+
+/// How a test run ended. `tail` holds the last [`TAIL_CHARS`] characters of its output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestOutcome {
+    pub passed: bool,
+    pub stalled: bool,
+    pub tail: String,
+}
+
+/// Runs a job's tests in `folder`. A run that prints nothing for `stall` is stopped.
+pub trait TestRunner {
+    fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome;
+
+    /// [`run`](TestRunner::run), and a run is stopped (its container removed) soon after `cancel`
+    /// is set. It then comes back as not passed and not stalled. The stall timer is unchanged and
+    /// no other time limit is added. A runner that cannot be stopped keeps this default, which
+    /// waits for the run to end.
+    fn run_cancellable(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        _cancel: &AtomicBool,
+    ) -> TestOutcome {
+        self.run(folder, spec, stall)
+    }
+
+    /// The run of a job: [`run_cancellable`](TestRunner::run_cancellable) when the job has a cancel
+    /// flag, [`run`](TestRunner::run) when it has none. A runner that starts containers labels
+    /// them with `anthology-helper-run=<run_id>`, so the job can find and kill them.
+    fn run_for_job(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: Option<&AtomicBool>,
+        _run_id: &str,
+    ) -> TestOutcome {
+        match cancel {
+            Some(cancel) => self.run_cancellable(folder, spec, stall, cancel),
+            None => self.run(folder, spec, stall),
+        }
+    }
+}
+
+/// The arguments of `docker` for one test run, from `run` on: the options of the `run-tests`
+/// wrapper, then the image and `sh -c <command>`. Only `folder` is mounted, at `/w`. A run of a
+/// job (`run_id`) carries the label `anthology-helper-run=<run_id>`, the one the job runner kills
+/// by.
+pub fn test_args(
+    folder: &Path,
+    spec: &TestSpec,
+    uid: u32,
+    gid: u32,
+    name: &str,
+    run_id: Option<&str>,
+) -> Vec<String> {
+    let label = run_id.map(|id| format!("anthology-helper-run={id}"));
+    [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--label",
+        label.as_deref().unwrap_or("anthology-helper-test=1"),
+        "--network",
+        "none",
+        "--user",
+        &format!("{uid}:{gid}"),
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        "512",
+        "--memory",
+        "2g",
+        "-v",
+        &format!("{}:/w", folder.display()),
+        "-w",
+        "/w",
+        &spec.image,
+        "sh",
+        "-c",
+        &spec.command,
+    ]
+    .map(String::from)
+    .into()
+}
+
+/// Refuses what would change the meaning of the `docker run` line: an image that starts with `-`
+/// (it would be read as an option), a folder whose name holds `:` or `,` (the `-v` value would be
+/// read as another mount or option), and a job folder owned by root (the container would run as
+/// root).
+pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), String> {
+    if spec.image.is_empty() || spec.image.starts_with('-') {
+        return Err("refused: the image name is empty or starts with -".to_string());
+    }
+    let Some(folder) = folder.to_str() else {
+        return Err("refused: the job folder is not valid UTF-8".to_string());
+    };
+    if folder.contains([':', ',']) {
+        return Err("refused: the job folder name holds : or ,".to_string());
+    }
+    if uid == 0 {
+        return Err("refused: the job folder is owned by root".to_string());
+    }
+    Ok(())
+}
+
+/// Refuses a job folder whose group is root's: the container would run with group 0. The user
+/// check is in [`check_inputs`].
+pub fn check_gid(gid: u32) -> Result<(), String> {
+    if gid == 0 {
+        return Err("refused: the job folder belongs to the root group".to_string());
+    }
+    Ok(())
+}
+
+/// The real Docker. `env` is the whole environment `docker` gets.
+#[derive(Clone, Debug)]
+pub struct DockerTests {
+    pub docker: PathBuf,
+    pub env: Env,
+}
+
+impl TestRunner for DockerTests {
+    fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome {
+        self.run_for(folder, spec, stall, None, None)
+    }
+
+    fn run_cancellable(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: &AtomicBool,
+    ) -> TestOutcome {
+        self.run_for(folder, spec, stall, Some(cancel), None)
+    }
+
+    fn run_for_job(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: Option<&AtomicBool>,
+        run_id: &str,
+    ) -> TestOutcome {
+        self.run_for(folder, spec, stall, cancel, Some(run_id))
+    }
+}
+
+impl DockerTests {
+    /// One run: stopped after `stall` of silence and, when `cancel` is given, soon after it is set.
+    /// A job's run (`run_id`) is labeled with it.
+    fn run_for(
+        &self,
+        folder: &Path,
+        spec: &TestSpec,
+        stall: Duration,
+        cancel: Option<&AtomicBool>,
+        run_id: Option<&str>,
+    ) -> TestOutcome {
+        let failed = |why: String| TestOutcome {
+            passed: false,
+            stalled: false,
+            tail: why,
+        };
+        // The folder as the wrapper takes it: the real path, owned by the user who runs the job.
+        let Ok(folder) = folder.canonicalize() else {
+            return failed("the job folder is missing".to_string());
+        };
+        let Ok(meta) = folder.metadata() else {
+            return failed("the job folder cannot be read".to_string());
+        };
+        if let Err(why) =
+            check_inputs(&folder, spec, meta.uid()).and_then(|()| check_gid(meta.gid()))
+        {
+            return failed(why);
+        }
+        let name = container_name();
+        let args = test_args(&folder, spec, meta.uid(), meta.gid(), &name, run_id);
+
+        let Ok((mut reader, writer)) = std::io::pipe() else {
+            return failed("could not open a pipe for the test output".to_string());
+        };
+        let Ok(second) = writer.try_clone() else {
+            return failed("could not open a pipe for the test output".to_string());
+        };
+        let mut cmd = Command::new(&self.docker);
+        cmd.args(&args)
+            .env_clear()
+            .envs(self.env.iter())
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(second);
+        // Its own process group, so the whole of it can be stopped.
+        sys::new_session(&mut cmd);
+        let spawned = cmd.spawn();
+        // The pipe ends when the child's copies close: ours must go first.
+        drop(cmd);
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => return failed(format!("could not start docker: {e}")),
+        };
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut kept: Vec<u8> = Vec::new();
+        let mut stalled = false;
+        let mut canceled = false;
+        let mut last_output = Instant::now();
+        loop {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                canceled = true;
+                // The child is not reaped yet, so its group id is still its own.
+                sys::kill_group(child.id());
+                break;
+            }
+            // With a cancel flag the wait is cut into short turns, so the flag is seen; the stall
+            // time is still counted from the last output.
+            let left = stall.saturating_sub(last_output.elapsed());
+            let wait = if cancel.is_some() {
+                left.min(CANCEL_POLL)
+            } else {
+                left
+            };
+            match rx.recv_timeout(wait) {
+                Ok(chunk) => {
+                    last_output = Instant::now();
+                    kept.extend_from_slice(&chunk);
+                    if kept.len() > 2 * KEEP_BYTES {
+                        kept.drain(..kept.len() - KEEP_BYTES);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if last_output.elapsed() < stall => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    // Silent for the stall time. A child that already ended only left a process
+                    // behind that holds the pipe: that is no stall.
+                    stalled = !sys::exited(child.id()).unwrap_or(false);
+                    // The child is not reaped yet, so its group id is still its own.
+                    sys::kill_group(child.id());
+                    break;
+                }
+            }
+        }
+        let status = child.wait();
+        let passed = !stalled && !canceled && status.is_ok_and(|s| s.success());
+        // A run that did not pass may have left its container behind (docker killed, a client that
+        // died before the daemon heard it): it is removed by name, whatever the reason.
+        if !passed {
+            self.remove(&name);
+        }
+        TestOutcome {
+            passed,
+            stalled,
+            tail: last_chars(&kept),
+        }
+    }
+}
+
+impl DockerTests {
+    /// `docker rm -f <name>`: the process group is gone, but the container may still run.
+    fn remove(&self, name: &str) {
+        let mut cmd = Command::new(&self.docker);
+        cmd.args(["rm", "-f", name])
+            .env_clear()
+            .envs(self.env.iter())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        sys::new_session(&mut cmd);
+        if let Ok(child) = cmd.spawn() {
+            wait_or_kill(child, REMOVE_TIME);
+        }
+    }
+}
+
+/// Waits for `child` for at most `limit`, then kills its group.
+fn wait_or_kill(mut child: Child, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sys::kill_group(child.id());
+    let _ = child.wait();
+}
+
+/// The last [`TAIL_CHARS`] characters of `bytes`, read as text.
+fn last_chars(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let skip = text.chars().count().saturating_sub(TAIL_CHARS);
+    text.chars().skip(skip).collect()
+}
+
+/// A container name no other run of this machine has: the process id, the time and a count.
+fn container_name() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "anthology-helper-test-{}-{nanos}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}

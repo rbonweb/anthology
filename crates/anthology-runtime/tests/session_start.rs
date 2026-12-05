@@ -289,6 +289,32 @@ fn guide() -> String {
     fs::read_to_string(guide_path()).expect("the guide")
 }
 
+/// The helper line (spec, section 4).
+const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path.";
+
+/// A helper config that passes the gate, and the key file it names (mode 600 in a 700 folder).
+fn ready_helper(f: &Fx) {
+    let cfg = anthology_helper::config::defaults(
+        "opencode.env",
+        "OPENCODE_API_KEY",
+        vec![anthology_helper::config::Connection {
+            id: "p1".into(),
+            label: "account p1".into(),
+            enabled: true,
+        }],
+        false,
+    );
+    anthology_helper::config::save(&f.env(), &cfg).expect("helper config");
+    let dir = f.c.mem.home.join(".config/anthology-helper");
+    fs::create_dir_all(&dir).expect("key folder");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("key folder mode");
+    write(
+        &dir.join("opencode.env"),
+        "OPENCODE_API_KEY=canary-1\n",
+        Some(0o600),
+    );
+}
+
 fn files(dir: &Path, skip: &[&Path]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -2874,6 +2900,124 @@ mod project_own {
     }
 
     #[test]
+    fn the_helper_line_shows_in_an_approved_repo_with_a_ready_config() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&repo));
+        assert_eq!(ctx.matches(HELPER_LINE).count(), 1, "{ctx}");
+        // it follows the map line, which follows the guide
+        assert!(ctx.find(MAP_LINE).unwrap() < ctx.find(HELPER_LINE).unwrap());
+        assert!(ctx.find("# Anthology routing guide").unwrap() < ctx.find(MAP_LINE).unwrap());
+    }
+
+    #[test]
+    fn no_line_without_a_config_or_with_a_bad_key_file() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        // A bad config or key adds no line and no system message about the helper or the key: it
+        // is silent. (This fixture shows one unrelated note, the memory directory, once.)
+        let silent = || {
+            let out = f.go_cwd(&repo);
+            assert!(!context(&out).contains(HELPER_LINE));
+            let said = lines(&out).join("\n").to_lowercase();
+            assert!(!said.contains("helper") && !said.contains("key"), "{said}");
+        };
+        // no config at all
+        silent();
+        ready_helper(&f);
+        assert!(context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        let key = f.c.mem.home.join(".config/anthology-helper/opencode.env");
+        // a key file that others can read
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        silent();
+        // a key file without the variable
+        write(&key, "OTHER_VAR=canary-1\n", Some(0o600));
+        silent();
+        // no key file
+        fs::remove_file(&key).unwrap();
+        silent();
+    }
+
+    #[test]
+    fn no_line_in_an_unapproved_repo() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&other));
+        assert!(!ctx.contains(HELPER_LINE), "{ctx}");
+        // and an approved repo whose file does not turn it on gets none either
+        let repo = approved_repo(&f);
+        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+    }
+
+    #[test]
+    fn no_line_when_the_guide_is_off() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true, "routing_guide": false}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&repo));
+        assert!(ctx.contains(FLOOR_HEAD), "{ctx}");
+        assert!(!ctx.contains(HELPER_LINE), "{ctx}");
+    }
+
+    #[test]
+    fn the_helper_line_keeps_the_9000_budget() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let long = "x".repeat(300);
+        for i in 0..20 {
+            agent(
+                &repo,
+                &format!("a{i:02}.md"),
+                &format!("agent-{i:02}"),
+                &long,
+            );
+        }
+        let big: String = (0..400)
+            .map(|i| format!("- note line {i:04} with some padding text here\n"))
+            .collect();
+        let text = format!("## Personal memory (x)\n\n{big}");
+        let mem = move |_: &Path, _: &Env| Ok((text.clone(), Vec::new()));
+        let mut d = f.deps();
+        d.memory_run = &mem;
+        let ctx = context(&f.go_d(&d, Some(&repo), &f.env(), &[]));
+        assert!(ctx.chars().count() <= 9000, "{}", ctx.chars().count());
+        assert!(ctx.contains(HELPER_LINE));
+        assert_eq!(entries(&ctx).len(), 12);
+        assert!(ctx.find(HELPER_LINE).unwrap() < ctx.find("## Personal memory").unwrap());
+        assert!(ctx.contains("anthology-mem search"));
+    }
+
+    #[test]
     fn the_switch_is_read_at_the_git_top_from_a_subfolder() {
         if !needs_git() {
             return;
@@ -4635,6 +4779,30 @@ mod host_mode {
             assert_eq!(context(&out), "", "{entrypoint} {attended:?}");
             assert!(!has_msg(&out), "{entrypoint}: {out:?}");
         }
+    }
+
+    #[test]
+    fn an_sdk_host_gets_no_helper_line() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        write(
+            &repo.join(".claude/anthology.json"),
+            r#"{"helper": true}"#,
+            None,
+        );
+        ready_helper(&f);
+        // an attended session shows the line, so the empty context below is the host's doing
+        assert!(context(&f.go_d(&f.deps(), Some(&repo), &f.env(), &[])).contains(HELPER_LINE));
+        let env = sdk(&f);
+        let out = f.go_d(&f.deps(), Some(&repo), &env, &[]);
+        assert_eq!(context(&out), "", "{out:?}");
     }
 
     #[test]
