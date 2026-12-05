@@ -270,6 +270,10 @@ fn the_switch_off_is_unavailable() {
     assert_eq!(ran.field("status"), "unavailable");
     assert_eq!(ran.field("reason"), GATE_REASON_OFF);
     assert!(!rig.claude_started());
+    assert!(
+        !rig.p("bin/calls").exists(),
+        "a switch that is off never starts docker"
+    );
 }
 
 #[test]
@@ -445,7 +449,13 @@ fn the_canary_key_is_absent_everywhere() {
     // what the fake worker captured of its own command line, environment and input.
     let mut seen = 0;
     let state = rig.helper_dir();
-    for root in [state.as_path(), worktree.as_path(), rig.p("cap").as_path()] {
+    let calls = rig.p("bin");
+    for root in [
+        state.as_path(),
+        worktree.as_path(),
+        rig.p("cap").as_path(),
+        calls.as_path(),
+    ] {
         for (path, bytes) in files(root) {
             seen += 1;
             let text = String::from_utf8_lossy(&bytes);
@@ -529,6 +539,19 @@ fn bad_flags_are_usage_errors() {
             ],
         ),
         (
+            "a --base that git would read as an option",
+            vec![
+                "--mode",
+                "write",
+                "--spec",
+                spec,
+                "--scope",
+                "src",
+                "--base",
+                "--output=x",
+            ],
+        ),
+        (
             "a stray argument",
             vec!["--mode", "write", "--spec", spec, "--scope", "src", "extra"],
         ),
@@ -585,6 +608,186 @@ fn untrusted_is_unavailable_for_now() {
         "untrusted folders are not supported yet"
     );
     assert!(!rig.claude_started());
+}
+
+// Needs Task 10's key folder check (`BadDirMode`), which Task 20's branch has not merged yet.
+#[test]
+#[ignore = "needs Task 10's key folder check merged into Task 20"]
+fn a_key_folder_that_is_not_700_is_unavailable() {
+    let rig = Rig::new();
+    rig.save_config();
+    let dir = rig.p("home/.config/anthology-helper");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let ran = rig.run_job(&[]);
+    assert_eq!(ran.code, 4, "{}", ran.stderr);
+    assert_eq!(ran.field("status"), "unavailable");
+    let reason = ran.field("reason");
+    assert!(
+        reason.starts_with("key file: ") && reason.contains("755"),
+        "{reason}"
+    );
+    assert!(!rig.claude_started());
+}
+
+#[test]
+fn a_run_leaves_absent_user_files_absent() {
+    let rig = Rig::new();
+    rig.save_config();
+    let ran = rig.run_job(&[]);
+    assert_eq!(
+        ran.code, 0,
+        "stdout {:?} stderr {:?}",
+        ran.stdout, ran.stderr
+    );
+    for rel in [
+        "home/.claude.json",
+        "home/.claude/settings.json",
+        "home/.claude/settings.local.json",
+        "repo/.claude/settings.json",
+        "repo/.claude/settings.local.json",
+    ] {
+        assert!(!rig.p(rel).exists(), "{rel} appeared");
+    }
+}
+
+/// A read job over `scope` in `folder`, its answer in `side/answer.md`.
+fn read_in(rig: &Rig, folder: &Path, scope: &str) -> Ran {
+    let spec = rig.p("side/spec.md");
+    let out = rig.p("side/answer.md");
+    rig.run(&[
+        "--mode",
+        "read",
+        "--spec",
+        spec.to_str().unwrap(),
+        "--scope",
+        scope,
+        "--out",
+        out.to_str().unwrap(),
+        "--folder",
+        folder.to_str().unwrap(),
+    ])
+}
+
+const UNTRUSTED_REASON: &str = "untrusted folders are not supported yet";
+
+#[test]
+fn a_folder_inside_the_approved_repo_is_trusted() {
+    let rig = Rig::new();
+    rig.save_config();
+    let ran = read_in(&rig, &rig.p("repo/src"), "lib.rs");
+    assert_eq!(
+        ran.code, 0,
+        "stdout {:?} stderr {:?}",
+        ran.stdout, ran.stderr
+    );
+    assert_eq!(ran.field("status"), "done", "{}", ran.stdout);
+}
+
+#[test]
+fn a_repo_nested_in_the_approved_one_is_untrusted_unless_it_is_approved() {
+    let rig = Rig::new();
+    rig.save_config();
+    let nested = rig.p("repo/vendor/nested");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-q", "-b", "main"]);
+    // Its own file says the helper is on; nobody approved the repo.
+    write(
+        &nested.join(".claude/anthology.json"),
+        "{\"helper\": true}\n",
+    );
+    write(&nested.join("lib.rs"), "one\n");
+    let ran = read_in(&rig, &nested, "lib.rs");
+    assert_eq!(ran.code, 4, "{}", ran.stderr);
+    assert_eq!(ran.field("status"), "unavailable");
+    assert_eq!(ran.field("reason"), UNTRUSTED_REASON);
+    assert!(!rig.claude_started());
+}
+
+#[test]
+fn another_approved_repo_with_the_helper_on_is_trusted() {
+    let rig = Rig::new();
+    rig.save_config();
+    let other = rig.p("other");
+    fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    write(&other.join("lib.rs"), "one\n");
+    write(
+        &other.join(".claude/anthology.json"),
+        "{\"helper\": true}\n",
+    );
+    anthology_memory::approve::approve(&other, &rig.env(), &RealGit).expect("approve");
+    let ran = read_in(&rig, &other, "lib.rs");
+    assert_eq!(
+        ran.code, 0,
+        "stdout {:?} stderr {:?}",
+        ran.stdout, ran.stderr
+    );
+    assert_eq!(ran.field("status"), "done", "{}", ran.stdout);
+}
+
+#[test]
+fn a_link_that_points_out_of_the_repo_is_untrusted() {
+    let rig = Rig::new();
+    rig.save_config();
+    write(&rig.p("side/lib.rs"), "one\n");
+    symlink(rig.p("side"), rig.p("repo/outside")).unwrap();
+    let ran = read_in(&rig, &rig.p("repo/outside"), "lib.rs");
+    assert_eq!(ran.code, 4, "{}", ran.stderr);
+    assert_eq!(ran.field("reason"), UNTRUSTED_REASON);
+    assert!(!rig.claude_started());
+}
+
+#[test]
+fn a_folder_that_is_not_there_is_unavailable_as_not_found() {
+    let rig = Rig::new();
+    rig.save_config();
+    let ran = read_in(&rig, &rig.p("repo/nope"), "lib.rs");
+    assert_eq!(ran.code, 4, "{}", ran.stderr);
+    assert_eq!(ran.field("status"), "unavailable");
+    assert_eq!(ran.field("reason"), "folder not found");
+    assert!(!rig.claude_started());
+}
+
+#[test]
+fn a_spec_or_an_input_that_is_the_key_file_gives_no_key() {
+    let rig = Rig::new();
+    rig.save_config();
+    let key_file = rig.p("home/.config/anthology-helper/k.env");
+    let key_file = key_file.to_str().unwrap();
+    let spec = rig.p("side/spec.md");
+    let as_spec = [
+        "--mode",
+        "write",
+        "--spec",
+        key_file,
+        "--scope",
+        "src/lib.rs",
+    ];
+    let as_input = [
+        "--mode",
+        "write",
+        "--spec",
+        spec.to_str().unwrap(),
+        "--scope",
+        "src/lib.rs",
+        "--input",
+        key_file,
+    ];
+    for args in [&as_spec[..], &as_input[..]] {
+        let ran = rig.run(args);
+        assert_eq!(ran.code, 4, "{args:?}: {}", ran.stderr);
+        assert_eq!(ran.field("status"), "unavailable", "{args:?}");
+        assert!(!ran.stdout.contains(CANARY), "{args:?}");
+        assert!(!ran.stderr.contains(CANARY), "{args:?}");
+        assert!(!rig.claude_started(), "{args:?}");
+        for (path, bytes) in files(&rig.helper_dir()) {
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains(CANARY),
+                "the key is in {}",
+                path.display()
+            );
+        }
+    }
 }
 
 /// Whether process `pid` still runs: a zombie that nobody reaped does not.

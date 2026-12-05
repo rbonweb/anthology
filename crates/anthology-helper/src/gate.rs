@@ -22,13 +22,36 @@ pub struct GateInputs {
     pub key: Option<Result<KeyFileInfo, KeyFileError>>,
 }
 
+/// The same inputs, each read only when the gate gets to it: a repo with the switch off never
+/// reads the config or the key file and never starts `docker`.
+pub struct LazyInputs<'a> {
+    pub switch_on: &'a dyn Fn() -> bool,
+    pub config: &'a dyn Fn() -> Result<Option<HelperConfig>, String>,
+    /// Called with the valid config, to check the key file it names.
+    pub key: &'a dyn Fn(&HelperConfig) -> Option<Result<KeyFileInfo, KeyFileError>>,
+    pub claude: &'a dyn Fn() -> Option<PathBuf>,
+    pub docker_running: &'a dyn Fn() -> bool,
+}
+
 /// The config and the `claude` program, or the first reason the job may not start. The reasons,
 /// in order: the switch, the config (missing, then unusable), the key file, `claude`, Docker.
 pub fn gate(i: GateInputs) -> Result<(HelperConfig, PathBuf), String> {
-    if !i.switch_on {
+    gate_lazy(&LazyInputs {
+        switch_on: &|| i.switch_on,
+        config: &|| i.config.clone(),
+        key: &|_| i.key.clone(),
+        claude: &|| i.claude.clone(),
+        docker_running: &|| i.docker_running,
+    })
+}
+
+/// [`gate`] over inputs that are read in the gate's own order, each one only if the earlier ones
+/// passed.
+pub fn gate_lazy(i: &LazyInputs) -> Result<(HelperConfig, PathBuf), String> {
+    if !(i.switch_on)() {
         return Err("helper is off for this repo".to_string());
     }
-    let cfg = match i.config {
+    let cfg = match (i.config)() {
         Ok(Some(cfg)) => cfg,
         Ok(None) => return Err("no helper config; run /anthology:setup".to_string()),
         Err(e) => return Err(format!("config: {e}")),
@@ -37,15 +60,15 @@ pub fn gate(i: GateInputs) -> Result<(HelperConfig, PathBuf), String> {
     if !problems.is_empty() {
         return Err(format!("config: {}", problems.join("; ")));
     }
-    match i.key {
+    match (i.key)(&cfg) {
         Some(Ok(_)) => {}
         Some(Err(e)) => return Err(format!("key file: {e}")),
         None => return Err("key file: not checked".to_string()),
     }
-    let Some(claude) = i.claude else {
+    let Some(claude) = (i.claude)() else {
         return Err("claude not found".to_string());
     };
-    if !i.docker_running {
+    if !(i.docker_running)() {
         return Err("Docker is not running".to_string());
     }
     Ok((cfg, claude))
@@ -120,6 +143,42 @@ mod tests {
         assert_eq!(reason(clone(&i)), "Docker is not running");
         i.docker_running = true;
         assert!(gate(i).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_reads_no_later_input() {
+        use std::cell::Cell;
+        let reads = Cell::new(0);
+        let seen = || reads.set(reads.get() + 1);
+        let refused = |on: bool, config: Result<Option<HelperConfig>, String>| {
+            gate_lazy(&LazyInputs {
+                switch_on: &|| on,
+                config: &|| {
+                    seen();
+                    config.clone()
+                },
+                key: &|_| {
+                    seen();
+                    None
+                },
+                claude: &|| {
+                    seen();
+                    None
+                },
+                docker_running: &|| {
+                    seen();
+                    false
+                },
+            })
+        };
+        assert!(refused(false, Ok(Some(cfg()))).is_err());
+        assert_eq!(reads.get(), 0, "the switch is off: nothing else is read");
+        assert!(refused(true, Ok(None)).is_err());
+        assert_eq!(
+            reads.get(),
+            1,
+            "no config: the key, claude and Docker are not read"
+        );
     }
 
     fn clone(i: &GateInputs) -> GateInputs {

@@ -14,18 +14,20 @@
 //! This file reads the world (the switch, the `claude` program, Docker, the config, the key file)
 //! and hands it to `anthology_helper::gate`; the job itself is `anthology_helper::run::run_job`.
 //!
-//! `SIGTERM`, `SIGINT` and `SIGHUP` stop the running worker, and everything it started, before the
-//! process exits: the engine's run is wrapped so that it ends when a signal has been caught, the
-//! job then unwinds as for any failed worker (its files are removed), and the exit code is 128
-//! plus the signal. Work that this wrapper cannot stop, a test run in Docker, has [`EXIT_GRACE`]
-//! to end before the process exits anyway.
+//! `SIGTERM`, `SIGINT` and `SIGHUP` set a cancel flag (`Arc<AtomicBool>`, [`Interrupt::cancel`]).
+//! The engine's run is wrapped so that it stops the worker, and everything it started, when the
+//! flag is set; the job then unwinds as for any failed worker, so its files, worktree and test
+//! container are cleaned up by their owners. The process never exits from the signal thread
+//! while the job runs, except on a second signal, the last resort of a user who will not wait.
+//! After the job the exit code is the result's; a result that is not `done` after a signal exits
+//! 128 plus the signal, as a shell reports a death by it.
 
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anthology_core::git::find_on_absolute_path;
@@ -34,7 +36,7 @@ use anthology_helper::claude::{self, ClaudeCodeEngine};
 use anthology_helper::config::{self, EngineKind, Mode, Role};
 use anthology_helper::container::{DockerTests, TestSpec};
 use anthology_helper::engine::{Engine, EngineJob, EngineRun, Next};
-use anthology_helper::gate::{GateInputs, gate};
+use anthology_helper::gate::{LazyInputs, gate_lazy};
 use anthology_helper::http::Endpoints;
 use anthology_helper::keyfile;
 use anthology_helper::mcp::{self, McpTool};
@@ -48,8 +50,6 @@ use crate::cmd::Output;
 
 /// How long `docker info` may take before Docker counts as not running.
 const DOCKER_INFO_TIME: Duration = Duration::from_secs(10);
-/// How long the job has to end after a signal before the process exits anyway.
-const EXIT_GRACE: Duration = Duration::from_secs(20);
 /// How often a waiting worker run looks whether a signal came.
 const SLICE: Duration = Duration::from_millis(100);
 /// The reason for a job that asks for a folder this version cannot trust (Task 25).
@@ -77,16 +77,27 @@ pub fn run(args: &[OsString]) -> Output {
     };
     let env = Env::from_process();
     let Ok(cwd) = std::env::current_dir() else {
-        return report(&unavailable(
+        return report(&ended(
+            Status::Unavailable,
             flags.mode,
             flags.role,
             "cannot read the working folder",
         ));
     };
     let stop = Arc::new(Interrupt::default());
-    watch_signals(&stop);
+    if watch_signals(&stop).is_err() {
+        return report(&ended(
+            Status::Unavailable,
+            flags.mode,
+            flags.role,
+            "cannot install the signal handler",
+        ));
+    }
     let mut out = run_with(&flags, &env, &cwd, &stop);
-    if let Some(sig) = stop.caught() {
+    // A done job keeps its code: the work is finished and committed.
+    if let Some(sig) = stop.caught()
+        && out.code != exit_code(Status::Done)
+    {
         out.code = 128 + sig;
     }
     out
@@ -175,7 +186,14 @@ fn parse(args: &[OsString]) -> Result<Flags, String> {
             Long("urgent") => f.urgent = true,
             Long("untrusted") => f.untrusted = true,
             Long("folder") => f.folder = Some(PathBuf::from(p.value().map_err(bad)?)),
-            Long("base") => f.base = text(&mut p, "--base")?,
+            Long("base") => {
+                let v = text(&mut p, "--base")?;
+                // A ref that starts with `-` would be read by git as an option.
+                if v.starts_with('-') {
+                    return Err("--base must be a ref, not an option".to_string());
+                }
+                f.base = v;
+            }
             Long("out") => f.out = Some(PathBuf::from(p.value().map_err(bad)?)),
             Long("input") => f.inputs.push(PathBuf::from(p.value().map_err(bad)?)),
             other => return Err(other.unexpected().to_string()),
@@ -203,33 +221,36 @@ fn parse(args: &[OsString]) -> Result<Flags, String> {
 
 /// The command with its environment and working folder given.
 fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Output {
-    let refuse = |reason: &str| report(&unavailable(flags.mode, flags.role, reason));
+    let refuse = |reason: &str| report(&ended(Status::Unavailable, flags.mode, flags.role, reason));
     let repo = std::fs::canonicalize(project::repo_dir(cwd)).unwrap_or_else(|_| cwd.to_path_buf());
-    if flags.untrusted
-        || flags
-            .folder
-            .as_deref()
-            .is_some_and(|f| !trusted(env, &repo, f))
-    {
+    if flags.untrusted {
         return refuse(UNTRUSTED);
     }
+    // The job gets the folder as the system resolves it, the one that was checked.
+    let folder = match &flags.folder {
+        None => None,
+        Some(given) => match std::fs::canonicalize(given) {
+            Ok(real) if trusted(env, &real) => Some(real),
+            Ok(_) => return refuse(UNTRUSTED),
+            Err(_) => return refuse("folder not found"),
+        },
+    };
 
-    let config = config::load(env);
-    let key = match &config {
-        Ok(Some(cfg)) => Some(keyfile::check_key_file(env, &cfg.key_file, &cfg.key_var)),
-        _ => None,
-    };
+    // Each input is read only when the gate reaches it: a repo with the switch off never reads
+    // the key file and never starts `docker`.
     let docker = find_on_absolute_path("docker", env.get_os("PATH"));
-    let inputs = GateInputs {
-        switch_on: project::opt_in_state(env, cwd, project::HELPER_KEY) == Switch::On,
-        claude: claude::find_claude(env),
-        docker_running: docker
-            .as_deref()
-            .is_some_and(|d| docker_running(d, &docker_env(env))),
-        config,
-        key,
-    };
-    let (cfg, claude) = match gate(inputs) {
+    let gated = gate_lazy(&LazyInputs {
+        switch_on: &|| project::opt_in_state(env, cwd, project::HELPER_KEY) == Switch::On,
+        config: &|| config::load(env),
+        key: &|cfg| Some(keyfile::check_key_file(env, &cfg.key_file, &cfg.key_var)),
+        claude: &|| claude::find_claude(env),
+        docker_running: &|| {
+            docker
+                .as_deref()
+                .is_some_and(|d| docker_running(d, &docker_env(env)))
+        },
+    });
+    let (cfg, claude) = match gated {
         Ok(passed) => passed,
         Err(reason) => return refuse(&reason),
     };
@@ -240,6 +261,15 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         Ok(key) => key,
         Err(e) => return refuse(&format!("key file: {e}")),
     };
+    // A signal that came while the gate ran: start nothing.
+    if stop.cancelled() {
+        return report(&ended(
+            Status::Failed,
+            flags.mode,
+            flags.role,
+            "interrupted",
+        ));
+    }
 
     // A helper killed with SIGKILL leaves a worker running: end those before a new one starts.
     claude::sweep_stale(env);
@@ -260,7 +290,7 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
         test: flags.test.clone(),
         writes_tests: flags.writes_tests,
         urgent: flags.urgent,
-        folder: flags.folder.clone(),
+        folder,
         base: flags.base.clone(),
         out: flags.out.clone(),
         inputs: flags.inputs.clone(),
@@ -304,10 +334,10 @@ fn report(result: &JobResult) -> Output {
     }
 }
 
-/// The result of a job that did not start.
-fn unavailable(mode: Mode, role: Role, reason: &str) -> JobResult {
+/// The result of a job that did not start: `unavailable`, or `failed` for an interrupted one.
+fn ended(status: Status, mode: Mode, role: Role, reason: &str) -> JobResult {
     JobResult {
-        status: Status::Unavailable,
+        status,
         reason: Some(reason.to_string()),
         engine: "claude-code",
         role,
@@ -331,14 +361,11 @@ fn unavailable(mode: Mode, role: Role, reason: &str) -> JobResult {
     }
 }
 
-/// Whether `folder` may be given to a worker: it lies inside the repo this runs in, or is a repo
-/// of its own that is approved with the helper on. A folder that cannot be resolved is left to the
-/// job, which says that it is not a folder.
-fn trusted(env: &Env, repo: &Path, folder: &Path) -> bool {
-    let Ok(real) = std::fs::canonicalize(folder) else {
-        return true;
-    };
-    real.starts_with(repo) || project::opt_in_state(env, &real, project::HELPER_KEY) == Switch::On
+/// Whether the folder `real` (already resolved) may be given to a worker: the repo that holds it
+/// is approved and has the helper on. That goes for every folder, one inside the working repo
+/// too: a repo nested in it that nobody approved is not trusted.
+fn trusted(env: &Env, real: &Path) -> bool {
+    project::opt_in_state(env, real, project::HELPER_KEY) == Switch::On
 }
 
 /// The environment `docker` gets: the names in [`DOCKER_VARS`] and nothing else, so no key and no
@@ -378,10 +405,14 @@ fn docker_running(docker: &Path, env: &Env) -> bool {
     }
 }
 
-/// The signal a handler caught, as its number; 0 while none came.
+/// What the signal handler thread tells the job.
 #[derive(Default)]
 struct Interrupt {
+    /// The first signal caught, as its number; 0 while none came.
     signal: AtomicI32,
+    /// Set by the first signal. The job stops its work when it sees this: the worker through
+    /// [`Interruptible`], and (Task 20's cancellation) `run_job` through `Deps`.
+    cancel: Arc<AtomicBool>,
 }
 
 impl Interrupt {
@@ -391,27 +422,30 @@ impl Interrupt {
             sig => Some(sig),
         }
     }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
-/// Catches `SIGINT`, `SIGTERM` and `SIGHUP`. A thread records the signal, which ends the running
-/// worker (see [`Interruptible`]) and keeps the next one from starting, and exits the process after
-/// [`EXIT_GRACE`] if the job has not ended by then. Without the handlers the signal would end the
-/// process at once and leave the worker running.
-fn watch_signals(stop: &Arc<Interrupt>) {
-    let Ok(mut pipe) = sys::catch_termination() else {
-        return;
-    };
+/// Catches `SIGINT`, `SIGTERM` and `SIGHUP`. The first signal sets the cancel flag and the job
+/// unwinds on its own, cleaning up as it goes. A second signal exits the process at once, as the
+/// last resort of a user who will not wait: it skips every cleanup.
+fn watch_signals(stop: &Arc<Interrupt>) -> std::io::Result<()> {
+    let mut pipe = sys::catch_termination()?;
     let stop = Arc::clone(stop);
     std::thread::spawn(move || {
         let mut byte = [0u8; 1];
-        if pipe.read_exact(&mut byte).is_err() {
-            return;
+        while pipe.read_exact(&mut byte).is_ok() {
+            let sig = i32::from(byte[0]);
+            if stop.caught().is_some() {
+                std::process::exit(128 + sig);
+            }
+            stop.signal.store(sig, Ordering::SeqCst);
+            stop.cancel.store(true, Ordering::SeqCst);
         }
-        let sig = i32::from(byte[0]);
-        stop.signal.store(sig, Ordering::SeqCst);
-        std::thread::sleep(EXIT_GRACE);
-        std::process::exit(128 + sig);
     });
+    Ok(())
 }
 
 /// An engine whose runs end as soon as a signal has been caught, and which starts none after.
@@ -426,7 +460,7 @@ impl Engine for Interruptible<'_> {
     }
 
     fn start(&self, job: &EngineJob) -> Result<Box<dyn EngineRun>, String> {
-        if self.stop.caught().is_some() {
+        if self.stop.cancelled() {
             return Err("the helper was interrupted".to_string());
         }
         let run = self.inner.start(job)?;
@@ -447,7 +481,7 @@ impl EngineRun for InterruptibleRun {
     fn next(&mut self, window: Duration) -> Next {
         let deadline = Instant::now().checked_add(window);
         loop {
-            if self.stop.caught().is_some() {
+            if self.stop.cancelled() {
                 // The worker's group ends here; what the run then reports is its exit.
                 self.inner.stop();
                 return self.inner.next(Duration::ZERO);
