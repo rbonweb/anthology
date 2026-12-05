@@ -6,6 +6,8 @@
 //! `config::validate` accepts the whole config.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
 
 use anthology_core::{Env, clock};
@@ -133,6 +135,12 @@ fn parse(args: &[OsString]) -> Result<Cmd, String> {
 
 fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
     let cmd = parse(args)?;
+    // A change reads, edits and writes the config under one lock, so two at once lose nothing.
+    let changes = !matches!(
+        cmd,
+        Cmd::List | Cmd::Check(_) | Cmd::Discover { add: false }
+    );
+    let _lock = if changes { lock_config(env)? } else { None };
     let mut cfg = config::load(env)?
         .ok_or("no helper config yet; run anthology helper setup first".to_string())?;
     match cmd {
@@ -174,10 +182,34 @@ fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
         }
         Cmd::Check(only) => check(env, &cfg, only.as_deref()),
         Cmd::Discover { add } => {
-            let key = http_key(env, &cfg)?;
-            let listed = http::list_provider_ids(&endpoints(env), &key);
+            // The listing needs no key today (it makes no call), so the key file is not read.
+            // SWAP(Task 10): build the empty key as `http` then wants it.
+            let listed = http::list_provider_ids(&endpoints(env), &http::Secret::new(""));
             discover_with(env, &mut cfg, listed, add)
         }
+    }
+}
+
+/// An exclusive lock on `<config>.lock`, the same file naming the store uses, held until the
+/// guard drops. `None` when the helper folder does not exist yet: there is no config to change,
+/// and the load that follows says so.
+fn lock_config(env: &Env) -> Result<Option<File>, String> {
+    let mut name = config::config_path(env).into_os_string();
+    name.push(".lock");
+    let opened = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&name);
+    match opened {
+        Ok(file) => {
+            file.lock()
+                .map_err(|e| format!("cannot lock the helper config: {e}"))?;
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
     }
 }
 
@@ -271,7 +303,8 @@ fn failure_word(f: &Failure) -> &'static str {
 
 /// One check call per connection, each on its own thread: a call can take 30 seconds, so a
 /// loop would take that long for every connection. Results come back in config order. A pass
-/// clears the connection's failed mark; a failure sets it.
+/// clears the connection's failed mark; a credit, auth, access or quota failure sets it (the
+/// bare word is stored); a `down` result is only reported and leaves the marks as they were.
 fn check(env: &Env, cfg: &HelperConfig, only: Option<&str>) -> Result<Map, String> {
     let spec = cfg
         .roles
@@ -312,10 +345,16 @@ fn check(env: &Env, cfg: &HelperConfig, only: Option<&str>) -> Result<Map, Strin
                 row.insert("ok".to_string(), Value::Bool(true));
             }
             CheckResult::Failed { failure, detail } => {
-                let reason = format!("{}: {detail}", failure_word(&failure));
-                status::mark_failed(env, &conn.id, &reason, now)?;
+                let word = failure_word(&failure);
+                // As the runner does: only a failure the user must act on sets a mark. Being
+                // offline, a timeout or a 5xx says nothing about the connection, and a mark
+                // would leave `helper run` with no candidates.
+                if !matches!(failure, Failure::Down) {
+                    status::mark_failed(env, &conn.id, word, now)?;
+                }
                 row.insert("ok".to_string(), Value::Bool(false));
-                row.insert("reason".to_string(), Value::Str(reason));
+                row.insert("reason".to_string(), text(word));
+                row.insert("detail".to_string(), Value::Str(detail));
             }
         }
         results.push(Value::Object(row));
