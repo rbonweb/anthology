@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anthology_core::Env;
-use anthology_helper::container::{DockerTests, TestRunner, TestSpec, check_inputs, test_args};
+use anthology_helper::container::{
+    DockerTests, TestRunner, TestSpec, check_gid, check_inputs, test_args,
+};
 
 /// One fake `docker` for every test, written once before any test starts a program: a script that
 /// is still open for writing while another thread forks fails to start (ETXTBSY).
@@ -117,6 +119,8 @@ fn inputs_that_would_change_the_docker_line_are_refused() {
     assert!(check_inputs(Path::new("/work/a:b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/a,b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/job"), &ok, 0).is_err());
+    assert!(check_gid(1001).is_ok());
+    assert!(check_gid(0).is_err());
 }
 
 #[test]
