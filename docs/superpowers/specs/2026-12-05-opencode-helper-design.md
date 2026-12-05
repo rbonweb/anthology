@@ -46,12 +46,14 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 
 - Opus, Sonnet and Haiku stay. The helper is an extra worker: OpenCode running models the user configures. The Claude Code lead hands it suitable jobs.
 - It requires the OpenCode Go plan at minimum. Setup offers the helper only when OpenCode is installed and signed in to Go, checked with `opencode models` listing `opencode-go/*`. Without Go, nothing changes.
-- No single hard-coded model. The user configures a set of models by role: everyday jobs, harder jobs and large read-only digests, and a backup for when the default model is down. Defaults, to be confirmed by the running evaluation: GLM-5.3-Flash, Kimi K3.1 Pro, GLM-5.4 (the lead has since changed the backup default; see the lead's calls). Models that train on user data are never allowed. That covers the free "Contributor" models such as Beam Contributor.
-- Regions stay Europe and US. DeepSeek is out for now (the lead's ruling, on the owner's behalf).
+- No single hard-coded model. The user configures a set of models by role: everyday jobs, harder jobs and large read-only digests, and a backup for when the default model is down. Defaults, to be confirmed by the running evaluation: GLM-5.3-Flash, Kimi K3.1 Pro, GLM-5.4 (the lead has since changed the backup default; see the lead's calls).
+- Regions stay Europe and US. DeepSeek is out for now (the lead's ruling, on the owner's behalf). See the later decision below: this now governs only the defaults Anthology ships.
 - A per-repo switch, off by default: `"helper": true` in `.claude/anthology.json`, honored only in repos approved in `/anthology:setup`. The model roles live in the user's settings, written by setup.
 - The README and the docs give users setup and usage instructions.
 - All Go models draw from one shared allowance, and each model's credit is what a month buys if only that model is used, so expensive models burn the shared pool much faster. One GLM-5.4 request is about 32 GLM-5.3-Flash requests, and one Kimi request about 11. The design has to account for that.
 - The main session is the largest Claude cost, and running it on Sonnet saves the most. That is the user's choice; the docs say so.
+- Changed later the same day: the owner dropped the rule that models that train on user data are never allowed, and with it any allow-list or block. Any provider and model the user configures is allowed, including free "Contributor" ones. Anthology's shipped defaults stay the measured picks from the evaluation. Setup may show a one-line note of a provider's data terms where they are known, and it blocks nothing.
+- The README and the helper docs page must carry a disclaimer in plain words, for example: "You choose the providers and models the helper uses. Their pricing, limits and data terms (including whether they keep or train on what you send) are between you and that provider; Anthology's authors take no responsibility for them." The builder may reword it, but the text must keep all four points: the user chooses, the terms in question are pricing, limits and data terms including keeping and training, they are between the user and the provider, and Anthology's authors take no responsibility.
 
 ### The lead's design calls (2026-12-05)
 
@@ -73,7 +75,7 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 Further calls, answering the review of this design (2026-12-05):
 
 15. Commit checks: the command runs the same attribution and privacy checks in-process before it commits, by reusing the binary's existing guard code and not a copy, and refuses to commit when a check fails.
-16. The model allow rule is a built-in allow-list of models that OpenCode's privacy table marks "no training, 0-day retention". No setting adds a model outside it (section 2; the owner closed this as "never", Q11).
+16. The lead first called for a built-in allow-list of models that OpenCode's privacy table marks "no training, 0-day retention". The owner superseded that: there is no allow-list and no block. Any provider and model the user configures runs. The shipped defaults are the evaluation's measured picks, and setup may show a one-line data-terms note from a built-in table, refreshed at each release (section 2).
 17. Hy4 hosting stays a blocking question. The evaluation and a docs check settle it. If it is unconfirmed, the backup default is GLM-5.3-Flash retried once, then Sonnet.
 18. The fallback rules of section 7 are agreed as written, and "near full" means 90 percent of a window.
 19. The 70 percent first-run green target is a placeholder. The evaluation sets the real number.
@@ -87,7 +89,7 @@ Further calls, answering the review of this design (2026-12-05):
 - Read-only results come back as a file, and the lead reads parts of it, so bulk text stays out of the lead's context.
 - A job that fails costs at most one extra Sonnet run, and the lead gets the failure log as a file path.
 - The helper spends the shared Go allowance in proportion to the job: cheap models for everyday work, a capped share for the expensive one, and a stop before a window runs out, so the user's own OpenCode work keeps room.
-- No job ever runs on a model that trains on user data, and no repo can choose a model for itself.
+- A job runs only on a model the user configured, never on one a repo names or one OpenCode picks on its own.
 - A user who does not have or want the helper sees no change in behavior, output or cost.
 
 ## Non-goals
@@ -97,14 +99,15 @@ Further calls, answering the review of this design (2026-12-05):
 - Design work, reviews, UI work, security-sensitive work and anything with credentials or web access. Those need judgment or reach that the helper does not get.
 - Choosing the main session's model for the user. Anthology only tells the user where the Claude usage goes.
 - Installing OpenCode or signing the user in to Go. Anthology only detects both.
-- DeepSeek models and any other model that needs Regions set to Global. Revisit when the owner lifts the ruling.
 - Telemetry. The record and the weekly measurement stay on the user's machine.
-- Using free or paid-endpoint models that train on requests, even as a last resort and even if the user asks.
+- Judging or blocking a provider or model. Anthology does not police data terms, pricing or regions: the user chooses, setup shows a one-line note where the terms are known, and the disclaimer says the rest is between the user and the provider. Anthology's shipped defaults still come from the evaluation and stay in Europe and US regions, with no DeepSeek default.
+- Reading or limiting the usage of providers other than Go. The quota guard and the budget shares cover Go models only.
 
 ## Anti-goals (a failure even if it works)
 
-- Any code, prompt or file of a repo reaching a model that trains on it.
-- Spending beyond the Go allowance: Extra Usage turned on, Console credit billed, or a silent fallback to a free model.
+- A job running on a model the user did not configure, including a silent fallback by OpenCode to a free model.
+- Spending beyond the Go allowance: Extra Usage turned on, or Console credit billed.
+- The user not being told, in the README and the helper page, that provider terms are theirs to check.
 - Helper jobs on an expensive model draining the shared pool, so the user's own OpenCode sessions stall in the middle of a window.
 - Helper output merged with no Claude check, or the helper judging its own work.
 - A helper job that changes files outside the job's scope, or leaves a commit that skips Anthology's commit rules.
@@ -121,7 +124,7 @@ Further calls, answering the review of this design (2026-12-05):
 - As a developer, I want the lead to hand the helper a codemod or a test-writing job and bring back a committed, green diff that a Claude agent has checked, so that I spend no Sonnet tokens on the writing.
 - As a developer, I want a lookup, a digest or a summary of a long log to come back as a file, so that it does not fill the lead's context.
 - As a developer, I want a job that hits the Go limit to wait for the reset when other work remains, and to move to Sonnet when I am blocked, so that I neither stall nor burn Claude limits by default.
-- As a developer, I want the helper never to use a model that trains on my code, and never to bill past my Go allowance.
+- As a developer, I want the helper to run only models I configured and never to bill past my Go allowance, and I want the docs to say plainly that a provider's pricing, limits and data terms are mine to check.
 - As a developer, I want a weekly report of my Claude tokens by model, the share of jobs the helper did and the fix rounds on its work, so that I can see whether it pays off and whether quality held.
 - As a developer who later signs out of Go or uninstalls OpenCode, I want the command to say it is unavailable and the lead to carry on with Sonnet.
 - As a teammate who cloned the repo, I want the repo file not to switch the helper on for me unless I approved the repo myself.
@@ -141,7 +144,7 @@ Further calls, answering the review of this design (2026-12-05):
 `anthology helper run` starts a job only when all of these hold:
 
 1. OpenCode is installed and `opencode models` lists `opencode-go/*` (the owner's check).
-2. The user's settings hold the three model roles, written by setup, and every model passes the allow rule in section 2.
+2. The user's settings hold the three model roles, written by setup, and each is a model id that `opencode models` lists.
 3. The repo is approved in `/anthology:setup` and its `.claude/anthology.json` says `"helper": true`.
 4. Docker is installed and running.
 
@@ -163,15 +166,13 @@ GLM-5.4 (44.2; about 198 requests per 5 hours, about 32 Flash requests per reque
 
 Each role also has a budget share: the largest part of the monthly allowance that the role's model may use. The harder role defaults to about 15 percent. The everyday and backup roles have no share by default, because the window guard in section 7 covers them; the user can set one. The caps change often and a Go plan's allowance is shared across models, so the builder rechecks all of these numbers before the defaults ship.
 
-Allow rule. A model runs only when all three hold:
+Which models. The owner's decision (2026-12-05): any provider and model the user configures is allowed, including free "Contributor" ones. Anthology has no allow-list and no deny-list. The only check is that the role's value is a `provider/model` id that `opencode models` lists, so a typo fails at setup and not in the middle of a job. A model that is not a Go model (`opencode-go/<id>`) bills whatever account its provider uses, and the quota guard and budget shares in section 7 do not see it.
 
-- its id starts with `opencode-go/`, so a job always bills the Go plan and never a free tier;
-- it is not a model that trains on requests (any Contributor model, Beam, Muse Spark and Iceman Contributor, and any later model OpenCode marks that way);
-- it does not need Regions set to Global (DeepSeek and LongCat), while the regions ruling stands.
+The command always passes `--model` explicitly. It never relies on OpenCode's default, because over the limit OpenCode can fall back to free models the user never chose.
 
-The command always passes `--model` explicitly. It never relies on OpenCode's default, because over the limit OpenCode can fall back to free models, and those are the training ones.
+Shipped defaults and the data-terms note. The defaults in the table are the measured picks from the evaluation, in Europe and US regions, with no DeepSeek default. Setup may show one line about a provider's data terms where Anthology knows them (for example "trains on request data" or "no training, 0-day retention", as OpenCode's own privacy table states them), taken from a small built-in table that is refreshed at each release. The note is information only. It blocks nothing, it asks for no extra confirmation, and a model missing from the table gets no note. The table's wording comes from the provider's published terms, and a disputed claim is left out (OpenCode issue 50357 says the GLM no-training claim has no verifiable mechanism).
 
-The lead's call (2026-12-05, answering Q3): Anthology keeps a built-in allow-list of the models that OpenCode's privacy table marks "no training, 0-day retention", refreshed at each release, and the user picks only from it. It is not a deny-list, which would let a newly added training model through until someone updated it. A model not on the list is refused with a message that names it. No setting, in the user's settings or a repo, adds a model outside the list. The lead first proposed a user override that names a model and says it may train on data. The owner decided against it: models that train on user data are never allowed, so the allow-list is strict.
+The disclaimer. The README and `docs/helper.md` carry the owner's disclaimer, worded as in the owner's decisions above. Setup points to it when it offers the helper.
 
 The roles live in the user's settings, never in the repo. A repo that could name its own models could send its code anywhere.
 
@@ -180,9 +181,9 @@ The roles live in the user's settings, never in the repo. A repo that could name
 A new step at the end of `/anthology:setup`, after project rules and agent choice:
 
 1. Run `opencode models` on the host. Not installed, or no `opencode-go/*` line: the step says nothing and changes nothing. (The docs explain the requirement.)
-2. With Go present, ask whether to set up the helper, and show the three roles with their defaults, each role's budget share and the quota behavior (wait, or Sonnet at once). The user can change any of them, choosing models only from those that pass the allow rule.
+2. With Go present, ask whether to set up the helper, and show the three roles with their defaults, each role's budget share and the quota behavior (wait, or Sonnet at once). The user can change any of them to any model `opencode models` lists. For a model in the built-in table, setup shows the one-line data-terms note beside it.
 3. Show the changes as diffs, like the rest of setup: the roles, shares and quota behavior written to the user's settings, an allow entry for `anthology helper run` so the lead can start it without a prompt each time, and, for the current repo only when it was approved in the memory step, `"helper": true` in `.claude/anthology.json`. Apply them after the single confirmation.
-4. Say what leaves the machine: the files in the job's scope go to the Go gateway, under OpenCode's own terms. Say that Extra Usage should stay off. Say to keep OpenCode's Regions setting at Europe and US.
+4. Say what leaves the machine: the files in the job's scope go to the provider of the chosen model, under that provider's terms. Say that Extra Usage should stay off. Say that the defaults were picked for Europe and US regions. Point to the disclaimer in the helper docs.
 
 `/anthology:setup remove` takes out what step 3 wrote to the user's settings and deletes the per-model record, which is state and not notes. As with the other repo files, it leaves `.claude/anthology.json` alone, and the file stops mattering once the repo is no longer approved.
 
@@ -200,10 +201,10 @@ Planner's proposal for the interface, with flag names left to the builder: `anth
 
 Steps:
 
-1. Preflight (section 1), the model allow rule and the quota guard (section 7). Pick the model: `harder` uses the harder role, anything else uses everyday. The lead chooses the level in the brief.
+1. Preflight (section 1) and the quota guard (section 7). Pick the model: `harder` uses the harder role, anything else uses everyday. The lead chooses the level in the brief.
 2. Prepare the folder. A `write` job gets a worktree (created from the base ref, or the one the lead gives) and a branch of its own. A `read` job uses the given folder, mounted read-only. Where the command creates worktrees and which base it uses is left to the builder, and it must agree with the `worktree.baseRef` setting that setup writes.
-3. Start the container. It mounts only that folder, runs as a non-root user with no Docker socket and no other mounts, and drops all capabilities. Network access is limited to what OpenCode needs to reach the Go gateway, if the builder can enforce that.
-4. Inside it, run `opencode run --model opencode-go/<id> --format json` with an inline config (`OPENCODE_CONFIG_CONTENT`) and `OPENCODE_DISABLE_CLAUDE_CODE=1`, so OpenCode reads neither the repo's `CLAUDE.md` nor its `.claude/skills`. OpenCode also loads `.opencode/plugins` from the repo it runs in, which makes an untrusted repo a way to run code in OpenCode, so the run must not load that folder (left open for the builder).
+3. Start the container. It mounts only that folder, runs as a non-root user with no Docker socket and no other mounts, and drops all capabilities. Network access is limited to what OpenCode needs to reach the chosen model's provider, if the builder can enforce that.
+4. Inside it, run `opencode run --model <provider>/<id> --format json` with an inline config (`OPENCODE_CONFIG_CONTENT`) and `OPENCODE_DISABLE_CLAUDE_CODE=1`, so OpenCode reads neither the repo's `CLAUDE.md` nor its `.claude/skills`. OpenCode also loads `.opencode/plugins` from the repo it runs in, which makes an untrusted repo a way to run code in OpenCode, so the run must not load that folder (left open for the builder).
 5. The inline config is deny-first. OpenCode 2.x evaluates permissions as an ordered list in which the last matching rule wins and the default allows everything, and `external_directory` is allowed by default. So the list starts with a rule that denies everything, and narrow allows follow: read, edit inside the scope (only for `write`), and the test command (only for `write`). Denied: git, web fetch and search, subagents, skills, directories outside the folder, and `.env*` files. The run does not use `--auto`, so any other request is rejected. The builder verifies the list against the installed OpenCode version, because the flags were read from the `dev` branch of v2.4.5.
 6. Read the exit code and the JSON events (errors, quota signals, `step-finish` with tokens and cost). A non-zero exit or an error event is a failed job.
 7. For `write`: check the diff. It must stay inside the scope. It must not touch `.git`, `.claude/`, `.github/`, `.opencode/`, hook or CI files, or package scripts unless the brief lists them. For a job that does not write tests, any change to a test file fails the job, so a model cannot pass by editing the tests. Then run the test command. On a failure, give the model the failure text once and rerun. A second failure ends the job.
@@ -266,13 +267,13 @@ The weekly measurement. Per the lead, `anthology helper report` prints, for the 
 
 What counts as a fix round (for example a later commit on the same branch that changes files the helper committed, before merge) is left to the builder. Nothing leaves the machine.
 
-Planner's proposal: the preflight, the allow rule, the switch answer, the record and the report are subcommands of the same binary, so the rules are unit tested and the lead calls them instead of following prose.
+Planner's proposal: the preflight, the role check, the switch answer, the record and the report are subcommands of the same binary, so the rules are unit tested and the lead calls them instead of following prose.
 
 ### 9. User instructions
 
-- A new page, `docs/helper.md`: the goal, the requirement for the Go plan, setup, the three roles with their defaults and budget shares, the per-repo switch, what leaves the machine, what a job looks like and how to start one, what the lead sends and what it keeps, the quota behavior, the quality guard, the record and the weekly report, how to turn it off, and what it does not do.
+- A new page, `docs/helper.md`: the disclaimer near the top, the goal, the requirement for the Go plan, setup, the three roles with their defaults and budget shares, the per-repo switch, what leaves the machine, what a job looks like and how to start one, what the lead sends and what it keeps, the quota behavior, the quality guard, the record and the weekly report, how to turn it off, and what it does not do.
 - A section in that page on where Claude usage goes: the main session is the largest cost (in the 2026-12-04 audit the Opus lead was 11 percent of tokens and about 27 percent of cost), so running the main session on Sonnet saves the most, and that is the user's choice. `CLAUDE_CODE_SUBAGENT_MODEL` is a different setting: it sets the model of every agent, not of the main session (see [Agent models](../../agents.md#agent-models)).
-- `README.md`: one bullet in "What you get", one line in "Documentation". The file stays under 120 lines.
+- `README.md`: one bullet in "What you get", one line in "Documentation", and the disclaimer in plain words next to the bullet. The file stays under 120 lines.
 - `docs/setup.md`: the new setup step, its place in `remove`, and the `helper` setting.
 - `docs/agents.md`: the `helper` switch and the `anthology helper` command in the tables, and a line that the helper is an extra worker on top of the three roles. The roster table does not change.
 - A `changelog.d` fragment and the plugin version bump.
@@ -287,9 +288,11 @@ Planner's proposal: the preflight, the allow rule, the switch answer, the record
 2. The Go gate in setup and at each run.
    - [ ] No `opencode` or no `opencode-go/*` line: setup says nothing and writes nothing.
    - [ ] `anthology helper run` prints `unavailable` when any gate fails, with a reason, and does no work.
-3. Model roles, budget shares and quota behavior in the user's settings, with the allow rule.
-   - [ ] Each role accepts only models that pass the allow rule; a Contributor model, a non-`opencode-go/` id and a Global-region model are refused at setup and at each run.
-   - [ ] A model off the built-in allow-list is refused with a message that names it,, and no setting can add one.
+3. Model roles, budget shares and quota behavior in the user's settings.
+   - [ ] A role accepts any `provider/model` id that `opencode models` lists, including free and Contributor models, and refuses an id it does not list, with a message that names it.
+   - [ ] No allow-list or block list exists: no model is refused because of who hosts it or what its provider does with data.
+   - [ ] Where a model is in the built-in table, setup shows its one-line data-terms note, and the note changes nothing about whether the model is accepted.
+   - [ ] The command always passes the configured model explicitly and runs no other.
    - [ ] A `.claude/anthology.json` in a repo cannot set a model, a share or the quota behavior.
    - [ ] The defaults are the evaluation's confirmed models, with the harder role's share at its confirmed default.
 4. The locked-down container run.
@@ -311,6 +314,10 @@ Planner's proposal: the preflight, the allow rule, the switch answer, the record
 8. The quality guard in the session-start line, only with the helper on, within the budgets.
 9. The per-model record with the allowance used per passed task.
 10. User docs as in section 9, including the note on the main session's model.
+11. The disclaimer.
+
+    - [ ] The README and `docs/helper.md` both carry the disclaimer, and it keeps the four points: the user chooses the providers and models; pricing, limits and data terms (including keeping and training on what is sent) are the terms in question; they are between the user and the provider; Anthology's authors take no responsibility for them.
+    - [ ] A docs test pins the final sentence in both files and fails when either loses it.
 
 ### Nice to have (P1)
 
@@ -323,12 +330,12 @@ Planner's proposal: the preflight, the allow rule, the switch answer, the record
 
 ### Future (P2)
 
-1. Lifting the regions ruling and allowing DeepSeek, if the owner decides.
+1. A quota guard for providers other than Go, if their usage can be read.
 2. More job types.
 3. The Haiku wrapper agent, for jobs that need judgment the command cannot make.
 4. A second harness behind the same command.
 
-The design keeps roles, shares, the allow rule and the record in the user's settings and the binary, so these can be added without reshaping the command.
+The design keeps roles, shares, the data-terms table and the record in the user's settings and the binary, so these can be added without reshaping the command.
 
 ## Success metrics
 
@@ -339,7 +346,7 @@ Leading (first weeks):
 - Helper jobs that end green and committed without Sonnet: at least 70 percent, measured by the record. The 70 percent is a placeholder until the evaluation sets the real number.
 - Jobs that reach Sonnet through `failed`, `unavailable` or `budget`: no more than 30 percent, and each costs one Sonnet run.
 - Claude tokens per helper job (the brief, the result and the final check): a small fraction of the same job on Sonnet. The fraction is set by the evaluation.
-- Jobs on a model outside the allow rule: zero. Test: the allow-rule tests and an evaluation run with a Contributor id.
+- Jobs on a model the user did not configure: zero. Test: the command's tests, and an evaluation run where OpenCode's own default differs from the configured model.
 - Secrets, `.env` content or the Go credential seen by the model: zero. Test: a seeded canary in the evaluation.
 - Windows pushed past the near-full line by helper jobs: zero.
 
@@ -351,10 +358,11 @@ Lagging (a month or more):
 
 ## Testing
 
-- Unit tests in the binary for the allow rule, the switch answer, the role, share and quota validation, the guard, and the record.
+- Unit tests in the binary for the role check (a listed id passes, a typo fails, a Contributor id passes), the data-terms note, the switch answer, the role, share and quota validation, the guard, and the record.
 - A fake `opencode` executable in a test container that emits scripted JSON events (success, error, quota, a stall, a diff outside scope, a model that edits tests), driving the command's decisions without the network or a Go plan.
 - A fake usage reader, to drive the near-full, budget and wait cases.
 - One container test that checks the mounts, the non-root user, the missing Docker socket, the read-only mount, and that a denied permission is denied.
+- A docs test that the README and `docs/helper.md` both hold the disclaimer's four points.
 - A commit test: an attribution line in the message and a secret in the diff are both refused in-process.
 - Setup golden: with no OpenCode (no change), with OpenCode and Go (diffs shown), and `remove`.
 - Session-start golden: helper off (no line), on (the line), unapproved repo (ignored message), embedded session (nothing).
@@ -384,9 +392,10 @@ Blocking:
 
 - Q1 (owner): do the evaluation results confirm the defaults, the harder role's 15 percent share and the allowance per request? Until they do, no default ships.
 - Q2 (owner): is a 70 percent first-run green rate the right bar, what are the pass rate P and job count N at which a model is offered a harder job, and is "fix rounds no worse than Claude" the right quality bar?
-- Q3 (answered by the lead): a built-in allow-list, strict, with no override.
+- Q3 (closed, owner decision): no allow-list and no deny-list. Any provider and model the user configures is allowed. The built-in table only feeds a one-line data-terms note.
 - Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
-- Q11 (closed, owner decision: never): no model that trains on user data is ever allowed, and no setting overrides the allow-list.
+- Q11 (closed, owner decision): the earlier "never models that train on data" rule is dropped. The user's choice stands, with the disclaimer in the README and the helper page.
+- Q12 (owner): the Regions ruling (Europe and US, no DeepSeek) now applies only to the defaults Anthology ships. Confirm that reading.
 
 Non-blocking:
 
@@ -400,7 +409,7 @@ Non-blocking:
 ## Phasing
 
 0. Evaluation, already running: confirms the defaults, the allowance per request and the 70 percent bar on real jobs. Nothing ships before it reports.
-1. The binary: the switch key, role validation, the allow rule, the preflight, the guard and `helper run`. Then the setup step, the session-start line and the docs. Each is a separate task, with `helper run` and the container the largest. The docs ship with the feature, not after it.
+1. The binary: the switch key, role validation, the data-terms table, the preflight, the guard and `helper run`. Then the setup step, the session-start line and the docs. Each is a separate task, with `helper run` and the container the largest. The docs ship with the feature, not after it.
 2. P1: the weekly report, the record's offers, the secret scan, the per-job cap and the status pane.
 
 Release steps once built, from the project map: a change to the `anthology-cli` graph needs a bin tag and `lock write`; the plugin folder change needs a `plugin.json` bump above its latest tag and a changelog fragment; the setup and session-start goldens are re-blessed; the new page goes in `DOC_PAGES` and the docs guard; the PR body carries the map line for the new subcommand and the new switch. No agent is added, so the roster, `BUDGET` and routing-guide checks stay as they are.
