@@ -56,6 +56,8 @@ use crate::bootstrap::{self, GuardBinaryStatus};
 use crate::compat;
 use crate::doctor;
 use crate::guardrails_loc::{self, GUARDRAILS_PREFIX};
+use crate::project::{self, AgentChoice};
+use crate::project_rules;
 use crate::session_start::{AtlWiring, RealAtl, StateWrite};
 
 /// Windows (setup refuses everything there).
@@ -1391,6 +1393,7 @@ fn try_preview(
             ("auto_memory", repo_settings_preview(root, env)),
         ]),
     };
+    let rules_preview = info.as_ref().map(|(root, _)| project_rules_preview(root));
     let legacy = info
         .map(|(root, _)| legacy_notes(&root, env, deps))
         .unwrap_or_default();
@@ -1398,7 +1401,7 @@ fn try_preview(
     let personal = personal_dir(env);
     let (installed, installed_state) = (deps.doctor.installed_plugins_state)(env);
     let guard = guardrails_root(plugin_root, env);
-    Ok(obj(vec![
+    let mut out = obj(vec![
         ("supported", Value::Bool(true)),
         (
             "doctor",
@@ -1429,7 +1432,149 @@ fn try_preview(
             "guard_binary",
             obj(vec![("root", opt_str(guard.map(|g| pstr(&g))))]),
         ),
-    ]))
+    ]);
+    if let (Some(rules), Value::Object(fields)) = (rules_preview, &mut out) {
+        fields.insert("project_rules".into(), rules);
+    }
+    Ok(out)
+}
+
+/// The preview's `project_rules` for the repo at `root`: the files every Anthology agent reads
+/// first there (repo-relative), the `rules` the repo sets (`null` when unset or not a list), the
+/// place for a new rules file, and the agent choice (`anthology`, `project` or `per-job`).
+fn project_rules_preview(root: &Path) -> Value {
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let files: Vec<String> = project_rules::rules_files(root)
+        .iter()
+        .filter_map(|f| {
+            f.strip_prefix(&canonical)
+                .ok()?
+                .to_str()
+                .map(str::to_string)
+        })
+        .collect();
+    // Only the entries an agent would be sent: the file's own text is not echoed back, the
+    // ones that do not qualify are counted. `null` means no `rules` key (the default file is
+    // read); a key that is not a list holds no entries.
+    let (rules, rejected) = match project::config(root)
+        .as_ref()
+        .and_then(|c| c.get(project_rules::RULES_KEY))
+    {
+        None => (Value::Null, 0),
+        Some(Value::Array(items)) => {
+            let mut names: Vec<String> = Vec::new();
+            let mut rejected = 0_i64;
+            for item in items {
+                match item.as_str() {
+                    Some(rel) if project_rules::rules_entry_ok(root, rel) => {
+                        names.push(rel.to_string());
+                    }
+                    _ => rejected += 1,
+                }
+            }
+            names.truncate(project_rules::MAX_RULES);
+            (strs(&names), rejected)
+        }
+        Some(_) => (Value::Array(Vec::new()), 0),
+    };
+    let agents = match project::agent_choice_in(root) {
+        Some(AgentChoice::Project) => "project",
+        Some(AgentChoice::PerJob(_)) => "per-job",
+        _ => "anthology",
+    };
+    obj(vec![
+        ("files", strs(&files)),
+        ("rules", rules),
+        ("rules_rejected", Value::Int(json::Int::Small(rejected))),
+        ("default_path", s(project_rules::DEFAULT_RULES_REL)),
+        ("agents", s(agents)),
+    ])
+}
+
+/// What `--rules` and `--agents` write to the repo's `.claude/anthology.json` once apply has
+/// approved the repo: `{"changed": bool}`, or `{"skipped": reason}` and nothing written.
+fn apply_project_rules(
+    cwd: Option<&Path>,
+    rules: &[String],
+    agents: Option<&str>,
+    env: &Env,
+    deps: &SetupDeps<'_>,
+) -> Value {
+    let skipped = |why: &str| obj(vec![("skipped", s(why))]);
+    let Ok(cwd) = effective_cwd(cwd) else {
+        return skipped("the current folder cannot be read");
+    };
+    let Some((root, _)) = repo_info(&cwd, env, deps) else {
+        return skipped("not a git repo");
+    };
+    let mut wanted = Vec::new();
+    if !rules.is_empty() {
+        wanted.push((project_rules::RULES_KEY, strs(rules)));
+    }
+    if let Some(choice) = agents {
+        wanted.push((project::AGENTS_KEY, s(choice)));
+    }
+    // `changed` is what was written so far, so a failure after the first write says so.
+    let mut changed = false;
+    for (key, value) in wanted {
+        match project_rules::write_setting(&root, key, value) {
+            Ok(c) => changed |= c,
+            Err(why) => {
+                return obj(vec![
+                    ("changed", Value::Bool(changed)),
+                    ("skipped", s(&why)),
+                ]);
+            }
+        }
+    }
+    obj(vec![("changed", Value::Bool(changed))])
+}
+
+/// Why the `--rules` values cannot be written, or `None` when they can. Checked before anything
+/// is applied: a value goes into a file every agent is told to read, so it must be a plain
+/// repo-relative path ([`project_rules::rules_entry_ok`]) and valid UTF-8. A refused value is
+/// shown escaped, cut short, and never as raw text.
+fn rules_problem(
+    cwd: Option<&Path>,
+    rules: &[OsString],
+    env: &Env,
+    deps: &SetupDeps<'_>,
+) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let most = project_rules::MAX_RULES - 1; // CLAUDE.md is always read as well
+    if rules.len() > most {
+        return Some(format!(
+            "--rules: at most {most} files (CLAUDE.md is always read as well)"
+        ));
+    }
+    let base = effective_cwd(cwd).ok()?;
+    let base = repo_info(&base, env, deps).map_or(base, |(root, _)| root);
+    let refused: Vec<String> = rules
+        .iter()
+        .filter(|r| {
+            r.to_str()
+                .is_none_or(|rel| !project_rules::rules_entry_ok(&base, rel))
+        })
+        .map(|r| {
+            let shown: String = r.to_string_lossy().chars().take(80).collect();
+            format!(
+                "\"{}\"",
+                shown.escape_default().to_string().replace('`', "\\u{60}")
+            )
+        })
+        .collect();
+    (!refused.is_empty()).then(|| {
+        format!(
+            "--rules: each value must be a plain path inside the repo (no `..`, no leading \
+             slash, at most {} bytes, not a link that leaves the repo, a folder or a file \
+             over {} bytes): {}",
+            project_rules::MAX_RULE_LEN,
+            project_rules::MAX_RULES_BYTES,
+            refused.join(", ")
+        )
+    })
 }
 
 /// `apply(plugin_root, expect_sha256, cwd, skip_approve, env, promote)`: apply the previewed
@@ -2214,7 +2359,22 @@ fn parser() -> Spec {
             "move the notes Claude Code's auto memory saved for this repo by type: \
                  project, feedback and reference notes into the repo's memory, user notes \
                  into personal memory",
-        ));
+        ))
+        .arg(
+            Arg::option(&["--rules"])
+                .append()
+                .default(argparse::Value::List(Vec::new()))
+                .metavar("PATH")
+                .help(
+                    "set `rules` in the repo's .claude/anthology.json to these repo-relative \
+                     files (repeatable)",
+                ),
+        )
+        .arg(
+            Arg::option(&["--agents"])
+                .choices(&["anthology", "project"])
+                .help("set `agents` in the repo's .claude/anthology.json"),
+        );
     let remove = common(Spec::command())
         .arg(Arg::option(&["--unapprove"]).store_true())
         .arg(Arg::option(&["--unapprove-all"]).store_true())
@@ -2272,7 +2432,31 @@ pub fn main(argv: &[String], env: &Env, deps: &SetupDeps) -> (i32, String, Strin
                 .iter()
                 .filter_map(|v| v.as_os_str().map(|o| o.to_string_lossy().into_owned()))
                 .collect();
-            apply_full(
+            let raw_rules: Vec<OsString> = parsed
+                .list("rules")
+                .iter()
+                .filter_map(|v| v.as_os_str().map(OsString::from))
+                .collect();
+            let agents = parsed.str("agents");
+            let writes_config = !raw_rules.is_empty() || agents.is_some();
+            let refusal = if writes_config && parsed.flag("skip_approve") {
+                Some(
+                    "--rules and --agents write the repo's .claude/anthology.json, which counts \
+                     only in an approved repo; they cannot be combined with --skip-approve"
+                        .to_string(),
+                )
+            } else {
+                rules_problem(cwd.as_deref(), &raw_rules, env, deps)
+            };
+            if let Some(why) = refusal {
+                let u = argparse::error(&parser(), &why);
+                return (u.code, u.stdout, u.stderr);
+            }
+            let rules: Vec<String> = raw_rules
+                .iter()
+                .filter_map(|o| o.to_str().map(str::to_string))
+                .collect();
+            let mut applied = apply_full(
                 &root,
                 &expect,
                 cwd.as_deref(),
@@ -2282,7 +2466,15 @@ pub fn main(argv: &[String], env: &Env, deps: &SetupDeps) -> (i32, String, Strin
                 parsed.flag("remove_subagent_model"),
                 parsed.flag("move_old_notes"),
                 deps,
-            )
+            );
+            if writes_config
+                && exit_code(&applied) == 0
+                && let Value::Object(fields) = &mut applied
+            {
+                let written = apply_project_rules(cwd.as_deref(), &rules, agents, env, deps);
+                fields.insert("project_rules".into(), written);
+            }
+            applied
         }
         _ => remove(
             &root,
