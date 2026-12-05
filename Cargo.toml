@@ -28,6 +28,7 @@ anthology-testkit = { path = "crates/anthology-testkit" }
 anthology-dev = { path = "crates/anthology-dev" }
 anthology-slop = { path = "crates/anthology-slop" }
 anthology-scan = { path = "crates/anthology-scan" }
+anthology-helper = { path = "crates/anthology-helper" }
 
 # Design §11.2.
 regex = "=1.13.2"

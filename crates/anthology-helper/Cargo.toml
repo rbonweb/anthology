@@ -1,0 +1,23 @@
+[package]
+name = "anthology-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Anthology helper: config, roles, connections and the Claude-on-Console, no-Claude-on-Go pairing guard"
+
+[lints]
+workspace = true
+
+[dependencies]
+anthology-core.workspace = true
+anthology-pycompat.workspace = true
+anthology-memory.workspace = true
+ureq.workspace = true
+sha2.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+anthology-testkit.workspace = true
+tempfile.workspace = true
