@@ -818,6 +818,7 @@ fn hook_docker(dir: &Path) -> std::ffi::OsString {
         esac ;;
     inspect)
         case "$4:$3" in
+            ggg:*) exit 1 ;; # a container that exited between `ps` and `inspect`
             aaa:*Name*) echo /anthology-runner-1 ;;
             bbb:*Name*) echo /job-container ;;
             ccc:*Name*) echo /elsewhere ;;
@@ -909,15 +910,50 @@ fn checksum(path: &str) -> String {
 /// The event payloads GitHub writes to GITHUB_EVENT_PATH, cut down to what the hook reads.
 const PUSH_EVENT: &str =
     r#"{"ref":"refs/heads/build","repository":{"full_name":"rbonweb/anthology"}}"#;
-const PR_FROM_THIS_REPOSITORY: &str = r#"{"action":"synchronize","repository":{"full_name":"rbonweb/anthology"},"pull_request":{"base":{"repo":{"full_name":"rbonweb/anthology"}},"head":{"repo":{"full_name":"rbonweb/anthology"}}}}"#;
+const PR_FROM_THIS_REPOSITORY: &str = r#"{"action":"synchronize","repository":{"full_name":"rbonweb/anthology"},"pull_request":{"user":{"login":"someone"},"base":{"repo":{"full_name":"rbonweb/anthology"}},"head":{"repo":{"full_name":"rbonweb/anthology"}}}}"#;
+
+/// The two ways the hook runs. The runner starts a `.sh` hook as `bash --noprofile --norc -e -o
+/// pipefail <file>` and ignores the shebang (HostContext.GetDefaultShellForScript), so a pipeline
+/// that fails there ends the hook; `sh` is what a person or another test would use. A test of the
+/// hook passes under both or it fails.
+const SHELLS: [&[&str]; 2] = [
+    &["sh"],
+    &["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"],
+];
+
+/// Runs the hook under `sh`, then under the runner's bash, with the stub docker's record of the
+/// first run kept aside, and requires the same exit status and the same docker calls. The last
+/// run's record is left in `$CALLS`, as a single run would. The hook is told worker and listener
+/// names that no process has: a test run on a GitHub-hosted runner, under its own Runner.Worker,
+/// must never kill it.
+const RUN_BOTH: &str = r#"
+hook=$1
+rm -f "$CALLS.sh"
+sh "$hook" NoSuchWorker NoSuchListener
+first=$?
+mv "$CALLS" "$CALLS.sh" 2>/dev/null
+bash --noprofile --norc -e -o pipefail "$hook" NoSuchWorker NoSuchListener
+second=$?
+if [ "$first" -ne "$second" ]; then
+    echo "the hook exits $first under sh and $second under bash -e -o pipefail" >&2
+    exit 97
+fi
+if [ -e "$CALLS.sh" ] || [ -e "$CALLS" ]; then
+    cmp -s "$CALLS.sh" "$CALLS" || { echo "different docker calls under sh and bash" >&2; exit 98; }
+fi
+exit "$first"
+"#;
 
 /// A hook run for a push to this repository, unless a test changes the event: the three variables
 /// the runner sets for a job (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY).
 fn hook_command(dir: &Path, work: &str) -> Command {
     let event = dir.join("event.json");
     fs::write(&event, PUSH_EVENT).unwrap();
+    let both = dir.join("run-both.sh");
+    fs::write(&both, RUN_BOTH).unwrap();
     let mut cmd = Command::new("sh");
-    cmd.arg(repo::path(HOOK))
+    cmd.arg(&both)
+        .arg(repo::path(HOOK))
         .env("PATH", hook_docker(dir))
         .env("CALLS", dir.join("calls"))
         .env("WORK", work)
@@ -926,16 +962,9 @@ fn hook_command(dir: &Path, work: &str) -> Command {
         .env("GITHUB_EVENT_NAME", "push")
         .env("GITHUB_EVENT_PATH", &event)
         .env("GITHUB_REPOSITORY", REPOSITORY)
-        .env("GITHUB_ACTOR", "someone")
-        // A refusal kills the process named Runner.Worker among the hook's parents. Tests name a
-        // worker that does not exist, so that a test run on a GitHub-hosted runner, under its own
-        // Runner.Worker, can never kill it.
-        .env("ANTHOLOGY_WORKER_NAME", NO_WORKER);
+        .env("GITHUB_ACTOR", "someone");
     cmd
 }
-
-/// A worker name no process has.
-const NO_WORKER: &str = "NoSuchWorker";
 
 /// The hook for a job of this event: whether it let the job start, and whether it called docker.
 /// `payload` is the event file's text; None leaves GITHUB_EVENT_PATH pointing at no file.
@@ -977,7 +1006,7 @@ fn the_job_hook_lets_a_push_or_a_pull_request_from_this_repository_start() {
 fn the_job_hook_refuses_a_pull_request_from_a_fork_before_it_touches_docker() {
     let from = |head: &str| {
         format!(
-            r#"{{"repository":{{"full_name":"rbonweb/anthology"}},"pull_request":{{"base":{{"repo":{{"full_name":"rbonweb/anthology"}}}},"head":{{"repo":{head}}}}}}}"#
+            r#"{{"repository":{{"full_name":"rbonweb/anthology"}},"pull_request":{{"user":{{"login":"someone"}},"base":{{"repo":{{"full_name":"rbonweb/anthology"}}}},"head":{{"repo":{head}}}}}}}"#
         )
     };
     for head in [
@@ -1026,8 +1055,8 @@ fn the_job_hook_refuses_a_dependabot_pull_request_and_a_run_dependabot_started()
     const BOT: &str = "dependabot[bot]";
     let by = |login: &str| {
         PR_FROM_THIS_REPOSITORY.replace(
-            r#""pull_request":{"#,
-            &format!(r#""pull_request":{{"user":{{"login":"{login}"}},"#),
+            r#""user":{"login":"someone"}"#,
+            &format!(r#""user":{{"login":"{login}"}}"#),
         )
     };
     // The bot wrote the pull request.
@@ -1107,12 +1136,51 @@ fn the_job_hook_removes_stray_job_containers_then_empties_the_workspace_as_root(
     assert_eq!(
         calls[1],
         format!(
-            "run --rm --pull never --network none --security-opt no-new-privileges --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh -v {}:/ws anthology-ci-runner /ws",
+            "run --rm --pull never --network none --security-opt no-new-privileges --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add FOWNER --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh -v {}:/ws anthology-ci-runner /ws",
             work.display()
         )
     );
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(ws.is_dir());
+}
+
+#[test]
+fn a_container_that_exits_between_ps_and_inspect_does_not_fail_a_good_job() {
+    // The runners share one Docker: another runner's container can be gone by the time this hook
+    // inspects it. Under `bash -e -o pipefail` a failing `docker inspect | while read` would end
+    // the hook, and the kill would take a legitimate job's worker with it.
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
+    let out = hook_command(dir.path(), work.to_str().unwrap())
+        .env("PS_IDS", "ggg bbb")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let recorded = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls: Vec<&str> = recorded.lines().collect();
+    // The vanished container is skipped, the job container still goes, the clean-up still runs.
+    assert_eq!(calls[0], "rm -f bbb", "{calls:?}");
+    assert!(
+        calls[1].contains("anthology-clean-workspace.sh"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn the_job_hook_refuses_a_pull_request_with_no_author() {
+    // A pull request payload with no user, a null user and an empty login prove nothing about who
+    // wrote it: refused, not taken for a person.
+    for user in [
+        r#""user":null,"#,
+        r#""user":{},"#,
+        r#""user":{"login":""},"#,
+        "",
+    ] {
+        let payload = PR_FROM_THIS_REPOSITORY.replace(r#""user":{"login":"someone"},"#, user);
+        let (started, docker) = hook_for("pull_request", REPOSITORY, Some(&payload));
+        assert!(!started && !docker, "{user:?}");
+    }
 }
 
 #[test]
@@ -1133,122 +1201,208 @@ fn the_job_hook_removes_a_container_that_mounts_the_work_folder_itself() {
 /// The runner's `Runner.Worker` is a parent of the hook. A job fails when the hook exits non-zero,
 /// but the runner still runs the later steps whose condition is `always()`, so a refused job has
 /// to die with its worker: nothing after the hook may start. Here a process named like the
-/// worker (a link to sh, which Linux names by the link) runs the hook and then a "step".
+/// worker (a link to sh, which Linux names by the link) runs the hook and then a "step". Every
+/// case runs under `sh` and under the runner's own `bash -e -o pipefail`.
 #[cfg(target_os = "linux")]
 mod killing_the_worker {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
 
+    /// The names the hook is told to look for: a process the test names so is a stand-in.
     const WORKER: &str = "FakeWorkerTest";
+    const LISTENER: &str = "FakeListenerTst";
 
-    /// Runs the hook under a fake worker with `envs` changed, then a step that writes `step`.
-    /// Returns the worker's exit status and whether the step ran.
-    fn under_a_worker(name: &str, event: &str, payload: &str, actor: &str) -> (Option<i32>, bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
-        let hook = hook_command(dir.path(), work.to_str().unwrap());
-        fs::write(dir.path().join("event.json"), payload).unwrap();
-        let link = dir.path().join(name);
-        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
-        let step = dir.path().join("step");
-        let mut worker = Command::new(&link);
-        for (k, v) in hook.get_envs() {
-            if let Some(v) = v {
-                worker.env(k, v);
+    /// One run of the hook under a stand-in parent, then a "step" that writes a file.
+    struct Run {
+        shell: &'static [&'static str],
+        /// The name of the process that runs the hook and then the step.
+        parent: &'static str,
+        event: &'static str,
+        payload: String,
+        actor: &'static str,
+        empty_work: bool,
+        failing_docker: bool,
+        /// Send this signal to the hook while it waits for `docker ps` (None: let it run).
+        signal: Option<&'static str>,
+    }
+
+    impl Run {
+        fn new(shell: &'static [&'static str]) -> Run {
+            Run {
+                shell,
+                parent: WORKER,
+                event: "push",
+                payload: PUSH_EVENT.to_string(),
+                actor: "someone",
+                empty_work: false,
+                failing_docker: false,
+                signal: None,
             }
         }
-        let out = worker
-            .env("ANTHOLOGY_WORKER_NAME", WORKER)
-            .env("GITHUB_EVENT_NAME", event)
-            .env("GITHUB_ACTOR", actor)
-            .arg("-c")
-            .arg(format!(
-                "sh {} 2>/dev/null; echo ran >{}",
-                repo::path(HOOK).display(),
-                step.display()
-            ))
-            .output()
-            .unwrap();
-        (out.status.signal(), step.exists())
+
+        /// The parent's exit signal, and whether the step ran.
+        fn go(&self) -> (Option<i32>, bool) {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work");
+            fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
+            let hook = hook_command(dir.path(), work.to_str().unwrap());
+            fs::write(dir.path().join("event.json"), &self.payload).unwrap();
+            let docker = dir.path().join("docker");
+            let started = dir.path().join("started");
+            if self.failing_docker {
+                fs::write(
+                    &docker,
+                    "#!/bin/sh\ncase \"$1\" in ps) ;; *) exit 3 ;; esac\n",
+                )
+                .unwrap();
+            } else if self.signal.is_some() {
+                // `docker ps` says it has started, then takes a second: a signal sent meanwhile
+                // reaches a shell that waits for its child.
+                fs::write(
+                    &docker,
+                    format!(
+                        "#!/bin/sh\ncase \"$1\" in ps) : >{}; sleep 1 ;; esac\n",
+                        started.display()
+                    ),
+                )
+                .unwrap();
+            }
+            fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).ok();
+            let link = dir.path().join(self.parent);
+            std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+            let step = dir.path().join("step");
+            let line = format!(
+                "{} {} {WORKER} {LISTENER} 2>/dev/null",
+                self.shell.join(" "),
+                repo::path(HOOK).display()
+            );
+            let script = match self.signal {
+                None => format!("{line}; echo ran >{}", step.display()),
+                Some(sig) => format!(
+                    "{line} & hp=$!; while [ ! -e {} ]; do sleep 0.1; done; kill -{sig} $hp; wait $hp; echo ran >{}",
+                    started.display(),
+                    step.display()
+                ),
+            };
+            let mut parent = Command::new(&link);
+            for (k, v) in hook.get_envs() {
+                if let Some(v) = v {
+                    parent.env(k, v);
+                }
+            }
+            parent
+                .env("GITHUB_EVENT_NAME", self.event)
+                .env("GITHUB_ACTOR", self.actor);
+            if self.empty_work {
+                parent.env("ANTHOLOGY_RUNNER_WORK", "");
+            }
+            let out = parent.arg("-c").arg(script).output().unwrap();
+            (out.status.signal(), step.exists())
+        }
     }
 
     #[test]
     fn a_refused_job_kills_the_worker_so_no_later_step_starts() {
-        // A workflow_dispatch run, a fork's pull request, and a run the bot started.
+        // A workflow_dispatch run, a fork's pull request, a run the bot started, bad JSON.
         let fork = PR_FROM_THIS_REPOSITORY.replace(
             r#""head":{"repo":{"full_name":"rbonweb/anthology"}}"#,
             r#""head":{"repo":{"full_name":"someone/anthology"}}"#,
         );
-        for (event, payload, actor) in [
-            ("workflow_dispatch", PUSH_EVENT, "someone"),
-            ("pull_request", fork.as_str(), "someone"),
-            ("push", PUSH_EVENT, "dependabot[bot]"),
-            ("push", "not json", "someone"),
-        ] {
-            let (signal, step_ran) = under_a_worker(WORKER, event, payload, actor);
-            assert_eq!(signal, Some(9), "{event} {actor}: the worker was killed");
-            assert!(!step_ran, "{event} {actor}: a step ran after the refusal");
+        for shell in SHELLS {
+            for (event, payload, actor) in [
+                ("workflow_dispatch", PUSH_EVENT, "someone"),
+                ("pull_request", fork.as_str(), "someone"),
+                ("push", PUSH_EVENT, "dependabot[bot]"),
+                ("push", "not json", "someone"),
+            ] {
+                let mut run = Run::new(shell);
+                run.event = event;
+                run.payload = payload.to_string();
+                run.actor = actor;
+                let (signal, step_ran) = run.go();
+                assert_eq!(
+                    signal,
+                    Some(9),
+                    "{shell:?} {event} {actor}: the worker was killed"
+                );
+                assert!(
+                    !step_ran,
+                    "{shell:?} {event} {actor}: a step ran after the refusal"
+                );
+            }
         }
     }
 
     #[test]
     fn an_accepted_job_keeps_its_worker_and_runs_its_steps() {
-        for (event, payload) in [
-            ("push", PUSH_EVENT),
-            ("pull_request", PR_FROM_THIS_REPOSITORY),
-        ] {
-            let (signal, step_ran) = under_a_worker(WORKER, event, payload, "someone");
-            assert_eq!(signal, None, "{event}");
-            assert!(step_ran, "{event}");
+        for shell in SHELLS {
+            for (event, payload) in [
+                ("push", PUSH_EVENT),
+                ("pull_request", PR_FROM_THIS_REPOSITORY),
+            ] {
+                let mut run = Run::new(shell);
+                run.event = event;
+                run.payload = payload.to_string();
+                let (signal, step_ran) = run.go();
+                assert_eq!(signal, None, "{shell:?} {event}");
+                assert!(step_ran, "{shell:?} {event}");
+            }
         }
     }
 
     #[test]
-    fn only_the_process_with_the_workers_name_is_killed() {
-        // The hook finds the worker by name: a parent with another name survives, the job still
-        // fails (the hook exits non-zero) and says that it could not stop the worker.
-        let (signal, step_ran) =
-            under_a_worker("OtherParent", "workflow_dispatch", PUSH_EVENT, "someone");
-        assert_eq!(signal, None);
-        assert!(step_ran);
+    fn with_no_worker_the_hook_kills_the_listener_instead() {
+        // The runner's own process tree is Runner.Listener -> Runner.Worker -> hook. A hook that
+        // finds no worker falls back to the listener: the runner goes down, no step starts.
+        for shell in SHELLS {
+            let mut run = Run::new(shell);
+            run.parent = LISTENER;
+            run.event = "workflow_dispatch";
+            let (signal, step_ran) = run.go();
+            assert_eq!(signal, Some(9), "{shell:?}");
+            assert!(!step_ran, "{shell:?}: a step ran after the refusal");
+        }
+    }
+
+    #[test]
+    fn a_parent_with_neither_name_is_left_alone_and_the_job_still_fails() {
+        // Nothing to kill: the hook says so and exits non-zero, and does not guess a process.
+        for shell in SHELLS {
+            let mut run = Run::new(shell);
+            run.parent = "OtherParent";
+            run.event = "workflow_dispatch";
+            let (signal, step_ran) = run.go();
+            assert_eq!(signal, None, "{shell:?}");
+            assert!(step_ran, "{shell:?}");
+        }
     }
 
     #[test]
     fn any_failure_of_the_hook_kills_the_worker_not_only_a_refusal() {
-        // A hook that cannot do its work (no docker clean-up possible here) fails the job too,
-        // and a job that failed must not go on to its `always()` steps.
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        fs::create_dir_all(work.join("anthology").join("anthology")).unwrap();
-        let hook = hook_command(dir.path(), work.to_str().unwrap());
-        fs::write(
-            dir.path().join("docker"),
-            "#!/bin/sh\ncase \"$1\" in ps) ;; *) exit 3 ;; esac\n",
-        )
-        .unwrap();
-        fs::set_permissions(dir.path().join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
-        let link = dir.path().join(WORKER);
-        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
-        let step = dir.path().join("step");
-        let mut worker = Command::new(&link);
-        for (k, v) in hook.get_envs() {
-            if let Some(v) = v {
-                worker.env(k, v);
+        // A hook that cannot do its work fails the job too, and a job that failed must not go on
+        // to its `always()` steps: a clean-up that fails, and a work folder that is not set (the
+        // case where `$?` was 0 in the exit trap of macOS's sh).
+        for shell in SHELLS {
+            let mut run = Run::new(shell);
+            run.failing_docker = true;
+            assert_eq!(run.go(), (Some(9), false), "{shell:?} docker fails");
+            let mut run = Run::new(shell);
+            run.empty_work = true;
+            assert_eq!(run.go(), (Some(9), false), "{shell:?} no work folder");
+        }
+    }
+
+    #[test]
+    fn a_signal_to_the_hook_still_kills_the_worker() {
+        // The runner may stop the hook (a timeout, a canceled job). The signal ends the hook with
+        // status 1 through its exit trap, which kills the worker: no later step starts.
+        for shell in SHELLS {
+            for signal in ["TERM", "HUP"] {
+                let mut run = Run::new(shell);
+                run.signal = Some(signal);
+                assert_eq!(run.go(), (Some(9), false), "{shell:?} {signal}");
             }
         }
-        let out = worker
-            .env("ANTHOLOGY_WORKER_NAME", WORKER)
-            .arg("-c")
-            .arg(format!(
-                "sh {} 2>/dev/null; echo ran >{}",
-                repo::path(HOOK).display(),
-                step.display()
-            ))
-            .output()
-            .unwrap();
-        assert_eq!(out.status.signal(), Some(9), "{out:?}");
-        assert!(!step.exists());
     }
 }
 
@@ -1444,7 +1598,10 @@ fn the_page_states_the_trust_rule_the_switch_and_holds_no_address() {
         "ANTHOLOGY_PERF_FACTOR",
         // What the runner-side refusal does, and why: a failed hook does not stop later steps.
         "Runner.Worker",
+        "Runner.Listener",
         "always()",
+        "pipefail",
+        "SIGKILL",
     ] {
         assert!(page.contains(needle), "{PAGE} lacks {needle}");
     }

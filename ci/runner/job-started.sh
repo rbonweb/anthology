@@ -1,6 +1,8 @@
 #!/bin/sh
 # The runner's job-started hook (ACTIONS_RUNNER_HOOK_JOB_STARTED, set by entrypoint.sh). It runs
-# before the first step of every job.
+# before the first step of every job. The runner starts it as `bash --noprofile --norc -e -o
+# pipefail <this file>` (the shebang is ignored), so a pipeline or command that fails here ends the
+# hook; the tests run it under that bash and under sh.
 #
 # 1. It refuses a job that is not our own code: only a `push` to this repository, or a
 #    `pull_request` whose head repository is this repository, may run here, and never one that
@@ -12,48 +14,69 @@
 # 2. It starts every job clean, with no stray containers and an empty workspace.
 #
 # A hook that exits non-zero fails the job, but that does not stop it: the runner still runs every
-# later step whose condition is `always()` (or `failure()`), and a refused
-# pull request chooses its own steps. So when the hook fails for any reason it kills the job's
+# later step whose condition is `always()` (or `failure()`), and a refused pull request chooses its
+# own steps. So when the hook ends in any way but reaching its last line, it kills the job's
 # Runner.Worker process, the parent that starts the steps. With the worker gone no step can start,
-# and the runner reports the job as failed.
+# and the runner reports the job as failed. If it finds no worker it kills the Runner.Listener
+# instead (the whole runner goes down and the container restarts it); if it finds neither, or a
+# kill fails, it says so and the job fails with its later steps able to run. SIGKILL of the hook
+# itself cannot be caught.
 #
 # The workspace is emptied by a throwaway container, as root, by ci/runner/clean-workspace.sh: a
 # container that a job started through the Docker socket may have left files the runner user cannot
 # delete, which would break the next checkout. The container gets the runner's work folder (set by
 # runner.sh, never by a job) and checks the folders below it itself, so a link that a job put there
-# is removed and never followed. It has no network and never pulls an image.
+# is removed and never followed. It has no network, never pulls an image and keeps only the
+# capabilities that deleting other users' files needs.
+#
+#   job-started.sh [WORKER [LISTENER]]    # the process names to kill; the runner passes none
 set -eu
 
 # Where this runner is registered, and the only repository whose code it may run.
 ours=rbonweb/anthology
 bot='dependabot[bot]'
-# The process to kill when the hook fails. Only tests change the name (so that a test run under a
-# GitHub-hosted runner's own worker can never kill it); a job cannot reach the hook's environment.
-worker=${ANTHOLOGY_WORKER_NAME:-Runner.Worker}
+# The processes to kill when the hook fails. Only tests pass other names (so that a test run under
+# a GitHub-hosted runner's own worker can never kill it). The runner gives the hook no arguments
+# and a job cannot add any.
+worker=${1:-Runner.Worker}
+listener=${2:-Runner.Listener}
 
-# Kills the process named $worker among this shell's parents (Linux: the hook only runs in the
-# runner container). Fails, and says so, when there is none.
-kill_job() {
+# Kills the process named $1 among this shell's parents (Linux: the hook only runs in the runner
+# container). Fails when there is none, or when the kill fails.
+kill_named() {
     pid=$$
     while [ "$pid" -gt 1 ]; do
-        name=$(cat "/proc/$pid/comm" 2>/dev/null) || break
-        if [ "$name" = "$worker" ]; then
-            kill -9 "$pid"
-            return 0
+        name=$(cat "/proc/$pid/comm" 2>/dev/null) || return 1
+        if [ "$name" = "$1" ]; then
+            kill -9 "$pid" 2>/dev/null && return 0
+            return 1
         fi
-        pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) || break
-        [ -n "$pid" ] || break
+        pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) || return 1
+        [ -n "$pid" ] || return 1
     done
-    echo "job-started: no $worker among my parents, so I cannot stop the job's later steps" >&2
     return 1
 }
 
-# Any way out but success kills the worker: a refusal, a failed command (set -e), a bad variable.
+kill_job() {
+    kill_named "$worker" && return 0
+    echo "job-started: could not kill $worker, trying $listener" >&2
+    kill_named "$listener" && return 0
+    echo "job-started: could not stop the job: no $worker or $listener among my parents" >&2
+    return 1
+}
+
+# Set on the last line. Any other way out (a refusal, a failed command under -e, a signal) kills
+# the worker. The flag, not `$?`: some shells (bash 3.2 as sh) leave `$?` at 0 in an EXIT trap
+# after a failed expansion.
+finished=no
 on_exit() {
-    status=$?
-    [ "$status" -eq 0 ] || kill_job
+    [ "$finished" != yes ] || return 0
+    kill_job || true
+    exit 1
 }
 trap on_exit EXIT
+# A signal ends the hook through its EXIT trap too, with status 1.
+trap 'exit 1' HUP INT TERM
 
 refuse() {
     echo "job-started: refusing this job: $1" >&2
@@ -70,7 +93,8 @@ esac
 [ "${GITHUB_ACTOR:-}" != "$bot" ] || refuse "$bot started this run"
 [ -f "$event_path" ] || refuse "there is no event file to read"
 # Anything the script cannot read or does not find is a refusal. The payload is read as JSON, so
-# text that a pull request's author controls (a title, a branch name) can never be taken for a field.
+# text that a pull request's author controls (a title, a branch name) can never be taken for a
+# field. A pull request needs its author's login, and it must not be the bot's.
 # shellcheck disable=SC2016 # JavaScript, not shell: $ does not appear in it
 node -e '
 const fs = require("fs");
@@ -79,39 +103,48 @@ const field = (o, ...keys) => keys.reduce((v, k) => (v && typeof v === "object" 
 const event = JSON.parse(fs.readFileSync(file, "utf8"));
 let ok = field(event, "repository", "full_name") === ours;
 if (ok && name === "pull_request") {
+    const author = field(event, "pull_request", "user", "login");
     ok = field(event, "pull_request", "head", "repo", "full_name") === ours
-        && field(event, "pull_request", "user", "login") !== bot;
+        && typeof author === "string" && author !== "" && author !== bot;
 }
 process.exit(ok ? 0 : 1);
-' "$event_path" "$ours" "$event_name" "$bot" 2>/dev/null || refuse "the $event_name is not from $ours, or Dependabot wrote it"
+' "$event_path" "$ours" "$event_name" "$bot" 2>/dev/null || refuse "the $event_name is not from $ours, or Dependabot wrote it, or it has no author"
 
-work=${ANTHOLOGY_RUNNER_WORK:?job-started: ANTHOLOGY_RUNNER_WORK is not set}
-image=${ANTHOLOGY_RUNNER_IMAGE:?job-started: ANTHOLOGY_RUNNER_IMAGE is not set}
-
+work=${ANTHOLOGY_RUNNER_WORK:-}
+image=${ANTHOLOGY_RUNNER_IMAGE:-}
+[ -n "$work" ] || refuse "ANTHOLOGY_RUNNER_WORK is not set"
+[ -n "$image" ] || refuse "ANTHOLOGY_RUNNER_IMAGE is not set"
 case $work in
     /?*) ;;
-    *) echo "job-started: '$work' is not an absolute work folder" >&2; exit 1 ;;
+    *) refuse "'$work' is not an absolute work folder" ;;
 esac
 case /$work/ in
-    */../*) echo "job-started: '$work' has a .. in it" >&2; exit 1 ;;
+    */../*) refuse "'$work' has a .. in it" ;;
 esac
 
 # A job that was canceled (every push to a pull request cancels the older run) can leave the
 # containers it started through the socket running, because their first process ignores the
 # signal. Remove the ones that mount this runner's work folder, or a folder below it, which no live
 # job owns now. The runners' own containers mount it too, and stay.
-docker ps -q | while read -r id; do
-    case $(docker inspect -f '{{.Name}}' "$id") in
+# Another runner's container can exit between the listing and the inspect: that is not an error
+# (the substitutions end in `|| continue`, and no pipeline can fail the hook under pipefail).
+ids=$(docker ps -q)
+for id in $ids; do
+    name=$(docker inspect -f '{{.Name}}' "$id") || continue
+    case $name in
         /anthology-runner-*) continue ;;
     esac
-    docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id" | while read -r source; do
+    sources=$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id") || continue
+    while read -r source; do
         case $source in
             "$work" | "$work"/*)
                 docker rm -f "$id" >/dev/null || true
                 break
                 ;;
         esac
-    done
+    done <<EOF
+$sources
+EOF
 done
 
 # The eight runners keep their build folders (target volumes) on one disk, and a debug build grows
@@ -122,23 +155,30 @@ done
 # atl volumes, which every runner shares: neither is touched. Caches (registry, toolchain,
 # sccache) and runner registrations never are; a removed build folder is rebuilt by its next job.
 min_free_gb=${ANTHOLOGY_RUNNER_MIN_FREE_GB:-25}
-free_gb=$(df -Pk "$work" | awk 'NR == 2 { print int($4 / 1048576) }')
+free_gb=$(df -Pk "$work" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }') || free_gb=
 if [ -n "$free_gb" ] && [ "$free_gb" -lt "$min_free_gb" ]; then
     echo "job-started: ${free_gb} GB free, under ${min_free_gb}: removing this runner's idle build volumes" >&2
     mine=$(printf '%s' "$work/anthology/anthology" | cksum | cut -d' ' -f1)
-    docker volume ls -q --filter dangling=true | while read -r volume; do
+    volumes=$(docker volume ls -q --filter dangling=true) || volumes=
+    while read -r volume; do
         case $volume in
             "anthology-rust-target-$mine" | "anthology-shims-target-$mine")
                 docker volume rm "$volume" >/dev/null || true
                 ;;
         esac
-    done
+    done <<EOF
+$volumes
+EOF
 fi
 
 # A link at the first folder still counts: the clean-up removes it. Not `exec`: a failed clean-up
-# must reach the trap, which stops the job.
+# must reach the trap, which stops the job. DAC_OVERRIDE and FOWNER let root delete files that
+# other users own, whatever their mode; nothing else is kept.
 if [ -e "$work/anthology" ] || [ -L "$work/anthology" ]; then
     docker run --rm --pull never --network none --security-opt no-new-privileges \
+        --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add FOWNER \
         --user 0 --entrypoint /usr/local/bin/anthology-clean-workspace.sh \
         -v "$work":/ws "$image" /ws
 fi
+
+finished=yes
