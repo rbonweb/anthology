@@ -1,9 +1,10 @@
 //! The Claude Code stream: one `--output-format stream-json` line becomes one [`Event`].
 //!
-//! The engine feeds this every line the worker prints, on stdout or stderr. A line that is not
-//! JSON (the stderr `unrecognized_model` line, the "Permission mode forced to default" notice) or
-//! has a type this file does not name is [`Event::Other`]: it ends nothing, and it still shows
-//! that the worker is alive.
+//! The engine feeds this the lines of the worker's stdout only. Its stderr lines (the
+//! `unrecognized_model` line, the "Permission mode forced to default" notice) never come here:
+//! the engine turns each into [`Event::Other`] itself, so a JSON-looking line on stderr cannot be
+//! taken for a stream event. A stdout line that is not JSON, or has a type this file does not
+//! name, is `Other` too: it ends nothing, and it still shows that the worker is alive.
 //!
 //! How a failure shows (Claude Code 2.1.332, measured; see `tests/data/stream/`):
 //!
@@ -12,7 +13,7 @@
 //! | `system`/`api_retry` with `error_status` 401, 403 or 429 | `ApiError` at once: Claude Code goes on retrying for minutes |
 //! | `system`/`api_retry` with any other status or none | `Other`: a retry of a transient error |
 //! | `assistant` with `is_api_error_message` | `ApiError` (`api_error_status`, the message text) |
-//! | `result` with `is_error` | `Result` |
+//! | `result` | `Result`: `is_error` unless the line says `false`, the cost when it is a finite number of 0 or more, the run's `usage`, `api_error_status` |
 
 use anthology_pycompat::json::{Map, Value, loads};
 
@@ -46,19 +47,13 @@ fn system(obj: &Map) -> Event {
             api_key_source: str_of(obj, "apiKeySource").map(str::to_string),
             model: str_of(obj, "model").map(str::to_string),
         },
-        Some("api_retry") => {
-            let status = obj
-                .get("error_status")
-                .and_then(Value::as_i64)
-                .and_then(|n| u16::try_from(n).ok());
-            match status {
-                Some(s) if FATAL_RETRY.contains(&s) => api_error(
-                    Some(s),
-                    str_of(obj, "error").unwrap_or_default().to_string(),
-                ),
-                _ => Event::Other,
-            }
-        }
+        Some("api_retry") => match status_of(obj, "error_status") {
+            Some(s) if FATAL_RETRY.contains(&s) => api_error(
+                Some(s),
+                str_of(obj, "error").unwrap_or_default().to_string(),
+            ),
+            _ => Event::Other,
+        },
         _ => Event::Other,
     }
 }
@@ -66,12 +61,8 @@ fn system(obj: &Map) -> Event {
 fn assistant(obj: &Map) -> Event {
     let message = obj.get("message").and_then(Value::as_object);
     if obj.get("is_api_error_message").and_then(Value::as_bool) == Some(true) {
-        let status = obj
-            .get("api_error_status")
-            .and_then(Value::as_i64)
-            .and_then(|n| u16::try_from(n).ok());
         let text = message.map(content_text).unwrap_or_default();
-        return api_error(status, text);
+        return api_error(status_of(obj, "api_error_status"), text);
     }
     let Some(message) = message else {
         return Event::Other;
@@ -88,13 +79,23 @@ fn assistant(obj: &Map) -> Event {
 
 fn result(obj: &Map) -> Event {
     Event::Result {
-        is_error: obj
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        // A result that does not say it is fine is not fine.
+        is_error: obj.get("is_error").and_then(Value::as_bool).unwrap_or(true),
         text: str_of(obj, "result").unwrap_or_default().to_string(),
-        cost_usd: obj.get("total_cost_usd").and_then(number),
+        cost_usd: obj
+            .get("total_cost_usd")
+            .and_then(number)
+            .filter(|c| c.is_finite() && *c >= 0.0),
+        usage: obj.get("usage").and_then(Value::as_object).map(tokens_of),
+        api_error_status: status_of(obj, "api_error_status"),
     }
+}
+
+/// A field that holds an HTTP status.
+fn status_of(obj: &Map, key: &str) -> Option<u16> {
+    obj.get(key)
+        .and_then(Value::as_i64)
+        .and_then(|n| u16::try_from(n).ok())
 }
 
 /// An API error, unless its text is one of the notices that are not failures.
@@ -267,7 +268,14 @@ mod tests {
             Event::Result {
                 is_error: false,
                 text: "ok".to_string(),
-                cost_usd: Some(3.5000000000000004e-06)
+                cost_usd: Some(3.5000000000000004e-06),
+                usage: Some(Tokens {
+                    input: 10,
+                    cache_read: 0,
+                    cache_write: 0,
+                    output: 5
+                }),
+                api_error_status: None,
             }
         );
         let line = r#"{"type":"result","is_error":true,"result":"bad","total_cost_usd":2}"#;
@@ -276,18 +284,64 @@ mod tests {
             Event::Result {
                 is_error: true,
                 text: "bad".to_string(),
-                cost_usd: Some(2.0)
+                cost_usd: Some(2.0),
+                usage: None,
+                api_error_status: None,
             }
         );
-        let line = r#"{"type":"result","is_error":false,"result":"x"}"#;
-        assert_eq!(
-            parse_line(line),
+    }
+
+    #[test]
+    fn a_result_gives_the_status_of_the_error_that_ended_it() {
+        let line = fixture("auth-401", r#""type":"result""#);
+        match parse_line(&line) {
             Event::Result {
-                is_error: false,
-                text: "x".to_string(),
-                cost_usd: None
+                is_error,
+                text,
+                api_error_status,
+                ..
+            } => {
+                assert!(is_error);
+                assert_eq!(text, "Invalid API key \u{b7} Fix external API key");
+                assert_eq!(api_error_status, Some(401));
             }
-        );
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_result_flag_that_is_missing_or_not_a_bool_is_an_error() {
+        for line in [
+            r#"{"type":"result","result":"x"}"#,
+            r#"{"type":"result","is_error":null,"result":"x"}"#,
+            r#"{"type":"result","is_error":"false","result":"x"}"#,
+            r#"{"type":"result","is_error":0,"result":"x"}"#,
+        ] {
+            assert!(
+                matches!(parse_line(line), Event::Result { is_error: true, .. }),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cost_is_kept_only_when_finite_and_not_negative() {
+        let cost = |c: &str| {
+            let line = format!(r#"{{"type":"result","is_error":false,"total_cost_usd":{c}}}"#);
+            match parse_line(&line) {
+                Event::Result { cost_usd, .. } => cost_usd,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(cost("0"), Some(0.0));
+        assert_eq!(cost("0.25"), Some(0.25));
+        assert_eq!(cost("-0.5"), None);
+        assert_eq!(cost("NaN"), None);
+        assert_eq!(cost("Infinity"), None);
+        assert_eq!(cost("-Infinity"), None);
+        assert_eq!(cost("1e999"), None);
+        assert_eq!(cost(r#""1.5""#), None);
+        assert_eq!(cost("null"), None);
     }
 
     #[test]

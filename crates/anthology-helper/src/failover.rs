@@ -11,7 +11,8 @@ pub enum Failure {
     Auth,
     /// The key may not use this model.
     Access,
-    /// A usage limit; `resets_at` is an ISO-8601 time when the text names one.
+    /// A usage limit; `resets_at` is a UTC time written `YYYY-MM-DDTHH:MM:SSZ`, when the text
+    /// names one.
     Quota { resets_at: Option<String> },
     /// Anything else: the service is down or unreachable.
     Down,
@@ -47,20 +48,28 @@ pub fn classify_at(status: Option<u16>, text: &str, now: i64) -> Failure {
         || lower.contains("usage limit")
         || lower.contains("rate limit")
     {
-        let resets_at = find_iso(text)
-            .or_else(|| retry_after_secs(&lower).map(|s| iso_utc(now.saturating_add(s))));
+        let resets_at = find_iso_epoch(text)
+            .or_else(|| retry_after_secs(&lower).map(|s| now.saturating_add(s)))
+            .map(iso_utc);
         return Failure::Quota { resets_at };
     }
     Failure::Down
 }
 
-/// The first ISO-8601 date and time in the text, as written: `YYYY-MM-DDTHH:MM`, then optional
-/// seconds, a fraction and a zone (`Z`, `+HH:MM`, `+HHMM` or `+HH`).
-fn find_iso(text: &str) -> Option<String> {
+/// The first ISO-8601 date and time in the text, as epoch seconds in UTC: `YYYY-MM-DDTHH:MM`,
+/// then optional seconds, a fraction (dropped) and a zone (`Z`, `+HH:MM`, `+HHMM` or `+HH`). A
+/// time with no zone is UTC. A date or time that does not exist is passed over.
+fn find_iso_epoch(text: &str) -> Option<i64> {
     let b = text.as_bytes();
     let digits =
         |i: usize, n: usize| i + n <= b.len() && b[i..i + n].iter().all(u8::is_ascii_digit);
     let at = |i: usize, c: u8| b.get(i) == Some(&c);
+    // The number in `n` digits at `i`; the caller has checked they are digits.
+    let num = |i: usize, n: usize| -> i64 {
+        b[i..i + n]
+            .iter()
+            .fold(0, |acc, d| acc * 10 + i64::from(d - b'0'))
+    };
     for i in 0..b.len() {
         let shape = digits(i, 4)
             && at(i + 4, b'-')
@@ -74,8 +83,12 @@ fn find_iso(text: &str) -> Option<String> {
         if !shape {
             continue;
         }
+        let (year, month, day) = (num(i, 4), num(i + 5, 2), num(i + 8, 2));
+        let (hour, minute) = (num(i + 11, 2), num(i + 14, 2));
         let mut end = i + 16;
+        let mut second = 0;
         if at(end, b':') && digits(end + 1, 2) {
+            second = num(end + 1, 2);
             end += 3;
             if at(end, b'.') {
                 let mut j = end + 1;
@@ -87,21 +100,52 @@ fn find_iso(text: &str) -> Option<String> {
                 }
             }
         }
-        if at(end, b'Z') {
-            end += 1;
-        } else if (at(end, b'+') || at(end, b'-')) && digits(end + 1, 2) {
-            if at(end + 3, b':') && digits(end + 4, 2) {
-                end += 6;
+        let mut offset = 0;
+        if (at(end, b'+') || at(end, b'-')) && digits(end + 1, 2) {
+            let hours = num(end + 1, 2);
+            let minutes = if at(end + 3, b':') && digits(end + 4, 2) {
+                num(end + 4, 2)
             } else if digits(end + 3, 2) {
-                end += 5;
+                num(end + 3, 2)
             } else {
-                end += 3;
-            }
+                0
+            };
+            let sign = if at(end, b'-') { -1 } else { 1 };
+            offset = sign * (hours * 3600 + minutes * 60);
         }
-        // Every byte matched above is ASCII, so both ends are character boundaries.
-        return Some(text[i..end].to_string());
+        let real = (1..=12).contains(&month)
+            && (1..=days_in_month(year, month)).contains(&day)
+            && hour < 24
+            && minute < 60
+            && second < 60;
+        if !real {
+            continue;
+        }
+        let day_start = days_from_civil(year, month, day) * 86_400;
+        return Some(day_start + hour * 3600 + minute * 60 + second - offset);
     }
     None
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to the civil date (proleptic Gregorian; Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// The seconds after `retry-after` in lowercase text, past a separator such as `:`, `=` or a quote.
@@ -192,10 +236,57 @@ mod tests {
             NOW,
         );
         assert_eq!(f, quota_at("2026-12-06T03:00:00Z"));
-        let f = classify_at(Some(429), "back 2026-12-06T03:00:00.250+05:30.", NOW);
-        assert_eq!(f, quota_at("2026-12-06T03:00:00.250+05:30"));
-        let f = classify_at(Some(429), "back 2026-12-06T03:00 soon", NOW);
-        assert_eq!(f, quota_at("2026-12-06T03:00"));
+    }
+
+    #[test]
+    fn the_reset_is_written_in_utc() {
+        let at = |text: &str| classify_at(Some(429), text, NOW);
+        // An offset is applied, a fraction dropped, a missing zone is UTC.
+        assert_eq!(
+            at("back 2026-12-06T03:00:00.250+05:30."),
+            quota_at("2026-12-05T21:30:00Z")
+        );
+        assert_eq!(
+            at("back 2026-12-06T03:00:00-0800 x"),
+            quota_at("2026-12-06T11:00:00Z")
+        );
+        assert_eq!(
+            at("back 2026-12-06T03:00:00+02 x"),
+            quota_at("2026-12-06T01:00:00Z")
+        );
+        assert_eq!(
+            at("back 2026-12-06T03:00 soon"),
+            quota_at("2026-12-06T03:00:00Z")
+        );
+        assert_eq!(
+            at("back 2026-12-06T03:00:07 soon"),
+            quota_at("2026-12-06T03:00:07Z")
+        );
+        // A year, month and day roll over.
+        assert_eq!(
+            at("2026-12-31T23:30:00-01:00"),
+            quota_at("2027-01-01T00:30:00Z")
+        );
+        assert_eq!(
+            at("2028-02-28T23:30:00-01:00"),
+            quota_at("2028-02-29T00:30:00Z")
+        );
+    }
+
+    #[test]
+    fn a_time_that_is_not_a_date_gives_no_reset() {
+        for t in [
+            "2026-13-06T03:00:00Z",
+            "2026-12-32T03:00:00Z",
+            "2026-12-06T25:00:00Z",
+            "2026-12-06T03:61:00Z",
+        ] {
+            assert_eq!(
+                classify_at(Some(429), t, NOW),
+                Failure::Quota { resets_at: None },
+                "{t}"
+            );
+        }
     }
 
     #[test]
