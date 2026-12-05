@@ -346,3 +346,96 @@ fn a_config_that_is_a_link_is_refused() {
     std::os::unix::fs::symlink(&elsewhere, config::config_path(&env)).unwrap();
     assert!(config::load(&env).is_err());
 }
+
+#[test]
+fn validate_refuses_a_slash_in_a_role_model() {
+    let mut cfg = sample(true);
+    cfg.roles.get_mut(&Role::Default).unwrap().model = "p1/claude-haiku-5-5".to_string();
+    let problems = config::validate(&cfg);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("role default") && problems[0].contains("bare name"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn validate_refuses_a_bad_model_name_in_a_role() {
+    let mut cfg = sample(true);
+    cfg.roles.get_mut(&Role::Bulk).unwrap().model = " claude-x".to_string();
+    let problems = config::validate(&cfg);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("role bulk") && p.contains("the model name is not valid")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn validate_wants_a_connection_for_a_console_role() {
+    // A go role is a source, but the console roles beside it still have no connection.
+    let mut cfg = sample(true);
+    cfg.connections.clear();
+    let problems = config::validate(&cfg);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("default, fallback") && problems[0].contains("enabled connection"),
+        "{problems:?}"
+    );
+
+    // Console roles removed: the go role alone is enough.
+    cfg.roles.remove(&Role::Default);
+    cfg.roles.remove(&Role::Fallback);
+    assert_eq!(config::validate(&cfg), Vec::<String>::new());
+
+    // No roles and no connection: nothing to run on.
+    cfg.roles.clear();
+    let problems = config::validate(&cfg);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("nothing to run on"), "{problems:?}");
+}
+
+#[test]
+fn validate_refuses_duplicate_ids_and_control_characters_in_labels() {
+    let mut cfg = sample(false);
+    cfg.connections.push(conn("p1"));
+    let problems = config::validate(&cfg);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("listed twice"), "{problems:?}");
+
+    for label in ["a\nb", "a\tb", "a\u{1b}[31m", "a\u{0}"] {
+        let mut cfg = sample(false);
+        cfg.connections[0].label = label.to_string();
+        let problems = config::validate(&cfg);
+        assert_eq!(problems.len(), 1, "{label:?}: {problems:?}");
+        assert!(problems[0].contains("label"), "{problems:?}");
+    }
+}
+
+#[test]
+fn an_unknown_role_in_the_file_is_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(&dir);
+    std::fs::create_dir_all(config::helper_dir(&env)).unwrap();
+    let text = config::to_json(&sample(true)).replace("\"bulk\"", "\"backup\"");
+    std::fs::write(config::config_path(&env), text).unwrap();
+    let err = config::load(&env).unwrap_err();
+    assert!(err.contains("unknown role \"backup\""), "{err}");
+}
+
+#[test]
+fn an_oversized_file_names_the_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(&dir);
+    std::fs::create_dir_all(config::helper_dir(&env)).unwrap();
+    // Exactly at the bound still loads: pad with spaces after the JSON.
+    let mut bytes = config::to_json(&sample(true)).into_bytes();
+    bytes.resize(1 << 20, b' ');
+    std::fs::write(config::config_path(&env), &bytes).unwrap();
+    assert!(config::load(&env).unwrap().is_some());
+    bytes.push(b' ');
+    std::fs::write(config::config_path(&env), &bytes).unwrap();
+    let err = config::load(&env).unwrap_err();
+    assert!(err.contains("1048576-byte limit"), "{err}");
+}
