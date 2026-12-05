@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anthology_core::{Env, git, paths};
-use anthology_helper::config::{self, QuotaBehavior, Role};
+use anthology_helper::config::{QuotaBehavior, Role};
 use anthology_helper::pairing::Endpoint;
 use anthology_helper::setup::{self, Repo, SetupArgs};
 use anthology_pycompat::json::{self, Map, Value};
@@ -258,6 +258,7 @@ fn opencode_lists_go(env: &Env) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anthology_helper::config;
     use std::fs;
 
     fn call(args: &[&str], env: &Env, cwd: &Path, go: bool) -> (i32, String) {
