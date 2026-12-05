@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anthology_core::Env;
-use anthology_helper::container::{DockerTests, TestRunner, TestSpec, test_args};
+use anthology_helper::container::{DockerTests, TestRunner, TestSpec, check_inputs, test_args};
 
 /// One fake `docker` for every test, written once before any test starts a program: a script that
 /// is still open for writing while another thread forks fails to start (ETXTBSY).
@@ -98,6 +98,37 @@ fn test_args_hold_no_socket_no_env_and_no_network() {
         assert!(!args.iter().any(|a| a == flag), "{flag}");
     }
     assert!(!has_pair(&args, "--network", "host"));
+}
+
+#[test]
+fn inputs_that_would_change_the_docker_line_are_refused() {
+    let ok = spec();
+    assert!(check_inputs(Path::new("/work/job"), &ok, 1000).is_ok());
+    let dash = TestSpec {
+        image: "-v=/:/host".to_string(),
+        ..spec()
+    };
+    assert!(check_inputs(Path::new("/work/job"), &dash, 1000).is_err());
+    let none = TestSpec {
+        image: String::new(),
+        ..spec()
+    };
+    assert!(check_inputs(Path::new("/work/job"), &none, 1000).is_err());
+    assert!(check_inputs(Path::new("/work/a:b"), &ok, 1000).is_err());
+    assert!(check_inputs(Path::new("/work/a,b"), &ok, 1000).is_err());
+    assert!(check_inputs(Path::new("/work/job"), &ok, 0).is_err());
+}
+
+#[test]
+fn a_refused_input_never_reaches_docker() {
+    let parent = tempfile::tempdir().unwrap();
+    let folder = parent.path().join("a:b");
+    std::fs::create_dir(&folder).unwrap();
+    let (tests, work) = runner("pass");
+    let out = tests.run(&folder, &spec(), Duration::from_secs(20));
+    assert!(!out.passed && !out.stalled, "{out:?}");
+    assert!(out.tail.contains("refused"), "{out:?}");
+    assert!(!work.path().join("log").exists(), "docker was started");
 }
 
 #[test]

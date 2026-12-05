@@ -77,6 +77,26 @@ pub fn test_args(folder: &Path, spec: &TestSpec, uid: u32, gid: u32, name: &str)
     .into()
 }
 
+/// Refuses what would change the meaning of the `docker run` line: an image that starts with `-`
+/// (it would be read as an option), a folder whose name holds `:` or `,` (the `-v` value would be
+/// read as another mount or option), and a job folder owned by root (the container would run as
+/// root).
+pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), String> {
+    if spec.image.is_empty() || spec.image.starts_with('-') {
+        return Err("refused: the image name is empty or starts with -".to_string());
+    }
+    let Some(folder) = folder.to_str() else {
+        return Err("refused: the job folder is not valid UTF-8".to_string());
+    };
+    if folder.contains([':', ',']) {
+        return Err("refused: the job folder name holds : or ,".to_string());
+    }
+    if uid == 0 {
+        return Err("refused: the job folder is owned by root".to_string());
+    }
+    Ok(())
+}
+
 /// The real Docker. `env` is the whole environment `docker` gets.
 #[derive(Clone, Debug)]
 pub struct DockerTests {
@@ -98,6 +118,9 @@ impl TestRunner for DockerTests {
         let Ok(meta) = folder.metadata() else {
             return failed("the job folder cannot be read".to_string());
         };
+        if let Err(why) = check_inputs(&folder, spec, meta.uid()) {
+            return failed(why);
+        }
         let name = container_name();
         let args = test_args(&folder, spec, meta.uid(), meta.gid(), &name);
 
