@@ -37,7 +37,7 @@ For what the product is and why it is built this way, read the [README](README.m
 | `ci/` | Pinned Docker images, the pinned Claude Code, and one script per CI job in `ci/jobs/` |
 | `.github/workflows/` | `ci.yml`, `evals.yml`, `upstream-watch.yml`, `fuzz.yml`, `atl-release.yml`, `anthology-release.yml` |
 
-`skills/` holds only the four user commands. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
+`skills/` holds the user commands, such as `setup` and `skills`, and `large-builds`, the rulebook for long builds. Every knowledge folder must be read by at least one agent, or linked from one it reads, and a test enforces it.
 
 ## Development setup
 
@@ -86,6 +86,8 @@ The host is shared, so the script leaves nothing of ours on it that can fill its
 The remote folder is a copy without git history, so checks that read it (for example `scripts/dev.sh lock check-fresh`) belong on your own machine or in CI.
 
 ### What CI runs
+
+CI runs on GitHub-hosted runners by default. A dedicated machine with warm caches is registered for this repository but off by default: only when the repository variable `ANTHOLOGY_CI_RUNNER` is `dedicated` do some of the Rust jobs of a push, or of a pull request from a branch of this repository, run on it. A fork pull request, a Dependabot pull request and everything else always runs on GitHub-hosted runners. [docs/ci-runners.md](docs/ci-runners.md) has the rule, how to add or remove a runner, and the variable.
 
 | Check | What it proves |
 |---|---|

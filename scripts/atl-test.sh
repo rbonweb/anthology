@@ -40,10 +40,13 @@ exec runuser -u "$user" -- env -i \
     HOME="$home" USER="$user" LANG=C.UTF-8 \
     PATH="$PATH" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
     CARGO_TARGET_DIR=/target \
+    ${CARGO_PROFILE_DEV_OPT_LEVEL:+CARGO_PROFILE_DEV_OPT_LEVEL="$CARGO_PROFILE_DEV_OPT_LEVEL"} \
     cargo test --locked "$@"
 '
 
+# CARGO_PROFILE_DEV_OPT_LEVEL (CI sets 1) passes through `env -i`: see scripts/rust-test.sh.
 exec docker run --rm \
+    -e CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-}" \
     -v "$root":/w \
     -v anthology-cargo:/usr/local/cargo/registry \
     -v anthology-atl-target:/target \

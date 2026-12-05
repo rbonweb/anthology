@@ -278,6 +278,11 @@ fn go(args: &[&str], rig: &Rig) -> Session {
         .env_remove("ANTHOLOGY_KEEP_TARGET")
         .env_remove("ANTHOLOGY_GC_HOURS")
         .env_remove("ANTHOLOGY_SCCACHE")
+        .env_remove("ANTHOLOGY_DOCKER_CPUS")
+        .env_remove("ANTHOLOGY_DOCKER_MEMORY")
+        .env_remove("ANTHOLOGY_PERF_FACTOR")
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
         .env_remove("CI")
         .envs(rig.env.iter().copied());
     for (on, var) in [
@@ -563,6 +568,161 @@ fn a_run_survives_docker_refusing_to_remove_the_volume() {
 fn a_one_shot_run_does_not_run_gc() {
     let s = session(&["lint"], &[], false);
     assert!(!s.calls.iter().any(|c| c[..2] == ["volume", "ls"]));
+}
+
+// ---- the share of the machine: the dedicated runner's two runners split one host -----------
+
+#[test]
+fn a_container_takes_the_cpu_and_memory_share_the_environment_names() {
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("ANTHOLOGY_DOCKER_CPUS", "8"),
+        ("ANTHOLOGY_DOCKER_MEMORY", "14g"),
+    ];
+    // Both ways a container starts: a one-shot run and a session.
+    for args in [&["run", "echo", "hi"][..], &["session-start", NAME]] {
+        let s = session(args, env, false);
+        let run = s.calls.iter().find(|c| c[0] == "run").unwrap();
+        assert!(
+            run.windows(2).any(|w| w[0] == "--cpus" && w[1] == "8"),
+            "{run:?}"
+        );
+        assert!(
+            run.windows(2).any(|w| w[0] == "--memory" && w[1] == "14g"),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn the_perf_factor_reaches_the_cargo_process_in_a_run_and_in_a_session() {
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("ANTHOLOGY_PERF_FACTOR", "2"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("2")
+    );
+    // The container runs cargo under `env -i`, so the script has to name the variable too.
+    assert!(
+        script_of(&run.calls[0]).contains(r#"ANTHOLOGY_PERF_FACTOR="$ANTHOLOGY_PERF_FACTOR""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let exec = session(
+        &["lint"],
+        &[
+            ("ANTHOLOGY_RUST_SESSION", NAME),
+            ("ANTHOLOGY_PERF_FACTOR", "2"),
+        ],
+        false,
+    );
+    assert_eq!(
+        container_env(&exec.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("2")
+    );
+}
+
+#[test]
+fn the_dev_profile_debug_level_reaches_the_cargo_process() {
+    // The dedicated runners build four target folders on one disk; no debug info keeps each a
+    // fraction of the size. cargo runs under `env -i`, so the script has to name the variable.
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("CARGO_PROFILE_DEV_DEBUG", "0"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "CARGO_PROFILE_DEV_DEBUG"),
+        Some("0")
+    );
+    assert!(
+        script_of(&run.calls[0]).contains(r#"CARGO_PROFILE_DEV_DEBUG="$CARGO_PROFILE_DEV_DEBUG""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let unset = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&unset.calls[0], "CARGO_PROFILE_DEV_DEBUG"),
+        Some("")
+    );
+}
+
+#[test]
+fn the_dev_profile_opt_level_reaches_the_cargo_process_in_a_run_and_in_a_session() {
+    // Unoptimized test code runs about four times slower per thread on the dedicated machine, so
+    // CI sets opt-level 1 for the dev profile. cargo runs under `env -i`: the script has to name
+    // the variable, in a fresh container and in a session.
+    let env = &[
+        ("ANTHOLOGY_KEEP_TARGET", "1"),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ];
+    let run = session(&["run", "echo", "hi"], env, false);
+    assert_eq!(
+        container_env(&run.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        Some("1")
+    );
+    assert!(
+        script_of(&run.calls[0])
+            .contains(r#"CARGO_PROFILE_DEV_OPT_LEVEL="$CARGO_PROFILE_DEV_OPT_LEVEL""#),
+        "{}",
+        script_of(&run.calls[0])
+    );
+    let exec = session(
+        &["lint"],
+        &[
+            ("ANTHOLOGY_RUST_SESSION", NAME),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+        ],
+        false,
+    );
+    assert_eq!(
+        container_env(&exec.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        Some("1")
+    );
+    // Unset on the host: the container gets an empty value, which the script does not pass on.
+    let unset = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&unset.calls[0], "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        Some("")
+    );
+}
+
+#[test]
+fn without_a_perf_factor_the_variable_is_empty_and_not_passed_on() {
+    let s = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    assert_eq!(
+        container_env(&s.calls[0], "ANTHOLOGY_PERF_FACTOR"),
+        Some("")
+    );
+}
+
+#[test]
+fn without_a_share_a_container_has_no_limit() {
+    let s = session(
+        &["run", "echo", "hi"],
+        &[("ANTHOLOGY_KEEP_TARGET", "1")],
+        false,
+    );
+    let run = &s.calls[0];
+    assert!(
+        !run.iter().any(|a| a == "--cpus" || a == "--memory"),
+        "{run:?}"
+    );
 }
 
 // ---- sccache: one compile cache for the dependencies, shared by every checkout -------------
