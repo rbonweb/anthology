@@ -2337,6 +2337,210 @@ mod subagent_model_test {
     }
 }
 
+mod cross_session_test {
+    //! `crossSessionInbound`: setup adds `accept` to the user settings.json when the key is absent
+    //! and shows it in the diff; `remove` takes it out only while setup's own value is there.
+    use super::*;
+
+    const KEY: &str = "crossSessionInbound";
+
+    /// `settings.json`'s value of `KEY`, or `None` when the key is absent.
+    fn value_of(text: &str) -> Option<Value> {
+        json::loads(text)
+            .expect("valid JSON")
+            .as_object()
+            .and_then(|m| m.get(KEY).cloned())
+    }
+
+    #[test]
+    fn test_preview_shows_accept_in_the_diff_and_writes_nothing() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        let before = mem::snapshot(f.tmp());
+        let out = f.preview(None);
+        assert_eq!(mem::snapshot(f.tmp()), before);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(
+            diff.contains(r#""crossSessionInbound": "accept""#),
+            "{diff}"
+        );
+        assert!(!diff.contains("<redacted>"), "{diff}");
+    }
+
+    #[test]
+    fn test_apply_writes_accept_and_a_later_run_keeps_the_record() {
+        let f = Fx::new();
+        let text = f.c.write_settings(SETTINGS);
+        assert!(ok(&f.apply()));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("accept".into()))
+        );
+        assert_eq!(
+            at(&f.preview(None), &["settings", "changed"]),
+            &Value::Bool(false)
+        );
+        assert!(ok(&f.apply()));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings()), None);
+        assert_eq!(f.read_settings(), text);
+    }
+
+    #[test]
+    fn test_a_value_the_user_set_is_never_touched() {
+        let f = Fx::new();
+        f.c.write_settings(
+            r#"{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}, "crossSessionInbound": "hold"}"#,
+        );
+        assert!(
+            !text_at(&f.preview(None), &["settings", "diff"])
+                .contains(r#""crossSessionInbound": "accept""#)
+        );
+        assert!(ok(&f.apply()));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("hold".into()))
+        );
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("hold".into()))
+        );
+    }
+
+    #[test]
+    fn test_remove_keeps_a_value_changed_since_setup_wrote_it() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        assert!(ok(&f.apply()));
+        let edited = f.read_settings().replace("\"accept\"", "\"refuse\"");
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(
+            value_of(&f.read_settings()),
+            Some(Value::Str("refuse".into()))
+        );
+    }
+}
+
+mod default_model_test {
+    //! `model: sonnet` and `advisorModel: opus`: setup adds each key to the user settings.json when
+    //! it is absent and shows it in the diff; `remove` takes a key out only while setup's own value
+    //! is there.
+    use super::*;
+
+    const BARE: &str = r#"{"permissions": {"allow": ["Bash(ls)"]}}"#;
+
+    /// `settings.json`'s value of top-level `key`, or `None` when the key is absent.
+    fn value_of(text: &str, key: &str) -> Option<Value> {
+        json::loads(text)
+            .expect("valid JSON")
+            .as_object()
+            .and_then(|m| m.get(key).cloned())
+    }
+
+    fn s(text: &str) -> Option<Value> {
+        Some(Value::Str(text.into()))
+    }
+
+    #[test]
+    fn test_preview_shows_both_values_in_the_diff_and_writes_nothing() {
+        let f = Fx::new();
+        f.c.write_settings(BARE);
+        let before = mem::snapshot(f.tmp());
+        let out = f.preview(None);
+        assert_eq!(mem::snapshot(f.tmp()), before);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(diff.contains(r#""model": "sonnet""#), "{diff}");
+        assert!(diff.contains(r#""advisorModel": "opus""#), "{diff}");
+        assert!(!diff.contains("<redacted>"), "{diff}");
+    }
+
+    #[test]
+    fn test_apply_writes_both_and_a_later_run_keeps_the_record() {
+        let f = Fx::new();
+        let text = f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let written = f.read_settings();
+        assert_eq!(value_of(&written, "model"), s("sonnet"));
+        assert_eq!(value_of(&written, "advisorModel"), s("opus"));
+        assert_eq!(
+            at(&f.preview(None), &["settings", "changed"]),
+            &Value::Bool(false)
+        );
+        assert!(ok(&f.apply()));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), None);
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), None);
+        assert_eq!(f.read_settings(), text);
+    }
+
+    #[test]
+    fn test_a_key_that_has_a_value_is_never_touched() {
+        let f = Fx::new();
+        f.c.write_settings(
+            r#"{"model": "opus", "advisorModel": "haiku", "permissions": {"allow": ["Bash(ls)"]}}"#,
+        );
+        let out = f.preview(None);
+        let diff = text_at(&out, &["settings", "diff"]);
+        assert!(!diff.contains(r#""model": "sonnet""#), "{diff}");
+        assert!(!diff.contains(r#""advisorModel": "opus""#), "{diff}");
+        assert!(ok(&f.apply()));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("haiku"));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("haiku"));
+    }
+
+    #[test]
+    fn test_only_the_missing_key_is_added() {
+        let f = Fx::new();
+        f.c.write_settings(r#"{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}}"#);
+        assert!(ok(&f.apply()));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("opus"));
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("opus"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), None);
+    }
+
+    #[test]
+    fn test_remove_keeps_a_value_changed_since_setup_wrote_it() {
+        let f = Fx::new();
+        f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let edited = f
+            .read_settings()
+            .replace("\"sonnet\"", "\"haiku\"")
+            .replace("\"advisorModel\": \"opus\"", "\"advisorModel\": \"sonnet\"");
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        assert_eq!(value_of(&f.read_settings(), "model"), s("haiku"));
+        assert_eq!(value_of(&f.read_settings(), "advisorModel"), s("sonnet"));
+    }
+
+    #[test]
+    fn test_remove_still_takes_out_the_two_keys_left_as_setup_wrote_them() {
+        let f = Fx::new();
+        let text = f.c.write_settings(BARE);
+        assert!(ok(&f.apply()));
+        let edited = f
+            .read_settings()
+            .replace("\"advisorModel\": \"opus\"", "\"advisorModel\": \"haiku\"");
+        assert_ne!(edited, f.read_settings());
+        write(&f.c.settings, &edited, None);
+        assert!(ok(&f.remove(false, false, false)));
+        let left = f.read_settings();
+        assert_eq!(value_of(&left, "advisorModel"), s("haiku"));
+        assert_eq!(value_of(&left, "model"), None);
+        assert_eq!(value_of(&left, "crossSessionInbound"), None);
+        assert!(!left.contains("Bash(atl *)"), "{left}");
+        assert!(left.contains("Bash(ls)"), "{left}");
+        assert_ne!(left, text);
+    }
+}
+
 /// Not Python ports: the F-15 additions (D§8.8, GC-14).
 mod guard_binary {
     use super::*;

@@ -1,1 +1,0 @@
-- Add: a repo approved in `/anthology:setup` can send its own rules to every Anthology agent: `CLAUDE.md`, plus the files `"rules"` lists in `.claude/anthology.json` (default `.claude/anthology/project-rules.md`). A new `SubagentStart` hook names them to each agent as it starts. Project rules never loosen Anthology's safety rules, and a repo that is not approved sends nothing.

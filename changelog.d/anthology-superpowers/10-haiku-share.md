@@ -1,1 +1,0 @@
-- Change: `writing-plans` gives each task a `Model:` line chosen from a table. The Model Selection section of `subagent-driven-development` follows the same table: it passes the task's `Model:` line to the implementer, escalates a Haiku agent to Sonnet after a failed check, and runs the final whole-branch review on Sonnet. The tiers themselves are in the workflow v2 entry.
