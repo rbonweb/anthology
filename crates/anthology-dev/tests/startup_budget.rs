@@ -375,7 +375,7 @@ mod lead_extras {
             BUDGET,
             [
                 ("researcher", 59014),
-                ("architect", 25134), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M); +345 skill discovery sentence (attachable skills, 2026-12-04)
+                ("architect", 26294), // +393 credential path rule (owner, 2026-11-28); +551 plain-command, timeout and notes rules (audit B, 2026-12-02); +107 still-running wait line (audit 2 M); +345 skill discovery sentence (attachable skills, 2026-12-04); +1160 Task Model table in the preloaded writing-plans skill (Haiku share, 2026-12-05)
                 ("implementer", 27946), // +40 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("debugger", 24119), // +393 credential path rule, +88 Docker cache rule, +86 US English line (owner, 2026-11-28); +551 audit B; +68 map line rule; +250 still-running wait and no-repo-edit report lines (audit 2 M); +45 report at push (audit 2 N); +345 skill discovery sentence (attachable skills, 2026-12-04)
                 ("reviewer", 37538), // measured 32641, copy plan 2026-11-28

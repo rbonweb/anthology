@@ -6,19 +6,24 @@ This page covers the model roles, the agent roster, the commands you can run, th
 
 The main session talks to you in normal prose and orchestrates. It does small tasks (a handful of steps) itself and delegates the rest.
 
-| Model | Role | Good for | Not for |
-|---|---|---|---|
-| Opus | Researcher, architect, product planner | Ambiguous problems, research, architecture, decomposition, plans | Building, fixing, reviews, mechanical work |
-| Sonnet | Builder, fixer, reviewer | Implementing a clear plan, multi-file edits, tests, scoped refactors, reproducible bugs, code and UI reviews, UI builds, marketing and blog copy | Deciding what to build |
-| Haiku | Scout, writer, ops | Finding code, documentation and UX writing, watching CI, merging a PR the lead names, version and lock-file bumps, running a named test command and summarizing it | Anything needing judgment |
+| Work | Model |
+|---|---|
+| Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries (`ops`, `scout`, `docs-writer`) | Haiku |
+| Haiku-first: a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); fix rounds of 1-2 files; scoped re-reviews of non-security fix diffs | Haiku, one attempt, then Sonnet |
+| Multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | Sonnet |
+| Research, architecture, planning | Sonnet; Opus only when the problem is large or open |
 
-Opus is for planning and research only. Small or mechanical work goes to Haiku, even when the agent that would do it is a Sonnet agent: the main session passes `model: haiku` for that task, and never passes an agent's own model.
+A plan labels each task's `Model:` by this table. The main session passes the model for each task and never passes an agent's own model; the `Model` column in the roster below is each agent's default.
+
+Haiku is much cheaper per token, and close to Sonnet on single-shot coding, but far behind on long multi-step work (Terminal-Bench 39% against 71%). Its price rises five times once a prompt passes 100K tokens, and at low effort it skips verification. So a Haiku brief is self-contained, requires "run a real check before reporting done", never asks for low effort and keeps context under 100K. The Haiku agents (`ops`, `scout`, `docs-writer`) set `effort: medium` and `autoCompactWindow: 100000` in their frontmatter for this.
+
+Escalate Haiku to Sonnet when a check fails twice, turns pass about 1.5 times the budget, context nears 100K, the agent could not verify its work, or the task needs a design decision. The lead passes the failure log as a file path, not a pasted history, and records the escalation. The lead hands merges, CI watching and bumps to `ops` instead of doing them in its own turns.
 
 Models are the aliases `opus`, `sonnet` and `haiku`, so agents follow new models automatically.
 
 ## Agent models
 
-`CLAUDE_CODE_SUBAGENT_MODEL` makes every agent run on one model. It overrides the `model` of each roster agent, so the Opus, Sonnet and Haiku roles above do not apply while it is set.
+`CLAUDE_CODE_SUBAGENT_MODEL` makes every agent run on one model. It overrides the `model` of each roster agent and the model the main session passes per task, so the tiers above do not apply while it is set.
 
 - **What setup offers.** `/anthology:setup` says where it is set, never its value. If it is in the `env` block of your user `settings.json` (the file setup edits), setup asks you separately whether to remove it, and recommends yes. The preview shows the removal as a diff with the value shown as `"<redacted>"`. Setup removes it only if you say yes.
 - **Anywhere else** (your shell profile, the project's `.claude/settings.json` or `.claude/settings.local.json`, managed settings), setup leaves it alone and says how to remove it there. While it is still set in one of those places, the tiers do not apply. If it is set twice in your user `settings.json`, setup asks you to delete both lines by hand.

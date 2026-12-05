@@ -94,6 +94,8 @@ owns the code, in that task's own step style.]
 ````markdown
 ### Task N: [Component Name]
 
+**Model:** haiku | sonnet | opus (one value, chosen by the table under "Task Model")
+
 **Files:**
 - Create: `exact/path/to/file.py`
 - Modify: `exact/path/to/existing.py:123-145`
@@ -136,6 +138,19 @@ git add tests/path/test.py src/path/file.py
 git commit -m "feat: add specific feature"
 ```
 ````
+
+## Task Model
+
+Every task carries a `Model:` line. Choose it by this table:
+
+| Work | Model |
+|---|---|
+| Lookups, CI and PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries | haiku |
+| An exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); fix rounds of 1-2 files; scoped re-reviews of non-security fix diffs | haiku, one attempt, then sonnet |
+| Multi-step tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review | sonnet |
+| Research, architecture, planning | sonnet; opus only when the problem is large or open |
+
+A Haiku task is self-contained and ends with a real check the agent must run before it reports done. The lead re-runs a Haiku task on Sonnet when a check fails twice, turns pass about 1.5 times the budget, context nears 100K, the agent could not verify, or the task needs a design decision.
 
 ## What a Step Contains
 

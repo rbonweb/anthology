@@ -19,10 +19,12 @@ const SECTIONS: [&str; 8] = [
 ];
 const MAX_BODY_LINES: usize = 60;
 const BROWSER_AGENTS: [&str; 4] = ["ui-designer", "ui-reviewer", "researcher", "marketer"];
-const FRONTMATTER_KEYS: [&str; 7] = [
+const FRONTMATTER_KEYS: [&str; 9] = [
     "name",
     "description",
     "model",
+    "effort",
+    "autoCompactWindow",
     "disallowedTools",
     "isolation",
     "memory",
@@ -1292,15 +1294,59 @@ mod roster_test {
         .expect("the large-builds skill");
         for needle in [
             "## Models and cost",
-            "Opus only for planning and research",
-            "Sonnet for building, fixing and reviews",
-            "Haiku for small work",
-            "mechanical",
+            "Haiku-first, one attempt, then Sonnet",
+            "Opus only when the problem is large or open",
+            "Escalate a Haiku agent to Sonnet when a check fails twice",
+            "run a real check before reporting done",
             "never polls CI in its own turns",
             "anthology:ops",
             "never poll CI",
         ] {
             assert!(skill.contains(needle), "{needle}");
+        }
+    }
+
+    // Haiku-first tiers (owner, 2026-12-05): the plan-writing skill labels each task's Model, the
+    // subagent-driven-development skill picks models by the same rule, and docs/agents.md says it.
+    #[test]
+    fn test_haiku_first_tiers_reach_the_skills_and_docs() {
+        let read = |path: &str| std::fs::read_to_string(repo::path(path)).expect(path);
+        let plans = read("plugins/anthology-superpowers/skills/writing-plans/SKILL.md");
+        for needle in [
+            "**Model:** haiku | sonnet | opus",
+            "| haiku, one attempt, then sonnet |",
+            "sonnet; opus only when the problem is large or open",
+            "ends with a real check the agent must run before it reports done",
+        ] {
+            assert!(plans.contains(needle), "writing-plans: {needle}");
+        }
+        let sdd = read("plugins/anthology-superpowers/skills/subagent-driven-development/SKILL.md");
+        for needle in [
+            "**Haiku-first, one attempt, then Sonnet:**",
+            "re-run a Haiku agent on Sonnet when a check fails twice",
+            "run a real check before reporting",
+            "never run a Haiku agent at low effort",
+        ] {
+            assert!(sdd.contains(needle), "subagent-driven-development: {needle}");
+        }
+        let docs = read("docs/agents.md");
+        for needle in [
+            "Haiku, one attempt, then Sonnet",
+            "Escalate Haiku to Sonnet when a check fails twice",
+            "run a real check before reporting done",
+        ] {
+            assert!(docs.contains(needle), "docs/agents.md: {needle}");
+        }
+    }
+
+    // The Haiku agents stay at medium effort or above and compact at 100K tokens, where the
+    // Haiku price rises five times (owner, 2026-12-05).
+    #[test]
+    fn test_haiku_agents_set_effort_and_compaction() {
+        for name in ["ops", "scout", "docs-writer"] {
+            let (meta, _) = agent(name).unwrap();
+            assert_eq!(text_of(&meta["effort"]), Some("medium"), "{name}");
+            assert_eq!(meta["autoCompactWindow"].as_i64(), Some(100000), "{name}");
         }
     }
 
