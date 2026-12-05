@@ -1608,7 +1608,10 @@ fn the_run_folder_is_denied_and_the_inputs_live_outside_it() {
         .iter()
         .filter(|t| t.contains(&*inputs_root.to_string_lossy()))
         .collect();
-    assert_eq!(allowed.len(), 3, "{allowed:?}");
+    // Read, Glob and Grep, once for each spelling of the folder: the filter adds the canonical one
+    // when it differs (on macOS `/var` is a link to `/private/var`, and the test folder is there).
+    let linked = fx.helper_dir().canonicalize().unwrap() != fx.helper_dir();
+    assert_eq!(allowed.len(), if linked { 6 } else { 3 }, "{allowed:?}");
     assert!(
         allowed
             .iter()
