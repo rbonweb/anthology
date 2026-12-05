@@ -205,10 +205,16 @@ pub fn repo_dir(cwd: &Path) -> PathBuf {
     compat::repo_top(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
-/// Whether the repo holding `cwd` was approved in `/anthology:setup` (the memory sync's rule).
+/// Whether the repo holding `cwd` was approved in `/anthology:setup` (the memory sync's rule),
+/// and the folder [`repo_dir`] reads files from is that repo's root as git reports it. An empty
+/// `.git` planted in a subfolder makes `repo_dir` pick the subfolder while git still names the
+/// real root, which would let the subfolder's file count under the root's approval.
 pub fn repo_approved(env: &Env, cwd: &Path) -> bool {
     let git = RealGit;
-    repo_root(cwd, env, &git).is_some_and(|root| is_approved(&repo_key(&root, env, &git), env))
+    repo_root(cwd, env, &git).is_some_and(|root| {
+        fs::canonicalize(repo_dir(cwd)).is_ok_and(|dir| dir == root)
+            && is_approved(&repo_key(&root, env, &git), env)
+    })
 }
 
 /// The switch `key` for the repo holding `cwd`. Approval is looked at only when the file asks.

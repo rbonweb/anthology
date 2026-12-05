@@ -27,6 +27,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,7 +43,7 @@ use crate::compat;
 use crate::project;
 
 /// Printed with exit 3: the pack needs the user's confirmation before it is installed.
-pub const CONFIRM: &str = "This pack brings hooks, MCP servers, dependencies or code that runs on its own, or its contents could not be read in full before install. Ask the user, then run attach again with --confirm and the digest in this object.";
+pub const CONFIRM: &str = "This pack brings hooks, MCP servers, dependencies or code that runs on its own, or its contents could not be read in full before install. Ask the user, then run attach again with --confirm and the digest in this object. If \"truncated\" is true, the pack was too large to read in full and the digest covers only part of it; say so to the user.";
 /// Printed after attach and detach.
 pub const RELOAD_NOTE: &str = "Restart Claude Code (or reload plugins) so new agents see the change; running agents keep what they loaded.";
 /// Printed when the `claude` binary cannot be started.
@@ -174,15 +175,18 @@ pub fn run_claude(bin: &str, args: &[String], dir: &Path, limit: Duration) -> Ru
     let stdout = Capture::start(child.stdout.take());
     let stderr = Capture::start(child.stderr.take());
     let deadline = Instant::now() + limit;
-    // `exited` does not reap the child, so until `wait` its pid still names its group and the
-    // group can be killed without a chance of hitting a process that reused the number
+    // `exited` does not reap the child. While it answers (`Ok`), the child is still ours, running
+    // or a zombie, so its pid is not free and names no other process's group: the group can be
+    // killed. After an `Err` the pid is not ours to signal (the child is gone or was never one).
     let code = loop {
         let state = sys::exited(child.id());
         if matches!(state, Ok(false)) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        sys::kill_group(child.id());
+        if state.is_ok() {
+            sys::kill_group(child.id());
+        }
         let code = match state {
             Ok(true) => child.wait().ok().and_then(|s| s.code()).unwrap_or(1),
             _ => {
@@ -228,6 +232,9 @@ pub struct Contents {
     pub runs_code: Vec<String>,
     /// A hash of every file of the folder ([`walk_pack`]); empty when there was no folder.
     pub fingerprint: String,
+    /// The walk stopped at a limit, so `fingerprint` (and the digest) cover only part of the
+    /// folder.
+    pub truncated: bool,
 }
 
 /// At most `max` bytes of a regular file, as text; `None` when it is not a regular file (a pipe
@@ -346,18 +353,23 @@ fn hooks_key(line: &str) -> bool {
 }
 
 /// Whether the frontmatter of `text` could declare hooks ([`hooks_key`]). A frontmatter that does
-/// not end inside the text read cannot be checked, so it counts as declaring them. It ends at a
-/// line of `---` followed only by spaces, tabs or returns, as in Claude Code, so a line that
-/// merely looks like one (`---` and a no-break space) leaves it open. The opener is read
-/// loosely, in case Claude Code does: a first line that is `---` once all white space is trimmed.
+/// not end inside the text read cannot be checked, so it counts as declaring them.
+///
+/// Claude Code's loader opens the frontmatter at `---` and white space (its `\s` includes
+/// U+FEFF, which Rust's `trim` does not) and closes it at the first `---` it finds after that,
+/// anywhere. This reads the opener the same loose way and closes only at a line of `---` with
+/// nothing but spaces, tabs, returns or U+FEFF after it. That is later than the loader closes (or
+/// the same), so a hooks key the loader sees is never skipped; the price is that text after a
+/// `---` that the loader took as the end may be flagged too, which only asks the user.
 fn declares_hooks(text: &str) -> bool {
+    let loose = |c: char| c.is_whitespace() || c == '\u{feff}';
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some("---") {
+    if lines.next().map(|l| l.trim_matches(loose)) != Some("---") {
         return false;
     }
     for line in lines {
-        if line.trim_end_matches([' ', '\t', '\r']) == "---" {
+        if line.trim_end_matches([' ', '\t', '\r', '\u{feff}']) == "---" {
             return false;
         }
         if hooks_key(line) {
@@ -413,7 +425,13 @@ fn relative(root: &Path, path: &Path) -> Vec<u8> {
 /// the bytes the walk may still read; `Err(true)` means it ran out, `Err(false)` that the file
 /// could not be read.
 fn hash_file(path: &Path, budget: &mut u64) -> Result<(Vec<u8>, Vec<u8>), bool> {
-    let mut file = fs::File::open(path).map_err(|_| false)?;
+    // never through a link and never blocking, even if the entry was swapped for one after the
+    // walk looked at it
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| false)?;
     let (mut hash, mut head, mut chunk) = (Sha256::new(), Vec::new(), [0u8; 65536]);
     loop {
         let n = file.read(&mut chunk).map_err(|_| false)?;
@@ -434,6 +452,9 @@ struct Walked {
     hooks: bool,
     /// A SHA-256 over every entry it met: path, kind, and for a file the hash of its bytes.
     fingerprint: String,
+    /// It stopped at a limit ([`MAX_WALK`], [`MAX_DEPTH`], [`MAX_HASH_BYTES`]), so the
+    /// fingerprint covers only part of the folder.
+    truncated: bool,
 }
 
 /// Walks the folder `root` and says whether it cannot show it holds no hooks: it found a symlink
@@ -443,8 +464,14 @@ struct Walked {
 /// counts by its target text). Every file is read whole into the fingerprint, so a change to any
 /// byte of it, hooks, servers, scripts or text, changes the digest that confirms the pack. The
 /// `.git` folder at the top is git bookkeeping that Claude Code never loads, and is skipped.
+///
+/// A limit sets `truncated`, and then the fingerprint is partial. A folder is sorted by name
+/// before it is walked, except that one with more than [`MAX_WALK`] entries is cut at that many in
+/// the order the file system lists them, before sorting, so which entries a limit leaves out
+/// depends on that order and two reads of such a folder can differ.
 fn walk_pack(root: &Path) -> Walked {
     let mut all = Sha256::new();
+    let mut truncated = false;
     let (mut hooks, mut seen, mut budget) = (false, 0usize, MAX_HASH_BYTES);
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     'walk: while let Some((dir, depth)) = stack.pop() {
@@ -475,7 +502,7 @@ fn walk_pack(root: &Path) -> Walked {
             }
             seen += 1;
             if seen > MAX_WALK {
-                hooks = true;
+                (hooks, truncated) = (true, true);
                 mix(&mut all, b'T', b"", b"");
                 break 'walk;
             }
@@ -495,7 +522,7 @@ fn walk_pack(root: &Path) -> Walked {
                 Ok(kind) if kind.is_dir() => {
                     mix(&mut all, b'D', &rel, b"");
                     if depth + 1 > MAX_DEPTH {
-                        hooks = true;
+                        (hooks, truncated) = (true, true);
                         mix(&mut all, b'T', &rel, b"");
                     } else {
                         stack.push((path, depth + 1));
@@ -513,6 +540,7 @@ fn walk_pack(root: &Path) -> Walked {
                         hooks = true;
                         mix(&mut all, b'U', &rel, b"");
                         if out_of_budget {
+                            truncated = true;
                             break 'walk;
                         }
                     }
@@ -527,6 +555,7 @@ fn walk_pack(root: &Path) -> Walked {
     Walked {
         hooks,
         fingerprint: hex(all.finalize()),
+        truncated,
     }
 }
 
@@ -786,6 +815,7 @@ fn scan_folder(dir: &Path, c: &mut Contents, f: &mut Found) {
     let walked = walk_pack(dir);
     f.hooks |= walked.hooks;
     c.fingerprint = walked.fingerprint;
+    c.truncated = walked.truncated;
 }
 
 /// What the pack folder `dir` holds, read as files only and never through a symlink: its skills
@@ -842,6 +872,7 @@ fn contents_pairs(c: &Contents) -> Vec<(&'static str, Value)> {
         ("mcp_servers", Value::Bool(c.mcp_servers)),
         ("dependencies", strings_value(&c.dependencies)),
         ("runs_code", strings_value(&c.runs_code)),
+        ("truncated", Value::Bool(c.truncated)),
     ]
 }
 
@@ -1265,6 +1296,7 @@ impl Inspected {
         mine.hooks |= theirs.hooks;
         mine.mcp_servers |= theirs.mcp_servers;
         mine.fingerprint.push_str(&theirs.fingerprint);
+        mine.truncated |= theirs.truncated;
         self.inspectable &= other.inspectable;
         self.entries.extend(other.entries);
         self
@@ -1458,6 +1490,7 @@ fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
         &["plugin", "install", &id, "--scope", scope, "--json"],
         &top,
     )?;
+    let verified = verify_install(ctx, &top, &pack, scope)?;
     let c = &pack.contents;
     Ok(object(vec![
         ("attached", text(&id)),
@@ -1467,8 +1500,57 @@ fn attach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
         ("mcp_servers", Value::Bool(c.mcp_servers)),
         ("dependencies", strings_value(&c.dependencies)),
         ("runs_code", strings_value(&c.runs_code)),
+        ("truncated", Value::Bool(c.truncated)),
+        ("verified", Value::Bool(verified)),
         ("note", text(RELOAD_NOTE)),
     ]))
+}
+
+/// Compares the copy `claude` just installed with what was inspected and confirmed: the same
+/// fingerprint ([`walk_pack`]) of the folder at the install path `claude plugin list` gives.
+/// `Ok(true)` when they match. `Ok(false)` when there is nothing to compare with: the pack's
+/// folder could not be read before the install (a source `claude` fetches itself), the name was
+/// listed more than once, or the walk stopped at a limit and the fingerprint is partial. A copy
+/// that differs, or that cannot be found, is uninstalled and comes back as exit 3: the files the
+/// user confirmed are not the files that were installed. Measured on Claude Code 2.1.332, the
+/// installed copy of a relative-path source is a byte-for-byte copy without a top-level `.git`.
+fn verify_install(ctx: &Ctx, top: &Path, pack: &Inspected, scope: &str) -> Result<bool, Fail> {
+    if !pack.inspectable || pack.duplicate || pack.contents.truncated {
+        return Ok(false);
+    }
+    let id = pack.id();
+    let now = ctx
+        .installed(top)
+        .ok()
+        .and_then(|all| {
+            all.into_iter()
+                .find(|e| e.id == id && e.scope == scope && e.attached_to(top))
+        })
+        .and_then(|e| e.install_path)
+        .map(|path| walk_pack(&path));
+    let problem = match now {
+        Some(w) if !w.truncated && w.fingerprint == pack.contents.fingerprint => {
+            return Ok(true);
+        }
+        Some(_) => "the installed copy differs from the pack that was inspected",
+        None => "could not find the installed copy to check it against the pack that was inspected",
+    };
+    let undone = ctx.claude(
+        &["plugin", "uninstall", &id, "--scope", scope, "--json"],
+        top,
+    );
+    let outcome = if undone.is_ok() {
+        "It was uninstalled.".to_string()
+    } else {
+        format!("Removing it failed: run claude plugin uninstall {id} --scope {scope} yourself.")
+    };
+    let mut pairs = pack.pairs();
+    pairs.push(("error", text(&format!("{problem}. {outcome}"))));
+    pairs.push(("confirm", text(CONFIRM)));
+    Err(Fail {
+        code: 3,
+        body: object(pairs),
+    })
 }
 
 fn detach(ctx: &Ctx, args: &Args) -> Result<Value, Fail> {
