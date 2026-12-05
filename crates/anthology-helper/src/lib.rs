@@ -13,6 +13,8 @@ pub mod attempt;
 pub mod config;
 pub mod engine;
 pub mod failover;
+pub mod filter;
+pub mod mcp;
 pub mod pairing;
 pub mod record;
 pub mod spend;

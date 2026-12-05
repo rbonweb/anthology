@@ -7,25 +7,8 @@ use std::time::Duration;
 use crate::config::EngineKind;
 use crate::pairing::Endpoint;
 
-// SWAP(Task 12): drop this struct and write `pub use crate::store::Tokens;` instead.
-/// Tokens a run used, split the way the provider bills them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Tokens {
-    pub input: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-    pub output: u64,
-}
-
-// SWAP(Task 13): drop this struct and write `pub use crate::filter::Filter;` instead.
-/// The tools a job may use: the deny-first filter.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Filter {
-    pub allowed_tools: Vec<String>,
-    pub disallowed_tools: Vec<String>,
-    pub allow_rules: Vec<String>,
-    pub deny_rules: Vec<String>,
-}
+pub use crate::filter::Filter;
+pub use crate::store::Tokens;
 
 /// One thing the worker said, reduced to what the driver needs.
 #[derive(Clone, Debug, PartialEq)]
