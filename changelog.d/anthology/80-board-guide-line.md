@@ -1,0 +1,1 @@
+- Change: the routing guide now tells the lead to load the `anthology:board` skill for tracker work (tracker tasks, statuses, sprints), on the line right after the line that loads the subagent-driven-development skill. The guide size cap is now 5901 characters (the guide is 5901).

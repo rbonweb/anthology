@@ -3045,7 +3045,8 @@ mod guide_test {
         // 5830: the evidence-based model tiers, the first-review and Opus-final-review line, the
         // parallel dispatch and split rule, and the pushes-and-probes hand-off (lead, 2026-12-05);
         // the lead accepted the raise for workflow v2 in review round 1; the guide is 5828.
-        assert!(text.chars().count() <= 5830);
+        // 5901: board line (owner, 2026-12-05); the guide is 5901 with it.
+        assert!(text.chars().count() <= 5901);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3077,6 +3078,19 @@ mod guide_test {
         }
         assert!(text.contains("claude-security"));
         assert!(text.contains("ui-designer builds, then ui-reviewer checks"));
+    }
+
+    // Board work (owner, 2026-12-05): the lead loads the board skill for tracker work, on the line
+    // right after the subagent-driven-development line.
+    #[test]
+    fn test_guide_loads_the_board_skill_for_tracker_work() {
+        let text = guide();
+        assert!(
+            text.contains(
+                "for builds, coding, status.\n- Board work (tracker tasks, statuses, sprints): load `anthology:board`.\n"
+            ),
+            "{text}"
+        );
     }
 
     // Model tiers (owner, 2026-12-04): the guide routes mechanical jobs to ops and tells the lead
