@@ -15,6 +15,7 @@ pub mod memory;
 pub mod perm;
 pub mod privacy;
 pub mod setup;
+pub mod skills;
 pub mod slop;
 pub mod switch;
 
@@ -71,6 +72,7 @@ commands:
   memory export|import
   perm classify
   switch routing_guide|delegation <folder>
+  skills list|find|inspect|attach|detach [--json]
   slop hook|check|rules
   privacy hook
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
@@ -110,6 +112,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
         Some("memory") => memory::run(rest, stdin),
         Some("perm") => perm::run(rest, stdin),
         Some("switch") => switch::run(rest, stdin),
+        Some("skills") => skills::run(rest, stdin),
         Some("slop") => slop::run(rest, stdin),
         Some("privacy") => privacy::run(rest, stdin),
         Some("check-repo") => check_repo::run(rest, stdin),
