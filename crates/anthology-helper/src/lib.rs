@@ -35,6 +35,7 @@ pub mod mcp;
 pub mod pairing;
 pub mod pgid;
 pub mod record;
+pub mod report;
 pub mod result;
 pub mod run;
 pub mod scope;

@@ -1,6 +1,5 @@
 //! `anthology helper run|connections|setup|report`: dispatch only. Each subcommand lives in
-//! `cmd/helper/<sub>.rs` and its task fills only that file, the lane pattern `cmd/mod.rs`
-//! describes. Until then a subcommand exits 70 with `anthology: helper <sub> is not ported yet`.
+//! `cmd/helper/<sub>.rs`, the lane pattern `cmd/mod.rs` describes.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -34,19 +33,6 @@ mod tests {
     fn call(args: &[&str]) -> Output {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         run(&args, &mut std::io::empty())
-    }
-
-    #[test]
-    fn each_subcommand_that_is_not_ported_reaches_its_own_stub() {
-        for sub in ["report"] {
-            let out = call(&[sub]);
-            assert_eq!(out.code, 70, "{sub}");
-            assert_eq!(
-                String::from_utf8_lossy(&out.stderr),
-                format!("anthology: helper {sub} is not ported yet\n"),
-                "{sub}"
-            );
-        }
     }
 
     #[test]
