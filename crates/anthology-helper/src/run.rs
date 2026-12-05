@@ -28,7 +28,7 @@ use crate::commit::{commit, commit_title};
 use crate::config::{Connection, HelperConfig, Mode, Role, RoleSpec, helper_dir, model_id};
 use crate::container::{TestRunner, TestSpec};
 use crate::engine::{Engine, EngineJob, EngineRun, Filter, Next};
-use crate::failover::Failure;
+use crate::failover::{Failure, iso_utc};
 use crate::filter::{self, FilterInput, path_globs};
 use crate::http::{Endpoints, go_usage};
 use crate::keyfile::{Secret, key_dir};
@@ -773,7 +773,14 @@ impl<'a, 'd> Run<'a, 'd> {
         let spawned = cmd.spawn();
         // The pipe ends when the child's copy closes: ours must go first.
         drop(cmd);
-        let mut child = spawned.map_err(|e| DockerError::NotStarted(e.to_string()))?;
+        // Only a program that is not there, or that we may not run, started nothing; any other
+        // error (no memory, no processes) says nothing about what is running.
+        let mut child = spawned.map_err(|e| match e.kind() {
+            ErrorKind::NotFound | ErrorKind::PermissionDenied => {
+                DockerError::NotStarted(e.to_string())
+            }
+            _ => DockerError::Failed(format!("cannot start docker: {e}")),
+        })?;
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let reading = std::thread::Builder::new()
             .name("helper-docker-read".to_string())
@@ -831,10 +838,11 @@ impl<'a, 'd> Run<'a, 'd> {
     /// Kills the test containers this job started (they carry the label
     /// `anthology-helper-run=<run_id>`, the worker's `run-tests` wrapper and the job's own test
     /// run alike), then lists them again: a worker that is stopped can leave one running, and it
-    /// mounts the job folder. It fails closed. A container that cannot be listed or killed, or one
-    /// that is still listed afterwards, ends the job: no git runs in the folder while one may be
-    /// running. Each error is noted in the run's log. A `docker` that cannot start at all started
-    /// no container, so it is no failure: the worker's wrapper runs the same program.
+    /// mounts the job folder. It fails closed. A container list that cannot be had, or a container
+    /// that is still listed after the kill (whatever the kill's own exit status said), ends the
+    /// job: no git runs in the folder while one may be running. Each error is noted in the run's
+    /// log. A `docker` that is not there, or that we may not run, started no container, so it is
+    /// no failure: the worker's wrapper runs the same program.
     fn kill_test_containers(&self) -> Step<()> {
         if !self.wrapper_written {
             return Ok(());
@@ -856,9 +864,10 @@ impl<'a, 'd> Run<'a, 'd> {
         }
         let mut args = vec!["kill"];
         args.extend(ids.iter().map(String::as_str));
+        // `docker kill` exits non-zero when one container is gone already (it ended between the
+        // list and the kill): the second list decides, not the exit status.
         if let Err(e) = self.docker(&args) {
             self.note(&format!("killing the test containers failed: {e}"));
-            return Err(left);
         }
         match self.listed_test_containers() {
             Ok(rest) if rest.is_empty() => Ok(()),
@@ -1031,23 +1040,17 @@ impl<'a, 'd> Run<'a, 'd> {
 
     /// When the Go usage frees up: the reset time of the window that is used up, or the earliest
     /// of them when several are. `None` when the meter cannot be read or no window is used up (or
-    /// names a time that does not read as one).
+    /// names a time that does not read as one). The time is written in UTC, as the worker's own
+    /// are.
     fn go_quota_reset(&self) -> Option<String> {
         let usage = go_usage(self.deps.http, self.deps.key).ok()?;
-        let mut earliest: Option<&str> = None;
-        for window in usage.windows.iter().filter(|w| w.exhausted()) {
-            let Some(at) = window
-                .resets_at
-                .as_deref()
-                .filter(|t| iso_epoch(t).is_some())
-            else {
-                continue;
-            };
-            if earliest.is_none_or(|old| is_earlier(at, old)) {
-                earliest = Some(at);
-            }
-        }
-        earliest.map(str::to_string)
+        usage
+            .windows
+            .iter()
+            .filter(|w| w.exhausted())
+            .filter_map(|w| iso_epoch(w.resets_at.as_deref()?))
+            .min()
+            .map(iso_utc)
     }
 
     fn on_failure(

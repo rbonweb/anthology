@@ -1921,6 +1921,39 @@ fn a_kill_that_fails_ends_the_job_before_any_git_runs_in_the_folder() {
 }
 
 #[test]
+fn a_kill_that_fails_because_the_containers_ended_on_their_own_is_no_failure() {
+    let mut fx = fx();
+    fx.docker = fake_docker();
+    docker_mode(&fx, "raced");
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let r = fx.run(&fx.args(), &engine, &FakeTests::default());
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    // The kill was tried, and failed, and the second list judged.
+    let log = docker_log(&fx);
+    assert!(log.contains("kill abc123 def456"), "{log}");
+}
+
+#[test]
+fn a_docker_that_cannot_be_run_for_another_reason_fails_closed() {
+    // A path whose folder is a file: the start fails with "not a directory", which is neither
+    // "not there" nor "not allowed", and says nothing about whether a container runs.
+    let mut fx = fx();
+    let file = fx.side.path().join("not-a-folder");
+    std::fs::write(&file, "x").unwrap();
+    fx.docker = file.join("docker");
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default();
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed, "{:?}", r.reason);
+    assert_eq!(reason(&r), NO_STOP);
+    assert_eq!(tests.calls(), 0);
+}
+
+#[test]
 fn containers_still_listed_after_the_kill_end_the_job_before_any_git_runs() {
     let mut fx = fx();
     fx.docker = fake_docker();
@@ -2054,7 +2087,8 @@ fn a_go_quota_with_several_exhausted_windows_gives_the_earliest_reset() {
     );
     let r = go_quota_with(&server);
     assert_eq!(r.status, Status::Quota, "{:?}", r.reason);
-    assert_eq!(r.resets_at.as_deref(), Some("2026-12-06T03:00:00+05:00"));
+    // Written in UTC, like the times from the worker's text.
+    assert_eq!(r.resets_at.as_deref(), Some("2026-12-05T22:00:00Z"));
 }
 
 #[test]

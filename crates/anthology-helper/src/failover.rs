@@ -159,7 +159,7 @@ fn retry_after_secs(lower: &str) -> Option<i64> {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for an epoch second.
-fn iso_utc(t: i64) -> String {
+pub(crate) fn iso_utc(t: i64) -> String {
     let s = t.rem_euclid(86_400);
     format!(
         "{}T{:02}:{:02}:{:02}Z",
