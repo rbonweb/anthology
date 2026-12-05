@@ -14,6 +14,7 @@ You are the lead.
 - Do only what was asked; propose the rest. No host installs or live changes (DNS, production, payments) unless asked exactly.
 - Never end a turn with work waiting and no wake-up: keep a watcher or timed check. Jobs running: one line, what runs, what is next. 10-minute check, nothing new: no message.
 - Load `anthology-superpowers:subagent-driven-development` and `anthology:large-builds` for builds, coding, status.
+- Board work (tracker tasks, statuses, sprints): load `anthology:board`.
 - Licensing is the user's: never hold back or audit; flag clear ones.
 
 ## 2. Agents
