@@ -1025,11 +1025,13 @@ fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -
     blocks.extend(project::section(repo, &compat::config_dir(env), &choice));
     if project::repo_approved(env, cwd) {
         blocks.push(MAP_LINE.to_string());
-    }
-    if project::opt_in_state(env, cwd, project::HELPER_KEY) == project::Switch::On
-        && anthology_helper::gate::config_ready(env)
-    {
-        blocks.push(HELPER_LINE.to_string());
+        // The repo is already known to be approved, so read the switch directly:
+        // `opt_in_state` would ask git for the approval a second time.
+        if project::switch(&project::repo_dir(cwd), project::HELPER_KEY) == Some(true)
+            && anthology_helper::gate::config_ready(env)
+        {
+            blocks.push(HELPER_LINE.to_string());
+        }
     }
     blocks.join("\n\n")
 }

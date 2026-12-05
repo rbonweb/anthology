@@ -2925,20 +2925,28 @@ mod project_own {
         f.mark_setup(None);
         let repo = approved_repo(&f);
         off_file(&repo, r#"{"helper": true}"#);
+        // A bad config or key adds no line and no system message about the helper or the key: it
+        // is silent. (This fixture shows one unrelated note, the memory directory, once.)
+        let silent = || {
+            let out = f.go_cwd(&repo);
+            assert!(!context(&out).contains(HELPER_LINE));
+            let said = lines(&out).join("\n").to_lowercase();
+            assert!(!said.contains("helper") && !said.contains("key"), "{said}");
+        };
         // no config at all
-        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        silent();
         ready_helper(&f);
         assert!(context(&f.go_cwd(&repo)).contains(HELPER_LINE));
         let key = f.c.mem.home.join(".config/anthology-helper/opencode.env");
         // a key file that others can read
         fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        silent();
         // a key file without the variable
         write(&key, "OTHER_VAR=canary-1\n", Some(0o600));
-        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        silent();
         // no key file
         fs::remove_file(&key).unwrap();
-        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        silent();
     }
 
     #[test]
