@@ -87,6 +87,7 @@ dependencies = [
  "anthology-memory",
  "anthology-pycompat",
  "anthology-testkit",
+ "libc",
  "sha2",
  "tempfile",
  "ureq",

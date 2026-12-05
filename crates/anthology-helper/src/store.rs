@@ -6,7 +6,8 @@
 //! finish together therefore never lose an update. A reader takes no lock: the rename means it
 //! sees the old file or the new one, never half of one.
 
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -29,35 +30,96 @@ fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// `<path>.bad`: where the bytes of a store that could not be used are kept.
+fn bad_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".bad");
+    PathBuf::from(name)
+}
+
+/// What a store file held.
+enum Loaded {
+    /// A JSON object.
+    Object(Value),
+    /// No file, an empty file, or one that cannot be read at all.
+    Nothing,
+    /// Bytes that are not UTF-8, not JSON, or JSON that is not an object.
+    Unusable(Vec<u8>),
+}
+
+fn load(path: &Path) -> Loaded {
+    let Ok(bytes) = fsx::read_regular(path, None) else {
+        return Loaded::Nothing;
+    };
+    if bytes.is_empty() {
+        return Loaded::Nothing;
+    }
+    let parsed = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| json::loads(text).ok());
+    match parsed {
+        Some(v) if v.as_object().is_some() => Loaded::Object(v),
+        _ => Loaded::Unusable(bytes),
+    }
+}
+
 /// The store's contents. A missing file, one that cannot be read, text that is not UTF-8 or not
 /// JSON, and JSON that is not an object all read as `{}`.
 pub fn read_json(path: &Path) -> Value {
-    let parsed = fsx::read_regular(path, None)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| json::loads(&text).ok());
-    match parsed {
-        Some(v) if v.as_object().is_some() => v,
+    match load(path) {
+        Loaded::Object(v) => v,
         _ => Value::Object(Map::new()),
     }
 }
 
 /// Changes the store under an exclusive lock and writes it back at mode 600. A missing or
-/// unreadable file starts as `{}`, so a damaged store is replaced, not an error.
+/// unreadable file starts as `{}`, so a damaged store is replaced, not an error. Before a store
+/// whose bytes cannot be used is replaced, its bytes are copied to `<path>.bad` (mode 600, the
+/// last copy only); if that copy fails, the update fails and the file is left as it is.
+///
+/// The folder is created at mode 700 and must not be a link. The lock file is opened without
+/// following a link and must be a regular file.
 pub fn update_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<(), String> {
     let fail = |what: &str, e: String| format!("cannot {what} {}: {e}", path.display());
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fsx::mkdir_parents(dir).map_err(|e| fail("create the folder of", e.py_str()))?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| fail("create the folder of", e.to_string()))?;
+        if !fsx::is_real_dir(dir) {
+            return Err(fail(
+                "use the folder of",
+                format!("{} is not a folder", dir.display()),
+            ));
+        }
     }
+    // O_NONBLOCK: a named pipe in the lock's place gives an error, not a wait for a reader.
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(lock_path(path))
         .map_err(|e| fail("open the lock of", e.to_string()))?;
+    let regular = lock.metadata().is_ok_and(|m| m.file_type().is_file());
+    if !regular {
+        return Err(fail(
+            "use the lock of",
+            "the lock is not a regular file".to_string(),
+        ));
+    }
     lock.lock().map_err(|e| fail("lock", e.to_string()))?;
-    let mut value = read_json(path);
+    let mut value = match load(path) {
+        Loaded::Object(v) => v,
+        Loaded::Nothing => Value::Object(Map::new()),
+        Loaded::Unusable(bytes) => {
+            fsx::atomic_write(&bad_path(path), &bytes, 0o600, ".tmp-", ".part")
+                .map_err(|e| fail("keep a .bad copy of", e.py_str()))?;
+            Value::Object(Map::new())
+        }
+    };
     f(&mut value);
     let mut text = json::dumps(&value, &json::STATE);
     text.push('\n');

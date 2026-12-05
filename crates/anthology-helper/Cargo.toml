@@ -16,6 +16,7 @@ anthology-pycompat.workspace = true
 anthology-memory.workspace = true
 ureq.workspace = true
 sha2.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 anthology-testkit.workspace = true

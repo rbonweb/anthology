@@ -16,8 +16,12 @@ fn env_in(dir: &Path) -> Env {
     Env::default().with("CLAUDE_CONFIG_DIR", dir.to_str().unwrap())
 }
 
+fn helper_folder(dir: &Path) -> PathBuf {
+    dir.join("anthology").join("helper")
+}
+
 fn helper_file(dir: &Path, name: &str) -> PathBuf {
-    dir.join("anthology").join("helper").join(name)
+    helper_folder(dir).join(name)
 }
 
 fn entry(ts: i64, model: &str, mode: Mode) -> Entry {
@@ -228,4 +232,137 @@ fn repo_hash_is_sixteen_hex_characters_of_the_canonical_path() {
     assert_ne!(h, record::repo_hash(&b));
     // A path with a dot segment canonicalizes to the same hash.
     assert_eq!(h, record::repo_hash(&a.join("..").join("a")));
+}
+
+// Store and spend hardening (Task 12 fix-up).
+
+#[test]
+fn spend_add_rejects_a_value_that_is_not_a_finite_amount_of_at_least_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
+        let err = spend::add(&env, "main", "2026-12", bad).unwrap_err();
+        assert!(err.contains("usd"), "{err}");
+    }
+    assert!(spend::totals(&env).is_empty());
+    spend::add(&env, "main", "2026-12", 0.0).unwrap();
+    assert_eq!(
+        spend::totals(&env),
+        vec![("main".to_string(), "2026-12".to_string(), 0.0)]
+    );
+}
+
+#[test]
+fn spend_totals_come_back_sorted_by_connection_then_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    // The store is written sorted, but a hand-edited file need not be.
+    let path = helper_file(dir.path(), "spend.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        br#"{"zeta": {"2026-12": 1.0, "2026-02": 4.0}, "alpha": {"2026-12": 2.0, "2026-01": 3.0}}"#,
+    )
+    .unwrap();
+    let keys: Vec<(String, String)> = spend::totals(&env)
+        .into_iter()
+        .map(|(c, m, _)| (c, m))
+        .collect();
+    let want: Vec<(String, String)> = [
+        ("alpha", "2026-01"),
+        ("alpha", "2026-12"),
+        ("zeta", "2026-02"),
+        ("zeta", "2026-12"),
+    ]
+    .iter()
+    .map(|(c, m)| (c.to_string(), m.to_string()))
+    .collect();
+    assert_eq!(keys, want);
+}
+
+#[test]
+fn the_helper_folder_is_created_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    spend::add(&env, "main", "2026-12", 1.0).unwrap();
+    let folder = helper_folder(dir.path());
+    let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn a_lock_that_is_a_link_is_refused_and_its_target_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    let store_path = helper_file(dir.path(), "spend.json");
+    std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+    let target = dir.path().join("precious.txt");
+    std::fs::write(&target, b"keep me").unwrap();
+    std::os::unix::fs::symlink(&target, helper_file(dir.path(), "spend.json.lock")).unwrap();
+    assert!(spend::add(&env, "main", "2026-12", 1.0).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+    assert!(!store_path.exists());
+}
+
+#[test]
+fn a_lock_that_is_not_a_regular_file_is_refused_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    let lock = helper_file(dir.path(), "spend.json.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    // A named pipe with no reader would block a plain write open forever.
+    let made = std::process::Command::new("mkfifo").arg(&lock).status();
+    assert!(made.unwrap().success());
+    assert!(spend::add(&env, "main", "2026-12", 1.0).is_err());
+}
+
+#[test]
+fn a_helper_folder_that_is_a_link_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(dir.path().join("anthology")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, helper_folder(dir.path())).unwrap();
+    let err = spend::add(&env, "main", "2026-12", 1.0).unwrap_err();
+    assert!(err.contains("not a folder"), "{err}");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn an_unreadable_store_is_kept_as_a_private_bad_copy_before_it_is_reset() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    let path = helper_file(dir.path(), "spend.json");
+    let bad = helper_file(dir.path(), "spend.json.bad");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A good store leaves no copy.
+    spend::add(&env, "main", "2026-12", 1.0).unwrap();
+    assert!(!bad.exists());
+    for garbage in [&b"{not json"[..], b"\xff\xfe\x00", b"[1, 2]"] {
+        std::fs::write(&path, garbage).unwrap();
+        spend::add(&env, "main", "2026-12", 3.0).unwrap();
+        assert_eq!(std::fs::read(&bad).unwrap(), garbage);
+        assert_eq!(
+            std::fs::metadata(&bad).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            spend::totals(&env),
+            vec![("main".to_string(), "2026-12".to_string(), 3.0)]
+        );
+    }
+}
+
+#[test]
+fn an_empty_store_file_leaves_no_bad_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env_in(dir.path());
+    let path = helper_file(dir.path(), "spend.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    spend::add(&env, "main", "2026-12", 1.0).unwrap();
+    assert!(!helper_file(dir.path(), "spend.json.bad").exists());
 }

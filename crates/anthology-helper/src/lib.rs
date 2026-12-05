@@ -12,6 +12,11 @@
 //! - [`keyfile`]: the key folder `~/.config/anthology-helper/`, its mode and link checks, and the
 //!   redacted `Secret`.
 //! - [`scripts`]: the per-run `apiKeyHelper` script and the `run-tests` Docker wrapper.
+//! - [`scope`]: the files a job may change, and the check of what it changed against them.
+//! - [`store`]: the locked JSON stores under `<ah>/helper/` and the shared token counts.
+//! - [`record`]: the last finished jobs per model and mode (`record.json`).
+//! - [`spend`]: what each connection spent per month (`spend.json`), for reporting only.
+//! - [`status`]: which connections are marked failed (`connections-state.json`).
 #![deny(unsafe_code)]
 
 pub mod config;

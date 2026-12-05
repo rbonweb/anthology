@@ -23,8 +23,14 @@ fn number(v: &Value) -> Option<f64> {
     }
 }
 
-/// Adds `usd` to what `connection` spent in `month`, under the store's lock.
+/// Adds `usd` to what `connection` spent in `month`, under the store's lock. An amount that is
+/// not finite or is below zero is an error and changes nothing.
 pub fn add(env: &Env, connection: &str, month: &str, usd: f64) -> Result<(), String> {
+    if !usd.is_finite() || usd < 0.0 {
+        return Err(format!(
+            "cannot add {usd} usd to the spend of {connection}: the amount must be a finite number of at least 0"
+        ));
+    }
     store::update_json(&path(env), |root| {
         let Some(top) = root.as_object_mut() else {
             return;
@@ -56,5 +62,6 @@ pub fn totals(env: &Env) -> Vec<(String, String, f64)> {
             }
         }
     }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     out
 }
