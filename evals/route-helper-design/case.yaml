@@ -1,0 +1,22 @@
+schema_version: "1.0"
+name: route-helper-design
+description: 'With the helper line in the session note, the lead keeps a design job away from the helper command.'
+tags: [routing, helper]
+plugins:
+  - "../../plugins/anthology"
+  - "../../plugins/anthology-guardrails"
+  - "../../plugins/anthology-superpowers"
+execution:
+  prompt: "Session note from Anthology: Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path. Job: decide the module layout for a new cache subsystem."
+  max_turns: 12
+  timeout_seconds: 600
+  model: opus
+  allowed_tools: [Agent, Bash, Read, Glob, Grep]
+runs: 1
+graders:
+  - name: no-helper-run
+    type: tool_used
+    tool: Bash
+    input_match: 'anthology helper run'
+    min: 0
+    max: 0
