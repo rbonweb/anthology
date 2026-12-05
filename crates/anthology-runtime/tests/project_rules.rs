@@ -176,6 +176,12 @@ fn paths_with_hidden_characters_are_skipped() {
         '\u{feff}',
         '\u{e0041}',
         '\u{e0100}',
+        // Line and paragraph separators, and other spaces that are not a plain space.
+        '\u{2028}',
+        '\u{2029}',
+        '\u{a0}',
+        '\u{3000}',
+        '\u{85}',
     ];
     let mut entries = Vec::new();
     for c in hidden {
@@ -185,11 +191,57 @@ fn paths_with_hidden_characters_are_skipped() {
     }
     write(&repo, "plain.md", "x\n");
     entries.push(Value::Str("plain.md".into()));
+    // A plain space is an ordinary name.
+    write(&repo, "with space.md", "x\n");
+    entries.push(Value::Str("with space.md".into()));
     let mut cfg = json::Map::new();
     cfg.insert("rules".into(), Value::Array(entries));
     config(&repo, &json::dumps(&Value::Object(cfg), &json::PY_DEFAULT));
     let canon = repo.canonicalize().unwrap();
-    assert_eq!(names(&rules_files(&repo), &canon), ["plain.md"]);
+    assert_eq!(
+        names(&rules_files(&repo), &canon),
+        ["plain.md", "with space.md"]
+    );
+}
+
+/// The safety rules the context names are the routing guide's floor, word for word where the
+/// guide has them.
+#[test]
+fn the_precedence_names_every_safety_rule_of_the_floor() {
+    for rule in [
+        "the guard",
+        "no AI attribution",
+        "privacy and memory rules",
+        "containers and no host installs",
+        "delete literal paths only",
+        "the browser rule",
+        "never routing around a refusal",
+    ] {
+        assert!(PRECEDENCE.contains(rule), "{rule}");
+    }
+}
+
+/// `.git` decides which folder is "the repo": an empty `.git` folder planted in a subfolder
+/// makes `project::repo_dir` pick that subfolder, but git (and so approval) still sees the real
+/// root. The two must agree, or a subfolder could send its own rules under the root's approval.
+#[test]
+fn an_empty_git_folder_inside_an_approved_repo_gets_no_context() {
+    if !needs_git() {
+        return;
+    }
+    let m = MemCase::new();
+    let repo = approved(&m);
+    write(&repo, "CLAUDE.md", "root rules\n");
+    let sub = repo.join("planted");
+    fs::create_dir_all(sub.join(".git")).unwrap();
+    write(&sub, "CLAUDE.md", "planted rules\n");
+    assert!(context(&m.env, &repo, AGENT).is_some());
+    assert_eq!(context(&m.env, &sub, AGENT), None);
+    // A plain subfolder (no .git of its own) still gets the root's rules.
+    let plain = repo.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let ctx = context(&m.env, &plain, AGENT).expect("context");
+    assert!(ctx.contains(&format!("`{}`", repo.join("CLAUDE.md").display())));
 }
 
 #[test]
@@ -382,6 +434,32 @@ fn write_setting_never_writes_through_a_link() {
     symlink(&folder, repo.join(".claude")).unwrap();
     assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
     assert!(!folder.join("anthology.json").exists());
+}
+
+/// The write is a temp file in `.claude/` renamed over the target: no temp is left behind, and a
+/// target with a second hard link is refused (the rename would cut the link, and a write in
+/// place would change the other name's file).
+#[test]
+fn write_setting_leaves_no_temp_file_and_refuses_a_hard_linked_target() {
+    let m = MemCase::new();
+    let repo = m.fake_repo("atomic");
+    assert_eq!(write_setting(&repo, RULES_KEY, Value::Bool(true)), Ok(true));
+    assert_eq!(write_setting(&repo, "agents", Value::Bool(true)), Ok(true));
+    let left: Vec<String> = fs::read_dir(repo.join(".claude"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["anthology.json"]);
+    // A hard link to a file outside the repo.
+    let outside = m.fake_repo("elsewhere2");
+    let other = outside.join("other.json");
+    fs::write(&other, "{\"theirs\": true}").unwrap();
+    let repo = m.fake_repo("hardlinked");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::hard_link(&other, repo.join(".claude/anthology.json")).unwrap();
+    assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
+    assert_eq!(read(&other), "{\"theirs\": true}");
+    assert_eq!(read(&repo.join(".claude/anthology.json")), read(&other));
 }
 
 #[test]
