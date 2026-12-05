@@ -1,1 +1,0 @@
-- Docs: a new page, `docs/skill-packs.md`, covers `/anthology:skills`: what `attach` asks first, the digest, what counts as `runs_code`, detaching, and that `attach` checks only the pack you name. `docs/setup.md` covers the project rules files and the agent choice that `/anthology:setup` records, and `docs/agents.md` lists the `agents` and `rules` keys.
