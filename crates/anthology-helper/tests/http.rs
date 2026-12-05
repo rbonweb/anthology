@@ -213,7 +213,7 @@ fn provider_ids_cannot_be_listed() {
         "/inference/anthropic/v1/models",
         Route::ok(br#"{"data":[{"id":"glm-5.3-flash"},{"id":"kimi-k3"}]}"#),
     );
-    let got = list_provider_ids(&endpoints(&server), &key(KEY));
+    let got = list_provider_ids(&endpoints(&server));
     assert_eq!(
         got,
         Err("Console lists no connections; type the provider ids from the Console page".into())

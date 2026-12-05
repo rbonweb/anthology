@@ -223,6 +223,8 @@ fn a_missing_config_or_bad_arguments_fail_with_json() {
 #[test]
 fn discover_reports_that_the_console_lists_no_connections_and_changes_nothing() {
     let sb = Sandbox::new(vec![conn("a", true)]);
+    // It does not read the key file, so it answers the same with no key file at all.
+    std::fs::remove_file(sb.home().join(".config/anthology-helper/test.env")).expect("rm");
     for args in [&["discover"][..], &["discover", "--add"]] {
         let (code, doc) = sb.run(args, None);
         assert_eq!(code, 1, "{args:?}: {doc:?}");

@@ -183,10 +183,8 @@ fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
         }
         Cmd::Check(only) => check(env, &cfg, only.as_deref()),
         Cmd::Discover { add } => {
-            // `list_provider_ids` takes a `keyfile::Secret`, which only `read_key` can build, so
-            // the key file is read here even though the listing makes no call today.
-            let key = key_of(env, &cfg)?;
-            let listed = http::list_provider_ids(&endpoints(env), &key);
+            // The listing makes no call, so it needs no key and the key file is not read.
+            let listed = http::list_provider_ids(&endpoints(env));
             discover_with(env, &mut cfg, listed, add)
         }
     }
