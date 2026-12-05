@@ -73,7 +73,7 @@ We have the cost audit above, the OpenCode Go plan and model research of 2026-12
 Further calls, answering the review of this design (2026-12-05):
 
 15. Commit checks: the command runs the same attribution and privacy checks in-process before it commits, by reusing the binary's existing guard code and not a copy, and refuses to commit when a check fails.
-16. The model allow rule is a built-in allow-list of models that OpenCode's privacy table marks "no training, 0-day retention". A user can add a model outside it only with an explicit setting that names the model and says it may train on data (section 2; this needs the owner's yes, Q11).
+16. The model allow rule is a built-in allow-list of models that OpenCode's privacy table marks "no training, 0-day retention". No setting adds a model outside it (section 2; the owner closed this as "never", Q11).
 17. Hy4 hosting stays a blocking question. The evaluation and a docs check settle it. If it is unconfirmed, the backup default is GLM-5.3-Flash retried once, then Sonnet.
 18. The fallback rules of section 7 are agreed as written, and "near full" means 90 percent of a window.
 19. The 70 percent first-run green target is a placeholder. The evaluation sets the real number.
@@ -99,7 +99,7 @@ Further calls, answering the review of this design (2026-12-05):
 - Installing OpenCode or signing the user in to Go. Anthology only detects both.
 - DeepSeek models and any other model that needs Regions set to Global. Revisit when the owner lifts the ruling.
 - Telemetry. The record and the weekly measurement stay on the user's machine.
-- Using free or paid-endpoint models that train on requests, as a fallback or by default. The one open exception is the user's own explicit setting from the lead's call in section 2, which needs the owner's yes (Q11).
+- Using free or paid-endpoint models that train on requests, even as a last resort and even if the user asks.
 
 ## Anti-goals (a failure even if it works)
 
@@ -171,9 +171,7 @@ Allow rule. A model runs only when all three hold:
 
 The command always passes `--model` explicitly. It never relies on OpenCode's default, because over the limit OpenCode can fall back to free models, and those are the training ones.
 
-The lead's call (2026-12-05, answering Q3): Anthology keeps a built-in allow-list of the models that OpenCode's privacy table marks "no training, 0-day retention", refreshed at each release, and the user picks only from it. It is not a deny-list, which would let a newly added training model through until someone updated it. A model not on the list is refused with a message that names it. A user can add a model outside the list only with an explicit setting that names the model and says it may train on data. That setting lives in the user's settings, never in a repo, and setup never writes it.
-
-This override conflicts with the owner's rule that models that train on user data are never allowed. Until the owner says yes (Q11), the override does not ship, and the allow-list is strict.
+The lead's call (2026-12-05, answering Q3): Anthology keeps a built-in allow-list of the models that OpenCode's privacy table marks "no training, 0-day retention", refreshed at each release, and the user picks only from it. It is not a deny-list, which would let a newly added training model through until someone updated it. A model not on the list is refused with a message that names it. No setting, in the user's settings or a repo, adds a model outside the list. The lead first proposed a user override that names a model and says it may train on data. The owner decided against it: models that train on user data are never allowed, so the allow-list is strict.
 
 The roles live in the user's settings, never in the repo. A repo that could name its own models could send its code anywhere.
 
@@ -291,7 +289,7 @@ Planner's proposal: the preflight, the allow rule, the switch answer, the record
    - [ ] `anthology helper run` prints `unavailable` when any gate fails, with a reason, and does no work.
 3. Model roles, budget shares and quota behavior in the user's settings, with the allow rule.
    - [ ] Each role accepts only models that pass the allow rule; a Contributor model, a non-`opencode-go/` id and a Global-region model are refused at setup and at each run.
-   - [ ] A model off the built-in allow-list is refused with a message that names it, unless the user's own setting names it and says it may train (only after the owner's yes, Q11); setup never writes that setting.
+   - [ ] A model off the built-in allow-list is refused with a message that names it,, and no setting can add one.
    - [ ] A `.claude/anthology.json` in a repo cannot set a model, a share or the quota behavior.
    - [ ] The defaults are the evaluation's confirmed models, with the harder role's share at its confirmed default.
 4. The locked-down container run.
@@ -386,9 +384,9 @@ Blocking:
 
 - Q1 (owner): do the evaluation results confirm the defaults, the harder role's 15 percent share and the allowance per request? Until they do, no default ships.
 - Q2 (owner): is a 70 percent first-run green rate the right bar, what are the pass rate P and job count N at which a model is offered a harder job, and is "fix rounds no worse than Claude" the right quality bar?
-- Q3 (answered by the lead): a built-in allow-list, with a user override that names a model and says it may train. The override needs the owner's yes (Q11).
+- Q3 (answered by the lead): a built-in allow-list, strict, with no override.
 - Q4 (owner and evaluation): the research does not state where Hy4 is hosted. The evaluation and a docs check must confirm it falls in Europe or the US under the default regions before it becomes the backup default. Until then the backup is GLM-5.3-Flash retried once, then Sonnet.
-- Q11 (owner): the owner's rule says models that train on user data are never allowed, and the lead's allow-list call lets a user opt a model in with an explicit named setting. Does the owner accept that override, or is the allow-list strict with no override?
+- Q11 (closed, owner decision: never): no model that trains on user data is ever allowed, and no setting overrides the allow-list.
 
 Non-blocking:
 
