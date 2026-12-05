@@ -231,7 +231,7 @@ fn anthology_hooks_json_runs_session_start_sh_and_keeps_atl_hook() {
         r#"{"hooks": {
           "SessionStart": [{"hooks": [{"type": "command", "command": "/bin/sh",
               "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh"], "timeout": 60}]}],
-          "SubagentStart": [{"hooks": [{"type": "command", "command": "/bin/sh",
+          "SubagentStart": [{"matcher": "^anthology:", "hooks": [{"type": "command", "command": "/bin/sh",
               "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start.sh"], "timeout": 60}]}],
           "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/bin/sh",
               "args": ["${CLAUDE_PLUGIN_ROOT}/bin/atl-hook"], "timeout": 60, "onFailure": "block"},
@@ -265,6 +265,7 @@ fn every_shim_is_posix_sh_with_a_shebang() {
     for rel in [
         "anthology/hooks/bootstrap.sh",
         "anthology/hooks/session-start.sh",
+        "anthology/hooks/subagent-start.sh",
         "anthology/bin/anthology",
         "anthology/bin/anthology-mem",
         "anthology-guardrails/hooks/guard.sh",
