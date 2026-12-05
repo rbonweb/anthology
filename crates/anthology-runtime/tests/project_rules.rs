@@ -521,7 +521,12 @@ fn a_failed_write_never_deletes_a_temp_file_it_did_not_create() {
     let temp = repo.join(".claude").join(&name);
     symlink(&gone, &temp).unwrap();
     assert!(write_setting(&repo, RULES_KEY, Value::Bool(true)).is_err());
-    assert!(fs::symlink_metadata(&temp).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&temp)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(!gone.exists());
 }
 
