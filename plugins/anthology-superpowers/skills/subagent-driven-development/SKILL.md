@@ -143,15 +143,15 @@ they differ.
 
 Use the least powerful model that can do each role well, to conserve cost and increase speed. Raise effort before switching model, and never run a Haiku agent at low effort: it skips verification.
 
-**Haiku, mechanical work:** lookups, CI and PR watching, merges, version bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.
+**Sonnet:** implementation (plan tasks and prose), debugging, first reviews, UI, any security-sensitive code or security review. Haiku only as a measured pilot for small schema or proto tasks, one dispatch. When the plan text contains the complete code, the implementation is transcription plus testing, and a review still follows.
 
-**Haiku-first, one dispatch, for:** a plan task with an exact spec and a runnable test, a few files, about 10 turns or fewer (a schema, a renderer from fixtures, an installer script, a bug with a reproduction in one module); a fix round touching 1-2 files; a scoped re-review of a non-security fix diff. When the plan text contains the complete code, the implementation is transcription plus testing.
-
-**Sonnet:** multi-step plan tasks, cross-file contracts, debugging without a clear reproduction, first reviews, UI, any security-sensitive code or security review.
+**Haiku:** lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files.
 
 **Research, architecture, planning**: Sonnet; Opus only when the problem is large or open.
-The final whole-branch review runs on Sonnet; Opus only when the branch is
-large or open.
+
+**Reviews:** first reviews run on Sonnet; no second review without a fix in
+between. Opus only for the final review of a large or security-critical
+branch.
 
 **Plan task model:** pass the task's `Model:` line from the plan as the
 dispatch model, subject to escalation.
@@ -163,20 +163,20 @@ failure log as a file path, not a pasted history, and record the escalation in
 the ledger. Fix-loop rounds 4-5: use a model at least one tier above the
 implementer that got stuck.
 
-**Fix rounds:** a fix round touching 1-2 files is a fresh Haiku dispatch given
-the review findings as a file path; a bigger fix round resumes the original
-agent and keeps its model.
+**Fix rounds:** the agent's own model; a fresh Haiku dispatch only in rounds
+1-3 for 1-2 files and at most 2 findings, given the review findings as a file
+path. Any other fix round resumes the original agent and keeps its model.
 
 **Haiku briefs:** self-contained; require "run a real check before reporting
-done"; never low effort; keep context under 100K.
+done"; never low effort. Keep Haiku prompts under 100K tokens.
 
 **Always specify the model explicitly when dispatching a subagent.** An
 omitted model inherits your session's model — often the most capable and
 most expensive — which silently defeats this section.
 
 **Task complexity signals (implementation tasks):**
-- An exact spec, a runnable test, a few files → haiku, one dispatch
-- Multi-step work, cross-file contracts, UI, or security-sensitive code → sonnet
+- A small schema or proto task, an exact spec, a runnable test → sonnet; haiku only as a measured pilot
+- Any other implementation, cross-file contracts, UI, or security-sensitive code → sonnet
 - Research, architecture → sonnet; opus only when large or open
 
 ## The Task Loop
@@ -237,11 +237,16 @@ and fix-round diffs need it.
   anyway — a full extra review seat per task.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
-- Record the implementer's agent identity from the dispatch result — a
-  bigger fix round resumes this agent; a 1-2 file round is a fresh Haiku
-  dispatch (references/fix-loop.md).
-- Never dispatch multiple implementation subagents in parallel on one
-  working tree (conflicts).
+- Record the implementer's agent identity from the dispatch result — any
+  other fix round resumes this agent, except a rounds 1-3 fix of 1-2 files
+  and at most 2 findings, which is a fresh Haiku dispatch
+  (references/fix-loop.md).
+- Tasks whose files are disjoint and whose inputs exist are dispatched
+  together, in one message, each in its own worktree; dispatch the rest as
+  their inputs merge. Serial order is for tasks that share a file or consume
+  another task's output, and the ledger names each such pair; a task with
+  more than about 15 edits is split across 2-4 agents with disjoint files.
+  Never two implementation subagents on one working tree (conflicts).
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 

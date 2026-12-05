@@ -3038,7 +3038,10 @@ mod guide_test {
         // 5567: the scout and researcher rows split by job, the pick-by-job line, the Opus line
         // and the rounds 1-3 qualifier on the fix round (lead, 2026-12-05); the guide is 5567
         // with them.
-        assert!(text.chars().count() <= 5567);
+        // 5668: the evidence-based model tiers, the first-review and Opus-final-review line, and
+        // the parallel dispatch rule (lead, 2026-12-05); the guide is 5668 with them, after the
+        // Models block was compacted from 5790.
+        assert!(text.chars().count() <= 5668);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -3082,25 +3085,29 @@ mod guide_test {
                 "watch CI, merge a named PR, bumps, run and summarize tests|anthology:ops"
             )
         );
-        // Haiku-first tiers (owner, 2026-12-05, from the model research): Haiku takes mechanical
-        // work and tight-spec tasks in one dispatch, Sonnet takes the rest (research, architecture
-        // and planning too: Opus only when large or open), a failing Haiku agent moves to
-        // Sonnet, Haiku briefs are self-contained, and merges and CI watching go to ops.
+        // Model tiers by evidence (lead, 2026-12-05, from the model-fit audit): Sonnet
+        // implements (plan tasks and prose) and does first reviews, research, architecture and
+        // planning; Haiku only pilots small schema or proto tasks, and takes lookups, docs, ops and
+        // scoped re-reviews; a fix round keeps the agent's own model unless it is small; a failing
+        // Haiku agent moves to Sonnet; Opus reviews only a large or security-critical branch at the
+        // end; and the lead hands CI watching, merges, pushes and probes to ops or scout.
         for needle in [
             "Models: pass `model` per task, never the agent's own.\n",
-            "\nHaiku: lookups, CI/PR watching, merges, bumps, lock files, test runs with a pass/fail report, docs from a given diff, PR bodies, summaries.",
-            "\nHaiku-first, one dispatch, for: a plan task with an exact spec and a runnable test, a few files, 10 turns or fewer; a 1-2 file fix round in rounds 1-3 (fresh Haiku dispatch); a scoped re-review of a non-security fix diff.\n",
-            "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision. Pass the failure log as a file path.\n",
-            "\nSonnet: multi-step plan tasks, cross-file contracts, debugging without a repro, first reviews, UI, security-sensitive code or review.\n",
-            "\nResearch, architecture, planning, final review: Sonnet. No agent defaults to Opus, which is the lead's: pass `opus` only when the problem or branch is large or open.\n",
+            "\nSonnet: implementation, debugging, first reviews, UI, security code, research, architecture, planning. Haiku only as a measured pilot for small schema or proto tasks.\n",
+            "\nFix rounds: the agent's own model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings.\n",
+            "\nHaiku: lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files. Briefs: self-contained, end with a real check, never low effort. Keep Haiku prompts under 100K tokens.\n",
+            "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision.\n",
+            "\nFirst reviews: Sonnet; no second review without a fix in between. Opus only for the final review of a large or security-critical branch. No agent defaults to Opus (the lead's): pass `opus` for a large or open problem.\n",
             // Pick by the job, not the word (lead, 2026-12-05): "research" often means look.
             "\nfind, check, read, fetch a known page|anthology:scout\nanalysis, audits, comparing options|anthology:researcher\n",
             "\nPick the agent by the job, not the user's word: \"research\" often means look.\n",
-            "Haiku briefs: self-contained, \"run a real check before reporting done\", never low effort, under 100K context.",
-            "Hand merges, CI watching and bumps to `anthology:ops`, not the lead.",
+            "Hand CI watching, merge pre-checks, merges, pushes and probes to `anthology:ops` or `scout`, not the lead.",
+            // Disjoint work goes out together (session-time audit, 2026-12-05).
+            "Disjoint-file tasks are dispatched together, not one after another; a task with more than about 15 edits is split across 2-4 agents with disjoint files.",
         ] {
             assert!(text.contains(needle), "{needle}");
         }
+        assert!(!text.contains("Haiku-first"));
     }
 
     // A UI task is reviewed on the rendered build before it merges; the owner's "less review"

@@ -54,8 +54,8 @@ those, stop and ask.
 
 A fully specified plan makes inline execution transcription plus testing:
 it runs well on a mid-tier session model, and the one place a stronger
-model earns its cost is the final review (Sonnet, or Opus only when the
-branch is large or open), which this skill dispatches separately. Tell your human partner so when they choose inline.
+model earns its cost is the final review (Sonnet, or Opus only for a large
+or security-critical branch), which this skill dispatches separately. Tell your human partner so when they choose inline.
 
 Prefer anthology-superpowers:subagent-driven-development when your human partner
 wants a review gate on every task, or when the plan is long enough that
@@ -240,7 +240,7 @@ by its absolute path, from the working tree you're executing in (MERGE_BASE = th
 `git merge-base main HEAD`) and review from the file it prints.
 
 **With a subagent tool:** dispatch the reviewer on Sonnet, or on Opus
-only when the branch is large or open — the whole-branch review is a
+only for a large or security-critical branch — the whole-branch review is a
 judgment task — using
 anthology-superpowers:requesting-code-review's
 [code-reviewer.md](../requesting-code-review/code-reviewer.md), with the
