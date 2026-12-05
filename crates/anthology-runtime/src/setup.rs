@@ -1954,6 +1954,26 @@ fn atl_history_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<Strin
     history_target(state::atl_data_dir(env), "atl")
 }
 
+/// The helper's data folder, `<ah>/helper`. Deleted only when it is a real folder, not a symlink.
+fn helper_data_dir(env: &Env) -> PathBuf {
+    paths::anthology_home(env).join("helper")
+}
+
+fn helper_data_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<String>) {
+    let path = helper_data_dir(env);
+    if !lexists(&path) {
+        return (None, "nothing to delete", None);
+    }
+    if is_symlink(&path) || !path.is_dir() {
+        let warn = format!(
+            "the helper data folder {} is not a plain folder; left in place",
+            pstr(&path)
+        );
+        return (None, "left in place", Some(warn));
+    }
+    (Some(path), "delete", None)
+}
+
 /// The history folder of a pre-rename install, [`state::legacy_rtk_data_dir`].
 fn legacy_rtk_history_target(env: &Env) -> (Option<PathBuf>, &'static str, Option<String>) {
     history_target(state::legacy_rtk_data_dir(env), "legacy rtk")
@@ -2152,6 +2172,7 @@ fn try_remove(
     }
     let (atl_real, mut atl_status, atl_warn) = atl_target(env);
     let (history_real, mut history_status, history_warn) = atl_history_target(env);
+    let (helper_real, mut helper_status, helper_warn) = helper_data_target(env);
     let (old_real, mut old_status, old_warn) = legacy_rtk_target(env);
     let (old_history_real, mut old_history_status, old_history_warn) =
         legacy_rtk_history_target(env);
@@ -2167,6 +2188,7 @@ fn try_remove(
     let warnings: Vec<String> = atl_warn
         .into_iter()
         .chain(history_warn)
+        .chain(helper_warn)
         .chain(old_warn)
         .chain(old_history_warn)
         .chain(repo_warnings)
@@ -2204,6 +2226,13 @@ fn try_remove(
                 obj(vec![
                     ("dir", s(&pstr(&state::atl_data_dir(env)))),
                     ("status", s(history_status)),
+                ]),
+            ),
+            (
+                "helper_data",
+                obj(vec![
+                    ("dir", s(&pstr(&helper_data_dir(env)))),
+                    ("status", s(helper_status)),
                 ]),
             ),
             (
@@ -2291,6 +2320,10 @@ fn try_remove(
         rmtree_ignoring_vanished(&history)?;
         history_status = "deleted";
     }
+    if let Some(helper) = helper_real {
+        rmtree_ignoring_vanished(&helper)?;
+        helper_status = "deleted";
+    }
     if let Some(real) = old_real {
         rmtree_ignoring_vanished(Path::new(&real))?;
         old_status = "deleted";
@@ -2326,6 +2359,7 @@ fn try_remove(
         ("settings", settings_value),
         ("atl", obj(vec![("status", s(atl_status))])),
         ("atl_history", obj(vec![("status", s(history_status))])),
+        ("helper_data", obj(vec![("status", s(helper_status))])),
         ("legacy_rtk", obj(vec![("status", s(old_status))])),
         (
             "legacy_rtk_history",

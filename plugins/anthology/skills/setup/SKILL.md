@@ -176,6 +176,33 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    session so the new permissions and the ATL hook take effect. `legacy_rtk` says what was deleted
    of the old tool's leftovers (a `warnings` entry names anything that could not be deleted).
 7. Ask whether to run a malicious-code check of this repo now. Say first: "Claude Code is already open in this repo, so its hooks, env settings and MCP servers may have run. The check still reads install scripts, editor tasks and hidden code, which have not run yet. For a repo you did not write, the safest check runs before opening Claude Code in it: /anthology:check-repo <path> from a session in another folder." If yes, invoke the skill `anthology:check-repo` with `--opened '<abs repo path>'` (the same path as `--cwd`, or the current repo).
+8. The helper engine (optional). It lets Anthology hand some work to a model on your own provider account. Never read, print or ask for a key value anywhere in this step: the binary checks the key file itself.
+
+   1. Guard check first. The helper needs rule G7 of the guardrails plugin, which ships after anthology-guardrails 0.2.24. Read the installed version of `anthology-guardrails` from `claude plugin list --json` (the entry whose `id` starts with `anthology-guardrails@`, field `version`), or from the `version` in that plugin's `plugin.json` in the plugin cache. If it is 0.2.24 or older, skip this whole step and say in one line: "The helper step is skipped: it needs a newer anthology-guardrails (rule G7); update that plugin and run /anthology:setup again." If the version cannot be read, skip the step and say that too. Say nothing more about the helper.
+   2. Old key folder. List the names (never the contents) in `~/.config/anthology/` with `ls -1`. If it holds a key file (a name that ends in `.env`), tell the user to move it themselves to `~/.config/anthology-helper/` and set its mode to 600 (`chmod 600`). Never open, print or move it yourself.
+   3. Preview. This writes nothing:
+
+      ```
+      "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup preview --cwd '<abs repo path>'
+      ```
+
+      Use the same `--cwd` as in step 1 (single-quoted), or leave it out for the current folder. It prints one JSON object. If `offer` is false, say nothing about the helper and stop. Otherwise ask whether to set it up; on no, stop.
+   4. Collect, one question at a time:
+      - The key file and the variable inside it. Offer the names in `key_files` (names only). Pass `--key-file '<name>' --key-var '<VAR>'`.
+      - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each.
+      - Whether to use Go: yes or no. Pass `--go` for yes.
+      - Any role changes. The preview's `roles` shows the defaults; pass `--role '<role>=<endpoint>:<model>'` once for each change.
+      - What to do when a quota runs out: wait, or move to Sonnet. Pass `--quota wait` or `--quota sonnet`.
+
+      Every value is text from the user: single-quote it, and if it contains a quote, a backtick, a `$` or a control character, tell the user and do not run it.
+   5. Run the preview again with those arguments and `--check`. Show `connections[].check` for each connection, `roles` with their notes, `errors`, `diffs` as diffs and every line of `says`. If `errors` is not empty, show them, do not apply, and go back to the question that fixes them. Print `disclaimer` verbatim.
+   6. Ask for one confirmation: apply these changes. After it, run apply with the same collected arguments (not `--check`), adding `--repo-on` only when the user approved the repo for memory in step 4 and it was applied:
+
+      ```
+      "${CLAUDE_PLUGIN_ROOT}/bin/anthology" helper setup apply --cwd '<abs repo path>' --key-file '<name>' --key-var '<VAR>' --connection '<id>=<label>'
+      ```
+
+      Add `--go`, `--role`, `--quota` and `--repo-on` as chosen. Report what it returns, including every `says` line. `/anthology:setup remove` deletes the helper's data folder.
 
 ## Remove (`/anthology:setup remove`)
 
@@ -197,6 +224,8 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
    - `atl.dir`: the downloaded ATL folder that would be deleted (or why it is left in place).
    - `atl_history.dir`: ATL's local history (the command lines it saw, its recall store and tee spool),
      which would be deleted (`status` says `delete`, `nothing to delete` or why it is left in place).
+   - `helper_data.dir`: the helper engine's own data folder. Your key file lives
+     elsewhere (`~/.config/anthology-helper/`) and is never touched. The folder would be deleted (same `status` values). If nothing is there to delete, say nothing about it.
    - `legacy_rtk.dir` and `legacy_rtk_history.dir`: the same two for the old tool that earlier
      releases installed, which would be deleted as well (same `status` values).
    - `state.path`: Anthology's `state.json`, which would be deleted.

@@ -1948,6 +1948,63 @@ mod remove_test {
     }
 
     #[test]
+    fn remove_deletes_the_helper_folder_and_reports_it() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        f.apply();
+        let helper = f.anth().join("helper");
+        write(&helper.join("config.json"), "{}", None);
+        write(&helper.join("runs/1.json"), "{}", None);
+        let preview = f.remove(false, false, true);
+        assert_eq!(
+            at(&preview, &["helper_data"]),
+            &pairs(&[("dir", &p(&helper)), ("status", "delete")])
+        );
+        assert!(helper.join("config.json").exists());
+        let res = f.remove(false, false, false);
+        assert!(ok(&res), "{res:?}");
+        assert_eq!(at(&res, &["helper_data"]), &pairs(&[("status", "deleted")]));
+        assert!(!helper.exists());
+    }
+
+    #[test]
+    fn remove_without_a_helper_folder_reports_absent() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        f.apply();
+        let preview = f.remove(false, false, true);
+        assert_eq!(
+            text_at(&preview, &["helper_data", "status"]),
+            "nothing to delete"
+        );
+        assert_eq!(
+            at(&f.remove(false, false, false), &["helper_data"]),
+            &pairs(&[("status", "nothing to delete")])
+        );
+    }
+
+    #[test]
+    fn remove_does_not_follow_a_symlinked_helper_folder() {
+        let f = Fx::new();
+        f.c.write_settings(SETTINGS);
+        f.apply();
+        let elsewhere = f.c.mem.config.join("elsewhere-helper");
+        write(&elsewhere.join("precious.txt"), "keep", None);
+        let helper = f.anth().join("helper");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        symlink(&elsewhere, &helper).unwrap();
+        let res = f.remove(false, false, false);
+        assert!(elsewhere.join("precious.txt").exists());
+        assert_eq!(text_at(&res, &["helper_data", "status"]), "left in place");
+        let warnings = at(&res, &["warnings"]).as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("helper"))
+        );
+    }
+
+    #[test]
     fn test_remove_does_not_follow_a_symlinked_rtk_history_folder() {
         let f = Fx::new();
         f.c.write_settings(SETTINGS);
