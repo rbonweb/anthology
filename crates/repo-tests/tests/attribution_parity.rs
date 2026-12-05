@@ -90,8 +90,18 @@ fn the_rust_rule_and_the_hook_script_agree_on_every_message() {
             format!("feat: x\n\nCo-Authored-By: A. Person (pairing with {ASSISTANT} later)"),
             true,
         ),
+        // The hook sees a tab as the two characters `\t`, which are no space: no match.
+        (format!("docs: x\n\nGenerated with\t{ASSISTANT}"), false),
+        // A carriage return ends the line for the hook too: no match.
+        (format!("docs: x\n\nGenerated with\r{ASSISTANT}"), false),
+        (
+            format!("feat: x\n\nCo-Authored-By: A. Person\r{ASSISTANT}"),
+            false,
+        ),
+        // In a trailer the name may follow any text, a tab included.
+        (format!("feat: x\n\nCo-Authored-By:\t{ASSISTANT}"), true),
     ];
-    assert_eq!(corpus.len(), 12);
+    assert_eq!(corpus.len(), 16);
     for (msg, expect) in &corpus {
         assert_eq!(attribution_found(msg), *expect, "the Rust rule on {msg:?}");
         assert_eq!(script_denies(msg), *expect, "the hook script on {msg:?}");

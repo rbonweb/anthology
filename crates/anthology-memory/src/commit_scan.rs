@@ -85,7 +85,7 @@ const SHOWN: usize = 3;
 /// The longest a banned-names note is read.
 const NOTE_MAX: u64 = 1 << 20;
 
-/// The most of the allow file that is read.
+/// The most of a message file or the allow file that is read.
 const FILE_CAP: u64 = 1 << 20;
 
 /// User names that are no one's own: a handle is never one of these.
@@ -176,10 +176,11 @@ pub fn first_line(bytes: &[u8]) -> &[u8] {
 }
 
 /// True when a line of `text` carries an assistant attribution: `co-authored-by:` followed later
-/// on the same line by the assistant's name or its maker's, or `generated with`, whitespace, an
-/// optional `[`, then the assistant's name. ASCII case-insensitive, one line at a time. It is the
-/// rule of `text_re` in `plugins/anthology/hooks/no-attribution.sh`; a test runs both on one
-/// corpus.
+/// on the same line by the assistant's name or its maker's, or `generated with`, one or more
+/// spaces, an optional `[`, then the assistant's name. ASCII case-insensitive, one line at a time
+/// (a line ends at `\n` or `\r`). Only a space separates `generated with` from the name: a tab
+/// does not, because the hook sees it as the two characters `\t`. It is the rule of `text_re` in
+/// `plugins/anthology/hooks/no-attribution.sh`; a test runs both on one corpus.
 pub fn attribution_found(text: &str) -> bool {
     // The assistant's and its maker's names are built from parts, so this file holds neither.
     const ASSISTANT: &str = concat!("cla", "ude");
@@ -193,7 +194,9 @@ pub fn attribution_found(text: &str) -> bool {
         trailer
             || occurrences(&lower, "generated with").any(|at| {
                 let rest = &lower[at + "generated with".len()..];
-                let after_space = rest.trim_start_matches([' ', '\t', '\x0b', '\x0c']);
+                // Only a space counts: the hook greps the JSON-escaped command, where a tab is
+                // the two characters `\t`, which `[[:space:]]` does not match.
+                let after_space = rest.trim_start_matches(' ');
                 after_space.len() < rest.len()
                     && after_space
                         .strip_prefix('[')
@@ -203,19 +206,60 @@ pub fn attribution_found(text: &str) -> bool {
     })
 }
 
-/// The labels of the secrets in the added lines of a unified diff (`+` lines, not the `+++` file
-/// headers), each label once, in the order [`secret_match_starts`] finds them. A pattern the
-/// engine could not finish counts as a find. Never the matched text.
+/// The labels of the secrets in the added lines of a unified diff, each label once, in the order
+/// [`secret_match_starts`] finds them. The added lines of each file are scanned together, so a
+/// match never pairs lines of two files. A `+++ ` line is a file header (and not scanned) only
+/// outside a hunk body; the `@@` counts say which lines are the body, so an added line `++ x`
+/// (`+++ x` in the diff) is scanned. A pattern the engine could not finish counts as a find.
+/// Never the matched text.
 pub fn added_secret_labels(diff: &str) -> Vec<&'static str> {
-    let added: Vec<&str> = diff
-        .split('\n')
-        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
-        .map(|l| &l[1..])
-        .collect();
+    // One list of added lines per file.
+    let mut files: Vec<Vec<&str>> = vec![Vec::new()];
+    let (mut old_left, mut new_left) = (0usize, 0usize);
+    for raw in diff.split('\n') {
+        if old_left > 0 || new_left > 0 {
+            match raw.as_bytes().first() {
+                Some(b'+') => {
+                    files.last_mut().expect("one list").push(&raw[1..]);
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b'-') => {
+                    old_left = old_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b' ') => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                // `\ No newline at end of file`
+                Some(b'\\') => continue,
+                // Not a body line: the hunk was shorter than its header said.
+                _ => {
+                    old_left = 0;
+                    new_left = 0;
+                }
+            }
+        }
+        if raw.starts_with("diff --git ") || raw.starts_with("+++ ") {
+            files.push(Vec::new());
+        } else if raw.starts_with("@@ ") {
+            if let Some(((_, old), (_, new))) = hunk_counts(raw) {
+                old_left = old;
+                new_left = new;
+            }
+        } else if let Some(text) = raw.strip_prefix('+') {
+            // An added line outside a counted hunk (a diff written by hand).
+            files.last_mut().expect("one list").push(text);
+        }
+    }
     let mut labels: Vec<&'static str> = Vec::new();
-    for (label, _) in secret_match_starts(&added.join("\n")) {
-        if !labels.contains(&label) {
-            labels.push(label);
+    for added in files.iter().filter(|f| !f.is_empty()) {
+        for (label, _) in secret_match_starts(&added.join("\n")) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
         }
     }
     labels
@@ -777,5 +821,45 @@ mod tests {
         assert!(!attribution_found(&format!("Generated with[{name}")));
         assert!(!attribution_found("Generated with tools"));
         assert!(!attribution_found(&format!("Generated with\n{name}")));
+        assert!(!attribution_found(&format!("Generated with\t{name}")));
+        assert!(!attribution_found(&format!("Generated with\r{name}")));
+    }
+
+    #[test]
+    fn a_tab_before_the_name_still_matches_a_trailer() {
+        let name = concat!("Cla", "ude");
+        assert!(attribution_found(&format!("Co-Authored-By:\t{name}")));
+    }
+
+    #[test]
+    fn an_added_line_that_starts_with_two_plus_signs_is_scanned_inside_a_hunk() {
+        // The added text `++<token>` is `+++<token>` in the diff.
+        let diff = format!("--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+x\n+++{}\n", token());
+        assert_eq!(added_secret_labels(&diff), ["github-token"]);
+        let spaced = format!("--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+++ {}\n", token());
+        assert_eq!(added_secret_labels(&spaced), ["github-token"]);
+    }
+
+    #[test]
+    fn the_next_files_header_is_no_added_line() {
+        let diff = format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\ndiff --git a/g b/g\n--- a/g\n+++ b/{}\n@@ -0,0 +1 @@\n+y\n",
+            token()
+        );
+        assert!(added_secret_labels(&diff).is_empty());
+        // The same in a plain diff, with no `diff --git` line between the files.
+        let plain = format!(
+            "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\n--- a/g\n+++ b/{}\n@@ -0,0 +1 @@\n+y\n",
+            token()
+        );
+        assert!(added_secret_labels(&plain).is_empty());
+    }
+
+    #[test]
+    fn a_match_never_pairs_lines_of_two_files() {
+        let one_file = "--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+password\n+= realsecret1\n";
+        assert_eq!(added_secret_labels(one_file), ["credential-assignment"]);
+        let two_files = "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+password\n--- a/g\n+++ b/g\n@@ -0,0 +1 @@\n+= realsecret1\n";
+        assert!(added_secret_labels(two_files).is_empty());
     }
 }
