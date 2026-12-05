@@ -22,6 +22,48 @@ fn go_refuses_every_claude_spelling() {
 }
 
 #[test]
+fn go_refuses_a_name_that_could_hide_a_claude_model() {
+    for m in [
+        " claude-x",
+        "\tclaude-x",
+        "claude-x ",
+        "claude-x\n",
+        "",
+        "claude-sonnet-5-5/",
+        "x/ claude-haiku",
+        "x/claude-haiku\u{0}",
+        "x/claude haiku",
+        "x/claudé-haiku",
+    ] {
+        assert!(
+            matches!(check_pair(Go, m), Err(PairError::BadModel { .. })),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn console_refuses_a_bad_name_too() {
+    for m in ["", "claude-x ", " claude-x", "p/claude-x/", "claude-x\n"] {
+        assert!(
+            matches!(check_pair(Console, m), Err(PairError::BadModel { .. })),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn the_bad_model_message_quotes_the_name() {
+    let e = check_pair(Go, " claude-x").unwrap_err();
+    assert_eq!(e.to_string(), "the model name is not valid (\" claude-x\")");
+}
+
+#[test]
+fn a_colon_and_dots_are_allowed_in_a_name() {
+    assert!(check_pair(Go, "vendor/model:v1.2_x-3").is_ok());
+}
+
+#[test]
 fn console_refuses_a_non_claude_model() {
     assert!(matches!(
         check_pair(Console, "glm-5.3-flash"),

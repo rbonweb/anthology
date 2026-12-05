@@ -67,13 +67,87 @@ fn check_refuses_missing_and_wrong_mode() {
 }
 
 #[test]
-fn a_loose_key_folder_is_reported_not_refused() {
+fn a_loose_key_folder_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let (env, dir) = setup(home.path());
     put(&dir, "k.env", &format!("{VAR}={}\n", canary()), 0o600);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let info = check_key_file(&env, "k.env", VAR).unwrap();
-    assert!(!info.dir_mode_ok);
+    assert!(matches!(
+        check_key_file(&env, "k.env", VAR),
+        Err(KeyFileError::BadDirMode(0o755))
+    ));
+    assert!(matches!(
+        read_key(&env, "k.env", VAR),
+        Err(KeyFileError::BadDirMode(0o755))
+    ));
+    let msg = read_key(&env, "k.env", VAR).unwrap_err().to_string();
+    assert!(msg.contains("755") && !msg.contains("canary"));
+}
+
+#[test]
+fn a_missing_key_folder_is_missing() {
+    let home = tempfile::tempdir().unwrap();
+    let env = env_for(home.path());
+    assert!(matches!(
+        check_key_file(&env, "k.env", VAR),
+        Err(KeyFileError::Missing)
+    ));
+    fs::create_dir(home.path().join(".config")).unwrap();
+    assert!(matches!(
+        read_key(&env, "k.env", VAR),
+        Err(KeyFileError::Missing)
+    ));
+}
+
+#[test]
+fn a_linked_key_folder_or_parent_is_refused() {
+    // The key folder is a link to a good folder.
+    let home = tempfile::tempdir().unwrap();
+    let real = tempfile::tempdir().unwrap();
+    put(
+        real.path(),
+        "k.env",
+        &format!("{VAR}={}\n", canary()),
+        0o600,
+    );
+    fs::set_permissions(real.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(home.path().join(".config")).unwrap();
+    symlink(real.path(), key_dir(&env_for(home.path()))).unwrap();
+    let env = env_for(home.path());
+    assert!(matches!(
+        check_key_file(&env, "k.env", VAR),
+        Err(KeyFileError::Link)
+    ));
+    assert!(matches!(
+        read_key(&env, "k.env", VAR),
+        Err(KeyFileError::Link)
+    ));
+
+    // A folder above it is a link.
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let env = env_for(home.path());
+    let inner = other.path().join("anthology-helper");
+    fs::create_dir(&inner).unwrap();
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    put(&inner, "k.env", &format!("{VAR}={}\n", canary()), 0o600);
+    symlink(other.path(), home.path().join(".config")).unwrap();
+    assert!(matches!(
+        check_key_file(&env, "k.env", VAR),
+        Err(KeyFileError::Link)
+    ));
+}
+
+#[test]
+fn a_home_folder_reached_through_a_link_is_allowed() {
+    let real = tempfile::tempdir().unwrap();
+    let (_, dir) = setup(real.path());
+    put(&dir, "k.env", &format!("{VAR}={}\n", canary()), 0o600);
+    let via = tempfile::tempdir().unwrap();
+    let link = via.path().join("home");
+    symlink(real.path(), &link).unwrap();
+    let info = check_key_file(&env_for(&link), "k.env", VAR).unwrap();
+    assert!(info.dir_mode_ok);
 }
 
 #[test]
@@ -83,15 +157,18 @@ fn a_link_or_a_folder_is_not_a_key_file() {
     put(&dir, "real.env", &format!("{VAR}={}\n", canary()), 0o600);
     symlink(dir.join("real.env"), dir.join("link.env")).unwrap();
     fs::create_dir(dir.join("d.env")).unwrap();
-    for name in ["link.env", "d.env"] {
-        assert!(
-            matches!(
-                check_key_file(&env, name, VAR),
-                Err(KeyFileError::NotRegular)
-            ),
-            "{name}"
-        );
-    }
+    assert!(matches!(
+        check_key_file(&env, "link.env", VAR),
+        Err(KeyFileError::Link)
+    ));
+    assert!(matches!(
+        read_key(&env, "link.env", VAR),
+        Err(KeyFileError::Link)
+    ));
+    assert!(matches!(
+        check_key_file(&env, "d.env", VAR),
+        Err(KeyFileError::NotRegular)
+    ));
 }
 
 #[test]
