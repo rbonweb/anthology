@@ -26,7 +26,9 @@ pub mod verify_cmd;
 
 fn is_atl_binary(binary: &str) -> bool {
     let binary_name = binary.rsplit(['/', '\\']).next().unwrap_or(binary);
-    matches!(binary_name, "atl" | "atl.exe")
+    binary_name == "atl"
+        || binary_name.eq_ignore_ascii_case("atl.exe")
+        || (cfg!(windows) && binary_name.eq_ignore_ascii_case("atl"))
 }
 
 fn is_atl_hook_command(command: &str, agent: &str) -> bool {
@@ -108,6 +110,35 @@ mod tests {
         assert!(is_claude_hook_command(
             "/Users/jane/My\\ Apps/atl hook claude"
         ));
+    }
+
+    #[test]
+    fn claude_hook_command_matches_case_insensitive_windows_binary() {
+        for command in [
+            r#""C:\tools\ATL.EXE" hook claude"#,
+            "C:/tools/ATL.EXE hook claude",
+            "C:/tools/ATL.exe hook claude",
+            "C:/tools/Atl.exe hook claude",
+            "C:/tools/atl.EXE hook claude",
+            "C:/tools/atl.exe hook claude",
+            "ATL.EXE hook claude",
+        ] {
+            assert!(is_claude_hook_command(command), "{command}");
+        }
+        // Invariant: hook verb and agent name stay strictly case-sensitive
+        assert!(!is_claude_hook_command("C:/tools/ATL.EXE HOOK claude"));
+        assert!(!is_claude_hook_command("C:/tools/ATL.EXE hook CLAUDE"));
+        assert!(!is_claude_hook_command("C:/tools/ATL.EXE hook cursor"));
+        assert!(!is_claude_hook_command("C:/tools/not-atl.exe hook claude"));
+    }
+
+    /// `ATL` and `Atl` without `.exe` match only on Windows builds; elsewhere
+    /// they may name another binary and stay rejected.
+    #[test]
+    fn claude_hook_command_folds_bare_atl_stem_only_on_windows() {
+        for command in ["C:/tools/Atl hook claude", "ATL hook claude"] {
+            assert_eq!(is_claude_hook_command(command), cfg!(windows), "{command}");
+        }
     }
 
     #[test]

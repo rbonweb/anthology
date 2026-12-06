@@ -1076,6 +1076,15 @@ pub const RULES: &[AtlRule] = &[
         ..AtlRule::DEFAULT
     },
     AtlRule {
+        pattern: r"^nix(?:\s+--?[^\s-]\S*)*\s+search(?:\s|$|[;|&()<>])",
+        atl_cmd: "atl nix",
+        rewrite_prefixes: &["nix"],
+        category: "Infra",
+        savings_pct: 70.0,
+        subcmd_savings: &[("search", 90.0)],
+        ..AtlRule::DEFAULT
+    },
+    AtlRule {
         pattern: r"^tofu\s+(fmt|init|plan|validate)(\s|$)",
         atl_cmd: "atl tofu",
         pipeline_safety: PipelineSafety::ProducerOnly,

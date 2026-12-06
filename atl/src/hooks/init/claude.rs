@@ -82,7 +82,10 @@ fn patch_claude_md(path: &Path, ctx: InitContext) -> Result<bool> {
         }
     }
 
-    // Check if @ATL.md already present
+    // Check if @ATL.md already present. A substring, not the whole-line check
+    // AGENTS.md uses: Claude Code also imports an @ATL.md inside a sentence or
+    // a list item. The substring also accepts forms Claude skips, such as
+    // `Read @ATL.md.` or inline code.
     if content.contains(ATL_MD_REF) {
         if verbose > 0 {
             eprintln!("@ATL.md reference already present in CLAUDE.md");
@@ -1032,6 +1035,21 @@ fn binary_hook_registered(claude_dir: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::core::test_isolation;
+
+    #[test]
+    fn test_patch_claude_md_keeps_an_import_in_a_list_item() {
+        // Claude Code imports `- @ATL.md`; a second reference line is not needed.
+        let temp = test_isolation::tempdir();
+        let claude_md = temp.path().join(CLAUDE_MD);
+        fs::write(&claude_md, "# Mine\n\n- @ATL.md\n").expect("write CLAUDE.md");
+
+        patch_claude_md(&claude_md, InitContext::default()).expect("patch CLAUDE.md");
+
+        assert_eq!(
+            fs::read_to_string(&claude_md).expect("read CLAUDE.md"),
+            "# Mine\n\n- @ATL.md\n"
+        );
+    }
 
     #[test]
     fn test_hook_already_present_exact_match() {
@@ -2380,6 +2398,37 @@ mod tests {
         .expect("write settings");
 
         assert!(binary_hook_registered(tmp.path()));
+    }
+
+    /// `C:/tools/ATL.EXE hook claude` runs atl: the status probe behind
+    /// `atl gain` sees it, `atl init -g` adds no second entry next to it, and
+    /// uninstall removes it (#4898).
+    #[test]
+    fn test_upper_case_atl_exe_hook_is_atls_own() {
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{ "type": "command", "command": "C:/tools/ATL.EXE hook claude" }]
+                }]
+            }
+        });
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::write(tmp.path().join(SETTINGS_JSON), settings.to_string()).expect("write settings");
+        assert!(binary_hook_registered(tmp.path()));
+
+        let mut root = settings;
+        assert!(hook_already_present(
+            &root,
+            PRE_TOOL_USE_KEY,
+            CLAUDE_HOOK_COMMAND
+        ));
+        assert!(remove_hook_from_json(&mut root));
+        assert!(!hook_already_present(
+            &root,
+            PRE_TOOL_USE_KEY,
+            CLAUDE_HOOK_COMMAND
+        ));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // ATL Pi extension — rewrites bash commands to use atl for token savings.
 // Shared with Oh My Pi (OMP) — OMP loads this same file via its legacy-pi-compat layer.
-// Requires: atl >= 0.23.0 in PATH.
+// Requires: atl >= 0.25.0 in PATH.
 //
 // This is a thin delegating extension: all rewrite logic lives in `atl rewrite`,
 // which is the single source of truth (src/discover/registry.rs).
@@ -18,7 +18,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 
 const REWRITE_TIMEOUT_MS = 2_000
-const MIN_SUPPORTED_ATL_MINOR = 23
+const MIN_SUPPORTED_ATL_MINOR = 25
 
 // Local reimplementation of the package's `isToolCallEventType("bash", event)` type
 // guard. That helper is a value export, so importing it pulls in the whole
@@ -43,7 +43,7 @@ async function rewriteCommand(
   cmd: string,
   signal?: AbortSignal
 ): Promise<string | null> {
-  const result = await pi.exec("atl", ["rewrite", cmd], {
+  const result = await pi.exec("atl", ["rewrite", "--", cmd], {
     timeout: REWRITE_TIMEOUT_MS,
     signal,
   })
@@ -102,13 +102,13 @@ export default async function (pi: ExtensionAPI) {
     return
   }
 
-  // Warn and bail if atl predates 0.23.0 (when `atl rewrite` was introduced).
+  // Warn and bail if atl predates 0.25.0 (when `atl rewrite` was introduced).
   const parsed = parseSemver(ver.stdout.replace(/^atl\s+/, ""))
   if (parsed) {
     const [major, minor] = parsed
     if (major === 0 && minor < MIN_SUPPORTED_ATL_MINOR) {
-      reportAtlUnavailable(`atl ${parsed.join(".")} is too old (need >= 0.23.0)`)
-      console.warn(`[atl] atl ${ver.stdout.trim()} is too old (need >= 0.23.0) — extension disabled`)
+      reportAtlUnavailable(`atl ${parsed.join(".")} is too old (need >= 0.25.0)`)
+      console.warn(`[atl] atl ${ver.stdout.trim()} is too old (need >= 0.25.0) — extension disabled`)
       return
     }
   }

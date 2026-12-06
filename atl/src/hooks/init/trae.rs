@@ -386,6 +386,10 @@ mod tests {
     #[test]
     fn trae_hook_command_matches_windows_atl_and_rejects_other_commands() {
         assert!(is_trae_hook_command("atl.exe hook trae"));
+        // Windows file names are case-insensitive: `ATL.EXE` is `atl.exe`.
+        assert!(is_trae_hook_command(
+            r#""C:\Program Files\ATL.EXE" hook trae"#
+        ));
         assert!(is_trae_hook_command(
             r#""C:\Program Files\atl.exe" hook trae"#
         ));

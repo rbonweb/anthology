@@ -82,7 +82,7 @@ function tryRewrite(
     env: { ...process.env, ATL_REWRITE_HOST },
   };
   try {
-    const result = execFileSync("atl", ["rewrite", command], options)
+    const result = execFileSync("atl", ["rewrite", "--", command], options)
       .toString()
       .trim();
     // Exit 0 — no rule matched (or an explicit allow): rewrite and apply.

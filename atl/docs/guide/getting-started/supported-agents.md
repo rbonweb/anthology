@@ -18,7 +18,7 @@ All rewrite logic lives in the ATL binary (`atl rewrite`). Agent hooks are thin 
 ```
 Agent runs "cargo test"
   -> Hook intercepts (PreToolUse / plugin event)
-  -> Calls atl rewrite "cargo test"
+  -> Calls atl rewrite -- "cargo test"
   -> Returns "atl cargo test"
   -> Agent executes filtered command
   -> LLM reads the condensed output
