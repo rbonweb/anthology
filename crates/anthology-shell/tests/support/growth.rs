@@ -3,15 +3,28 @@
 
 use std::time::{Duration, Instant};
 
-/// The least a timing adds up to: a run shorter than this repeats, so a stall of a few milliseconds
-/// on a loaded runner cannot fail a test whose runs take microseconds.
-const BASELINE_FLOOR: Duration = Duration::from_millis(50);
+/// The least one timing adds up to: a run shorter than this repeats, so a stall of a few milliseconds
+/// cannot move the mean of a run that takes microseconds.
+const SAMPLE_FLOOR: Duration = Duration::from_millis(100);
 
-/// How many times the large size may be timed: a stall on a loaded runner hits one timing, a blow-up
-/// every one.
-const LARGE_ATTEMPTS: usize = 3;
+/// How many rounds (a small timing, then a large one, back to back) [`measure_growth`] takes at most.
+/// The verdict is the round in the middle.
+const ROUNDS: usize = 3;
 
-/// What [`measure_growth`] saw.
+/// A first round under this ratio ends the measurement: linear work costs 4 times as much, and a
+/// blow-up never comes near it.
+const CLEAR_RATIO: u32 = 6;
+
+/// How many times more the large run may cost than the small one: linear work costs 4 times as much and
+/// quadratic work 16 times, so the speed of the machine cancels out and a blow-up does not.
+pub const LINEAR_LIMIT: u32 = 10;
+
+/// The limit for an input whose size is capped by the code (a chain of at most 64 wrappers, say) and
+/// whose cost may be a polynomial of the size, a few microseconds of fixed work apart from it. It
+/// still tells such a cost from an exponential one, which is what a test of that kind guards.
+pub const CAPPED_LIMIT: u32 = 100;
+
+/// What [`measure_growth`] saw, in the round in the middle.
 pub struct Growth {
     /// The size of the small run; the large one is four times it.
     pub n: usize,
@@ -19,68 +32,110 @@ pub struct Growth {
     pub small: Duration,
     /// How many small runs made up [`Growth::small`].
     pub runs: u32,
-    /// One large run, on average, in the fastest of the timings.
+    /// One large run, on average.
     pub large: Duration,
+    /// How many rounds were taken.
+    pub rounds: usize,
+    /// How many times more the large run may cost.
+    pub limit: u32,
 }
 
 impl Growth {
-    /// The large run cost 10 times the small one or more. Linear work costs 4 times as much and
-    /// quadratic work 16 times, so the speed of the machine cancels out and a blow-up does not.
+    fn ratio(&self) -> f64 {
+        self.large.as_secs_f64() / self.small.as_secs_f64()
+    }
+
+    /// The large run cost [`Growth::limit`] times the small one or more.
     pub fn is_slow(&self) -> bool {
-        self.large >= 10 * self.small
+        self.large >= self.limit * self.small
     }
 
     /// The numbers, for a failure message.
     pub fn describe(&self) -> String {
         format!(
-            "size {} took {:?} (a run, of {}), size {} took {:?}; more than 10 times",
+            "size {} took {:?} (a run, of {}), size {} took {:?}; more than {} times (the middle of {} rounds)",
             self.n,
             self.small,
             self.runs,
             4 * self.n,
-            self.large
+            self.large,
+            self.limit,
+            self.rounds
         )
     }
 }
 
 /// One run of `input`, on average, and how many runs that was: it repeats until the repeats add up
-/// to [`BASELINE_FLOOR`].
+/// to [`SAMPLE_FLOOR`].
 fn mean_run<T>(input: &T, run: &impl Fn(&T)) -> (Duration, u32) {
     let began = Instant::now();
     let mut runs = 0u32;
-    while runs == 0 || began.elapsed() < BASELINE_FLOOR {
+    while runs == 0 || began.elapsed() < SAMPLE_FLOOR {
         run(input);
         runs += 1;
     }
     (began.elapsed() / runs, runs)
 }
 
-/// Times the work of size `n` and of size `4 * n`. An absolute bound fails on a slower runner and lets
-/// a regression through when it has room for it; this bounds how much the cost grows instead
-/// (`assert_grows_slowly` in `crates/anthology-guard/tests/support/gd.rs` does the same). `make` builds
-/// the input of a size (it is not timed) and `run` is what is timed. Each size repeats until the
-/// repeats add up to [`BASELINE_FLOOR`], so noise on a run of a few milliseconds cannot fail the test;
-/// the large size is timed up to [`LARGE_ATTEMPTS`] times and stops at the first timing that is not slow.
+/// Times the work of size `n` and of size `4 * n`, and [`Growth::is_slow`] says whether the cost grew
+/// [`LINEAR_LIMIT`] times or more. An absolute bound fails on a slower runner and lets a regression
+/// through when it has room for it; this bounds how much the cost grows instead (`assert_grows_slowly`
+/// in `crates/anthology-guard/tests/support/gd.rs` does the same). `make` builds the input of a size (it
+/// is not timed) and `run` is what is timed.
+///
+/// Noise is what fails such a test, not the code: other tests in the same binary start and stop on the
+/// other threads, and a shared runner changes speed. So each timing repeats until it adds up to
+/// [`SAMPLE_FLOOR`], and the small and the large timing run back to back, so both see the same machine.
+/// A first round under [`CLEAR_RATIO`] is enough; otherwise two more rounds follow and the middle one
+/// decides, so one round that met a burst of noise is outvoted.
 pub fn measure_growth<T>(n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T)) -> Growth {
-    let (small, runs) = mean_run(&make(n), &run);
-    let large_input = make(4 * n);
-    let mut growth = Growth {
-        n,
-        small,
-        runs,
-        large: Duration::MAX,
-    };
-    for _ in 0..LARGE_ATTEMPTS {
-        growth.large = growth.large.min(mean_run(&large_input, &run).0);
-        if !growth.is_slow() {
+    measure_growth_within(n, LINEAR_LIMIT, make, run)
+}
+
+/// [`measure_growth`] with the limit of the test: [`LINEAR_LIMIT`] or [`CAPPED_LIMIT`].
+pub fn measure_growth_within<T>(
+    n: usize,
+    limit: u32,
+    make: impl Fn(usize) -> T,
+    run: impl Fn(&T),
+) -> Growth {
+    let (small_input, large_input) = (make(n), make(4 * n));
+    let mut rounds = Vec::new();
+    while rounds.len() < ROUNDS {
+        let (small, runs) = mean_run(&small_input, &run);
+        let (large, _) = mean_run(&large_input, &run);
+        rounds.push(Growth {
+            n,
+            small,
+            runs,
+            large,
+            rounds: 0,
+            limit,
+        });
+        if rounds.len() == 1 && rounds[0].large < CLEAR_RATIO * rounds[0].small {
             break;
         }
     }
-    growth
+    rounds.sort_by(|a, b| a.ratio().total_cmp(&b.ratio()));
+    let taken = rounds.len();
+    let mut middle = rounds.swap_remove(taken / 2);
+    middle.rounds = taken;
+    middle
 }
 
-/// [`measure_growth`], failing the test when the cost grew 10 times or more.
+/// [`measure_growth`], failing the test when the cost grew [`LINEAR_LIMIT`] times or more.
 pub fn assert_grows_slowly<T>(what: &str, n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T)) {
-    let growth = measure_growth(n, make, run);
+    assert_grows_within(what, n, LINEAR_LIMIT, make, run);
+}
+
+/// [`measure_growth_within`], failing the test when the cost grew `limit` times or more.
+pub fn assert_grows_within<T>(
+    what: &str,
+    n: usize,
+    limit: u32,
+    make: impl Fn(usize) -> T,
+    run: impl Fn(&T),
+) {
+    let growth = measure_growth_within(n, limit, make, run);
     assert!(!growth.is_slow(), "{what}: {}", growth.describe());
 }

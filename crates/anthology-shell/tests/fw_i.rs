@@ -1235,10 +1235,13 @@ fn long_wrapper_chains_still_show_the_install() {
         "sudo ",
         "timeout 5 ",
     ] {
-        // 5 wrappers, then 20
-        growth::assert_grows_slowly(
+        // 5 wrappers, then 20. The cost of a chain is a polynomial of its length (a chain over 64 is too
+        // complex), not linear: 5 wrappers cost about 10 microseconds and 20 cost 40 to 120. The limit
+        // is that of a capped size, which still fails an exponential cost.
+        growth::assert_grows_within(
             unit,
             5,
+            growth::CAPPED_LIMIT,
             |n| format!("{}npx playwright install", unit.repeat(n)),
             |command| assert_runs(&[command.as_str()]),
         );

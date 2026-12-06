@@ -3692,13 +3692,15 @@ fn resolve_holders(
     let mark = stand_in(tokens);
     let mut words: Option<Vec<String>> = None;
     let mut open: Vec<&Holder> = holders.iter().filter(|h| h.subst).collect();
+    // the word positions of `open`, so each probe word is looked up once, not found by a scan of `open`
+    let mut open_at: HashSet<usize> = open.iter().map(|h| h.index).collect();
     while !open.is_empty() {
         let current = words.as_deref().unwrap_or(tokens);
         let probe: Vec<String> = current
             .iter()
             .enumerate()
             .map(|(k, w)| {
-                if open.iter().any(|h| h.index == k) && !is_assignment(w) {
+                if open_at.contains(&k) && !is_assignment(w) {
                     format!("{mark}{k}")
                 } else {
                     w.clone()
@@ -3714,6 +3716,9 @@ fn resolve_holders(
         let Some(k) = at else { break };
         let pos = open.iter().position(|h| h.index == k).ok_or(TooComplex)?;
         let holder = open.swap_remove(pos);
+        if !open.iter().any(|h| h.index == k) {
+            open_at.remove(&k);
+        }
         let Some(program) = lookup_program(&holder.body).filter(|_| holder.sole) else {
             *program_unknown = true;
             return Err(TooComplex);

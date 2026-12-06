@@ -1025,6 +1025,22 @@ fn quadratic_option_rescans_stop_at_the_budget() {
 }
 
 #[test]
+fn many_substitutions_in_one_command_cost_linear_time() {
+    // `resolve_holders` looked each probe word up in the list of substitutions: words times substitutions
+    // (25 KB took 5 ms, 100 KB took 99 ms)
+    for unit in ["$( ) ", "$( ${ ) ", "a$(x)b "] {
+        assert_grows_slowly(
+            unit,
+            5000,
+            |n| unit.repeat(n),
+            |command| {
+                analyze(command, HOME);
+            },
+        );
+    }
+}
+
+#[test]
 fn peeling_64_prefixes_does_not_copy_the_words_each_time() {
     let peeled_command = format!("{}ls{}", "sudo ".repeat(64), " a".repeat(200_000));
     let plain_command = format!("ls{}", " a".repeat(200_000));
