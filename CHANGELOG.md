@@ -860,6 +860,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.26] - 2026-12-06
+
+- The guardrails plugin now pins anthology-bin 0.2.20; no change to the guard's behavior.
+
 ### [0.2.25] - 2026-12-06
 
 - Add: the guard refuses any read of ~/.config/anthology-helper/, where the helper's OpenCode key lives (rule G7).
