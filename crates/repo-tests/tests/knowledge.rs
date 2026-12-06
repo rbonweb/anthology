@@ -701,11 +701,11 @@ mod caveman_test {
                 str_of(get(&e, "ref")),
                 str_of(get(&e, "license"))
             ),
-            ("skills/caveman", "v4.1.0", "Apache-2.0")
+            ("skills/caveman", "v5.1.0", "Apache-2.0")
         );
         assert_eq!(
             str_of(get(&e, "commit")),
-            "1e91f1306d602d4ca23618701b1185575ae1869b"
+            "35c0b3066f039a5e49f07faec2585270da15e37f"
         );
     }
 }

@@ -243,7 +243,7 @@ Pins were resolved read-only with `gh api` and `git ls-remote`. SPDX ids come fr
 | `vercel-labs/agent-skills` | `skills/web-design-guidelines/` | `1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62` (`main` head) | MIT (stated in README; the repo has no LICENSE file) |
 | `leonxlnx/taste-skill` | design-taste-frontend | tag `v2.5.1` = `f6b76575f949707b4e3c37cd86cb44b0b98643e8` | MIT |
 | `multica-ai/andrej-karpathy-skills` | `skills/karpathy-guidelines/` | `2c606141936f1eeef17fa3043a72095b4765b9c2` (`main` head, pinned 2026-11-21) | MIT (declared in README, SKILL.md frontmatter and plugin.json, author forrestchang; the repo has no LICENSE file) |
-| `juliusbrussee/caveman` | `skills/caveman/` | tag `v4.1.0` = `1e91f1306d602d4ca23618701b1185575ae1869b` | Apache-2.0 |
+| `juliusbrussee/caveman` | `skills/caveman/` | tag `v5.1.0` = `35c0b3066f039a5e49f07faec2585270da15e37f` | Apache-2.0 |
 | `cuellarfr/design-skills` | whole repo | `7e25e66e87f64f9d3dea22198f9e29937e7c48f5` (`main` head = 1.0.0; no tags) | MIT |
 | ui-taste (uizze.sh) | `/.well-known/skills/ui-taste/` | `CHECKSUMS.sha256` sha256 `405765de761bfaeed98407e75bb6fe67cf9b6f0179562453554f2e9ddacd1612` (25 entries, manifest version `uizze-design-v14`) | Apache-2.0 (shipped LICENSE, matching its checksum line) |
 | `rbonweb/rtk` (fork) | whole repo | `develop` = `9b790c414de16f5fb688126b3945c73aa0e0218e` | Apache-2.0 |
