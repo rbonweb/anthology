@@ -11,8 +11,9 @@ Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/code-review-checklist/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/karpathy-guidelines/SKILL.md`
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/tech-debt/SKILL.md`, only for a branch or release review or when asked about debt.
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/deploy-checklist/SKILL.md`, only for a release or when the change touches deploy, CI, migrations or config.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/tech-debt/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/code-review-and-quality/SKILL.md`, only for a branch or release review or when asked about debt.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/deploy-checklist/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/shipping-and-launch/SKILL.md`, only for a release or when the change touches deploy, CI, migrations or config.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/security-and-hardening/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/performance-optimization/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/observability-and-instrumentation/SKILL.md`, only when the change touches input, auth, secrets, dependencies or uploads (security), hot paths or queries (performance), or logging, metrics or alerts (observability).
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/brand-review/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/copy-editing/SKILL.md`, only for a marketing deliverable (page copy, email, social post, ad, launch or press text, blog post).
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`.
 Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.

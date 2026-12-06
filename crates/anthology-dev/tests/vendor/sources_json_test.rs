@@ -66,6 +66,13 @@ fn test_real_sources_validate() {
         "blog-write",
         "blog-factcheck",
         "blog-cluster",
+        "security-and-hardening",
+        "code-review-and-quality",
+        "performance-optimization",
+        "documentation-and-adrs",
+        "api-and-interface-design",
+        "observability-and-instrumentation",
+        "shipping-and-launch",
         "atl",
     ]
     .iter()
@@ -171,6 +178,46 @@ fn test_the_22_knowledge_entries() {
         commits("uxkin-agent", "ref"),
         BTreeSet::from(["website-design".to_string()])
     );
+}
+
+#[test]
+fn test_the_seven_agent_skills_entries_share_one_pinned_commit() {
+    let p = pins();
+    for name in [
+        "security-and-hardening",
+        "code-review-and-quality",
+        "performance-optimization",
+        "documentation-and-adrs",
+        "api-and-interface-design",
+        "observability-and-instrumentation",
+        "shipping-and-launch",
+    ] {
+        let e = get(&p, name);
+        assert_eq!(
+            field(e, "repo"),
+            Some("https://github.com/addyosmani/agent-skills"),
+            "{name}"
+        );
+        assert_eq!(
+            field(e, "path"),
+            Some(format!("skills/{name}").as_str()),
+            "{name}"
+        );
+        assert_eq!(field(e, "ref"), Some("0.6.19"), "{name}");
+        assert_eq!(
+            field(e, "commit"),
+            Some("57d90c8b288b6d87787e6451f24af6e095ef4488"),
+            "{name}"
+        );
+        assert_eq!(field(e, "license"), Some("MIT"), "{name}");
+        assert_eq!(field(e, "license_file"), Some("LICENSE"), "{name}");
+        assert_eq!(
+            field(e, "target"),
+            Some(format!("plugins/anthology/knowledge/{name}").as_str()),
+            "{name}"
+        );
+        assert_eq!(vendor::source_slug(e), "addyosmani-agent-skills", "{name}");
+    }
 }
 
 #[test]

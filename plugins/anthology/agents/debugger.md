@@ -12,6 +12,7 @@ skills:
 Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/karpathy-guidelines/SKILL.md`
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/performance-optimization/SKILL.md`, only for a slowness, load or memory bug.
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`.
 Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.
 

@@ -13,6 +13,7 @@ memory: project
 Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/documentation/SKILL.md`
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/documentation-and-adrs/SKILL.md`, only for an ADR, a docs-drift check or a comment policy.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/humanizer/SKILL.md`, only when you wrote or changed prose: read it before you commit, for the rewrite pass in Do.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/ux-writing/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/ux-microcopy/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/dashboard-copy/SKILL.md`, only for a UX-writing job (UI strings, errors, empty states, data labels).
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`.
