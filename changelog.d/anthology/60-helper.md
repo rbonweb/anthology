@@ -1,6 +1,0 @@
-- Add: the `helper` switch in `.claude/anthology.json`, which lets Anthology hand some work to a model on your own provider account. It counts only in an approved repo.
-- Add: `anthology helper run|connections|setup|report`, the commands that run helper jobs, check provider connections, preview and apply the helper setup, and report on helper use.
-- Add: a helper step in `/anthology:setup`. It shows the key file, connections, roles and quota choice, checks them with `--check`, and applies only after one confirmation. It never reads or prints a key value, and it is skipped when the installed anthology-guardrails is 0.2.24 or older.
-- Add: `/anthology:setup remove` now also deletes the helper's data folder (`helper_data` in the preview and the result). Your key file is never touched.
-- Add: a session-start line that says when the helper is on.
-- Add: a docs page for the helper engine.

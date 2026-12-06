@@ -1,1 +1,0 @@
-- Add: the internal `anthology-helper` library, the building blocks for the helper engine (config, pairing rule, key folder checks, scope checks, local stores and the tool filter). The `anthology helper` commands below are built on it.
