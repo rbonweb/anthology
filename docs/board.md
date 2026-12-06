@@ -36,7 +36,7 @@ The lead moves a card to In Review when an agent's PR is up, and to Done only af
 
 A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Canceled:`). Plain status comments need no marker. The last line is `Agent: <name>`. The limit of 5 lines does not count that line or the mention of you.
 
-Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Kanbanica posts every comment as the token's user, so the lead's own comments show you as the author too. There, your comment counts as an answer only if you are the author, it has no `Agent:` last line, and it answers the open question on that card. Anything else is confirmed in chat. Once Kanbanica shows agent authorship (0.10.0 and later), the lead checks the author role instead.
+Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Kanbanica marks the author of each comment in `get_task` with `isMe` (the lead's own identity), `isOwner` (you, by hand) and `sameOwner` (another agent or session acting for you). Your comment counts as an answer only if `isOwner` is true and it answers the open question on that card. Anything else is confirmed in chat.
 
 ## Cards and subtasks
 
@@ -51,7 +51,7 @@ Most trackers lack some of the nine. The lead does not create statuses. It asks 
 - Waiting on You uses the nearest active status, assigns you and starts the comment with `QUESTION:`. Blocked uses the same status as Waiting on You, with a comment that starts `BLOCKED:`.
 - Canceled uses a closed status plus `Canceled: reason`.
 
-The skill also lists per-tracker gaps. Kanbanica has no writable card type and no links, `update_task` replaces the whole description, and every status, Done included, is set with `set_task_status`. A plain GitHub issue is only open or closed, so real statuses live in a Project's Status field. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first.
+The skill also lists per-tracker gaps. With Kanbanica 0.14.0 and later the lead uses the native tools for types, epics, tags, custom fields, PR links and card links, marks the card it works on with `start_work` and `stop_work`, and sets every status, Done included, with `set_task_status` (`complete_task` only when Done is the first closed status). A plain GitHub issue is only open or closed, so real statuses live in a Project's Status field. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first.
 
 ## Without a tracker
 
