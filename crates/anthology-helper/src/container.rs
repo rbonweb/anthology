@@ -4,7 +4,7 @@
 //! same options as the `run-tests` wrapper in the run folder. [`DockerTests`] stops a run that
 //! prints nothing for the stall time, and a job whose tests hang ends as failed instead of never.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -36,9 +36,9 @@ pub struct TestSpec {
 
 /// How a test run ended. `tail` holds the last [`TAIL_CHARS`] characters of its output.
 ///
-/// `refused` is set when the runner would not start the tests (see [`check_inputs`] and
-/// [`container_gid`]): no test ran, so none failed, and `tail` holds the refusal text, which starts
-/// with `refused: `. Trying again cannot change that.
+/// `refused` is set when the tests did not start: the runner refused them (see [`check_inputs`] and
+/// [`container_gid`]), or the folder or Docker was not there. No test ran, so none failed, and a
+/// retry would end the same way. `tail` then holds the reason: a refusal starts with `refused: `.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestOutcome {
     pub passed: bool,
@@ -49,6 +49,12 @@ pub struct TestOutcome {
 
 /// Runs a job's tests in `folder`. A run that prints nothing for `stall` is stopped.
 pub trait TestRunner {
+    /// The owner and groups of `folder`, which its container's `--user` comes from. The job runner
+    /// asks before any worker starts, for the `run-tests` wrapper it writes.
+    fn ids(&self, folder: &Path) -> io::Result<Ids> {
+        folder_ids(folder)
+    }
+
     fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome;
 
     /// [`run`](TestRunner::run), and a run is stopped (its container removed) soon after `cancel`
@@ -160,14 +166,46 @@ pub fn container_gid(folder_gid: u32, user_gid: u32) -> Result<u32, String> {
     }
 }
 
-/// The real Docker. `env` is the whole environment `docker` gets.
+/// The owner and group of a job folder, and the group the user runs with: what the container's
+/// `--user` is made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    pub uid: u32,
+    pub gid: u32,
+    pub user_gid: u32,
+}
+
+impl Ids {
+    /// The `uid` and group the container runs with (see [`container_gid`]).
+    pub fn container(&self) -> Result<(u32, u32), String> {
+        container_gid(self.gid, self.user_gid).map(|gid| (self.uid, gid))
+    }
+}
+
+/// The [`Ids`] of the real folder `folder`, and the process's own group.
+pub fn folder_ids(folder: &Path) -> io::Result<Ids> {
+    let meta = folder.metadata()?;
+    Ok(Ids {
+        uid: meta.uid(),
+        gid: meta.gid(),
+        user_gid: sys::getgid(),
+    })
+}
+
+/// The real Docker. `env` is the whole environment `docker` gets. `ids` says who owns a job folder
+/// ([`folder_ids`] outside tests).
 #[derive(Clone, Debug)]
 pub struct DockerTests {
     pub docker: PathBuf,
     pub env: Env,
+    pub ids: fn(&Path) -> io::Result<Ids>,
 }
 
 impl TestRunner for DockerTests {
+    fn ids(&self, folder: &Path) -> io::Result<Ids> {
+        (self.ids)(folder)
+    }
+
     fn run(&self, folder: &Path, spec: &TestSpec, stall: Duration) -> TestOutcome {
         self.run_for(folder, spec, stall, None, None)
     }
@@ -205,37 +243,33 @@ impl DockerTests {
         cancel: Option<&AtomicBool>,
         run_id: Option<&str>,
     ) -> TestOutcome {
-        let failed = |why: String| TestOutcome {
+        // Every way out before the tests run is a refusal: nothing was tested, so nothing failed,
+        // and a retry would end the same way.
+        let refused = |why: String| TestOutcome {
             passed: false,
             stalled: false,
-            refused: false,
-            tail: why,
-        };
-        let refused = |why: String| TestOutcome {
             refused: true,
-            ..failed(why)
+            tail: why,
         };
         // The folder as the wrapper takes it: the real path, owned by the user who runs the job.
         let Ok(folder) = folder.canonicalize() else {
-            return failed("the job folder is missing".to_string());
+            return refused("the job folder is missing".to_string());
         };
-        let Ok(meta) = folder.metadata() else {
-            return failed("the job folder cannot be read".to_string());
+        let Ok(ids) = (self.ids)(&folder) else {
+            return refused("the job folder cannot be read".to_string());
         };
-        let gid = match check_inputs(&folder, spec, meta.uid())
-            .and_then(|()| container_gid(meta.gid(), sys::getgid()))
-        {
-            Ok(gid) => gid,
+        let (uid, gid) = match check_inputs(&folder, spec, ids.uid).and_then(|()| ids.container()) {
+            Ok(user) => user,
             Err(why) => return refused(why),
         };
         let name = container_name();
-        let args = test_args(&folder, spec, meta.uid(), gid, &name, run_id);
+        let args = test_args(&folder, spec, uid, gid, &name, run_id);
 
         let Ok((mut reader, writer)) = std::io::pipe() else {
-            return failed("could not open a pipe for the test output".to_string());
+            return refused("could not open a pipe for the test output".to_string());
         };
         let Ok(second) = writer.try_clone() else {
-            return failed("could not open a pipe for the test output".to_string());
+            return refused("could not open a pipe for the test output".to_string());
         };
         let mut cmd = Command::new(&self.docker);
         cmd.args(&args)
@@ -251,7 +285,7 @@ impl DockerTests {
         drop(cmd);
         let mut child = match spawned {
             Ok(child) => child,
-            Err(e) => return failed(format!("could not start docker: {e}")),
+            Err(e) => return refused(format!("could not start docker: {e}")),
         };
 
         let (tx, rx) = mpsc::channel::<Vec<u8>>();

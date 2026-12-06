@@ -3,7 +3,7 @@
 //! - [`passwd_home`]: `getpwuid_r(getuid())`'s `pw_dir`, as `pwd.getpwuid(os.getuid()).pw_dir`.
 //! - [`user_home`]: `getpwnam_r(name)`'s `pw_dir`, as `pwd.getpwnam(name).pw_dir`.
 //! - [`local_date`]: `tzset` then `localtime_r`, as `datetime.date.fromtimestamp`.
-//! - [`getgid`]: `getgid`, the user's own primary group (the helper's test container uses it).
+//! - [`getgid`]: `getgid`, the process's real group id (the helper's test container uses it).
 //! - [`hostname`]: `gethostname`, as `socket.gethostname`.
 //! - [`uname`]: `uname`'s `sysname` and `machine`, as `platform.system()` and `machine()`.
 //! - [`fd_path`]: where an open file really is (`/proc/self/fd/<n>`, or macOS `F_GETPATH`).
@@ -122,7 +122,8 @@ pub fn local_date(t: i64) -> Option<(i32, u8, u8)> {
     ))
 }
 
-/// The real group id of the current process (`getgid(2)`), the user's own primary group.
+/// The real group id of the current process (`getgid(2)`). That is the login group unless the
+/// process was started with another one (`sg`, `newgrp`, a set-group-id program).
 pub fn getgid() -> u32 {
     // SAFETY: getgid has no preconditions and cannot fail.
     unsafe { libc::getgid() }

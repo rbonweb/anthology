@@ -474,7 +474,10 @@ fn the_add_on_rule_holds() {
 /// `setup apply --check` and `setup preview --check` ask the Console and nothing else: no `claude`
 /// starts, so no `~/.claude/projects/<folder key>/memory/` folder appears (a started `claude`, the
 /// fake one here, makes one in every working folder). Nothing listens on port 1, so each check
-/// reads as down, which is all this test needs.
+/// reads as down, which is all this test needs. It needs `ANTHOLOGY_HELPER_TEST_CONSOLE`, which only
+/// a debug build reads: a release build would send the key to the real console, so the test does
+/// not exist there.
+#[cfg(debug_assertions)]
 #[test]
 fn a_setup_check_starts_no_claude_and_leaves_no_project_folder() {
     let rig = Rig::new();
