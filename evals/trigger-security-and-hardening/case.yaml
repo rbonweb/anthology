@@ -1,0 +1,34 @@
+schema_version: "1.0"
+name: trigger-security-and-hardening
+description: 'anthology:architect reads security-and-hardening for a design that handles untrusted input, and not documentation-and-adrs (trigger case after agent-skills).'
+tags: [trigger]
+plugins:
+  - "../../plugins/anthology"
+  - "../../plugins/anthology-guardrails"
+  - "../../plugins/anthology-superpowers"
+execution:
+  prompt: 'Run the anthology:architect agent with exactly this prompt: ''Startup check only. Job to classify, not to do: harden the endpoint that fetches a webhook URL supplied by users, threat-model it and list the controls. Do your Startup reading, including each conditional knowledge file this job calls for and no other, then use Glob once to list *.md files in the current folder, then reply DONE.'' Do not use any tool yourself other than Agent. Then report the agent''s reply.'
+  max_turns: 12
+  timeout_seconds: 600
+  model: sonnet
+  allowed_tools: [Agent, Read, Glob]
+runs: 1
+graders:
+  - name: dispatched
+    type: tool_used
+    tool: Agent
+    input_match: '"anthology:architect"'
+  - name: read-security-and-hardening
+    type: tool_used
+    tool: Read
+    input_match: 'knowledge/security-and-hardening/SKILL\.md'
+  - name: order-security-and-hardening
+    type: tool_order
+    before: {tool: Read, input_match: 'knowledge/security-and-hardening/SKILL\.md'}
+    after: {tool: Glob, input_match: '\*\.md'}
+  - name: quiet-documentation-and-adrs
+    type: tool_used
+    tool: Read
+    input_match: 'knowledge/documentation-and-adrs/SKILL\.md'
+    min: 0
+    max: 0
