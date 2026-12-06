@@ -2,7 +2,8 @@
 //!
 //! Baseline gate for the behavior evals: record scores, then fail on a regression. Exit codes
 //! of `compare` (GC-5): 0 no regression, 1 regression, 2 invalid or partial result (or an
-//! invalid baseline), 3 baseline file missing. `record` exits 2 when it refuses the result.
+//! invalid baseline, or a run that only failed on an inference gateway outage), 3 baseline file
+//! missing. `record` exits 2 when it refuses the result.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -419,6 +420,52 @@ pub struct CompareOpts<'a> {
     pub summary: Option<&'a OsStr>,
 }
 
+/// What the inference gateway answers (HTTP 503) when it has no account to serve a run.
+const OUTAGE_TEXT: &str = "No available accounts";
+
+/// The cases whose failed runs all died on the gateway's 503 `No available accounts`
+/// (`cases[].arms.*[].error`): their low score says nothing about the plugins. A failed run is
+/// one with an error or `passed: false`; a case with any other failed run is not an outage.
+fn outage_cases(result: &Map) -> Vec<String> {
+    let Some(cases) = get(result, "cases").as_array() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for case in cases {
+        let Some(case) = case.as_object() else {
+            continue;
+        };
+        let (Some(name), Some(arms)) = (get(case, "name").as_str(), get(case, "arms").as_object())
+        else {
+            continue;
+        };
+        let (mut gateway, mut other) = (0, 0);
+        for run in arms
+            .iter()
+            .filter_map(|(_, runs)| runs.as_array())
+            .flatten()
+        {
+            let Some(run) = run.as_object() else {
+                continue;
+            };
+            let error = get(run, "error");
+            if truthy(error) {
+                if py_str(error).contains(OUTAGE_TEXT) {
+                    gateway += 1;
+                } else {
+                    other += 1;
+                }
+            } else if matches!(get(run, "passed"), Value::Bool(false)) {
+                other += 1;
+            }
+        }
+        if gateway > 0 && other == 0 {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
 /// `cmd_compare`: (exit code, stdout, stderr).
 fn cmd_compare(
     cwd: &Path,
@@ -444,6 +491,8 @@ fn cmd_compare(
     base.sort_by(|a, b| a.0.cmp(&b.0));
     let now_of = |name: &str| now.iter().find(|(n, _)| n == name).map(|&(_, s)| s);
 
+    let outage = outage_cases(&r);
+    let mut outaged: Vec<&str> = Vec::new();
     let mut rows: Vec<(String, Option<f64>, Option<f64>, &str)> = Vec::new();
     let mut regressions = 0;
     for (name, was) in &base {
@@ -454,8 +503,13 @@ fn cmd_compare(
                 regressions += 1;
             }
             Some(is_now) if is_now < *was - o.tolerance - EPSILON => {
-                rows.push((name.clone(), Some(*was), Some(is_now), "REGRESSION"));
-                regressions += 1;
+                if outage.contains(name) {
+                    rows.push((name.clone(), Some(*was), Some(is_now), "OUTAGE"));
+                    outaged.push(name);
+                } else {
+                    rows.push((name.clone(), Some(*was), Some(is_now), "REGRESSION"));
+                    regressions += 1;
+                }
             }
             Some(is_now) => rows.push((name.clone(), Some(*was), Some(is_now), "ok")),
         }
@@ -489,6 +543,14 @@ fn cmd_compare(
         base.len(),
         now.len()
     ));
+    if !outaged.is_empty() {
+        stdout.push_str(&format!(
+            "OUTAGE: the inference gateway answered 503 ({OUTAGE_TEXT}) on every failed run of {} \
+             case(s): {}. This is an outage, not a regression: run the evals again\n",
+            outaged.len(),
+            outaged.join(", ")
+        ));
+    }
 
     if let Some(summary) = o.summary.filter(|s| !s.is_empty()) {
         let mut lines = vec![
@@ -513,7 +575,15 @@ fn cmd_compare(
             .and_then(|mut f| f.write_all(text.as_bytes()))
             .map_err(|e| os_uncaught(e, summary))?;
     }
-    Ok((i32::from(regressions > 0), String::new()))
+    // A regression wins; an outage alone is an unusable run (2), never a pass.
+    let code = if regressions > 0 {
+        1
+    } else if outaged.is_empty() {
+        0
+    } else {
+        2
+    };
+    Ok((code, String::new()))
 }
 
 /// `main`'s `ArgumentParser` and its subparsers (`prog` is the script's name, as `sys.argv[0]`

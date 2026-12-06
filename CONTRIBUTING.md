@@ -249,13 +249,15 @@ The checks a case cannot express are smoke cases, run by `anthology-dev smoke` (
 Run everything from the repo root with `scripts/run-evals.sh`. It runs the evals, then the smoke cases, against a scratch copy of `plugins/` with a locally built `anthology` binary seeded in (`anthology-dev seed`). It builds that binary and `anthology-dev` with `cargo build --release --locked`, so a local run needs the Rust toolchain from `rust-toolchain.toml` on the host, unless `ANTHOLOGY_BIN` and `ANTHOLOGY_DEV` name binaries you built. Under the hood it calls one `claude plugin eval` with a fixed `--allow-tools` list:
 
 ```sh
-claude plugin eval . --trust-plugin --ablation none --no-publish --threshold 0 --runs 1 \
+claude plugin eval . --trust-plugin --ablation none --no-publish --threshold 0 \
   --max-cost-usd <ceiling> --json <result.json> --output-dir <dir> --allow-tools <grants>
 ```
 
+The script passes no run count, because one would override every case's own `runs`. Each `case.yaml` sets it: the four `guard-*` cases run three times (a single sample of them flaked), the rest once. A case's score is the mean over its runs, and the comparison with the baseline is exact, so one failed run in three scores 0.667 and reads as a regression against a baseline of 1.0.
+
 A tool that is not granted is withheld from the model. The grants are the few harmless commands the guard and atl cases need (listed in the script), so a broken guard still cannot download anything; the guard and atl cases only work through the script, so don't run the bare command and read its failures as regressions. `--case GLOB` and `--tag TAG` run part of the suite (the comparison then tolerates missing cases, the smokes are skipped and `--record` is refused); `--no-smoke` skips the smokes. Results go to `evals/results/<UTC timestamp>/`.
 
-The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $20 for all smokes together (`--smoke-total-budget-usd`). When the evals hit their ceiling the run is partial, and the comparison fails it with exit code 2, so raise the ceiling deliberately. The exit codes are the comparison's when it is not 0 (1 regression, 2 invalid or partial result, 3 no baseline), else 4 when a smoke failed, else 0. A smoke that skips because there are no credentials is not a failure.
+The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $20 for all smokes together (`--smoke-total-budget-usd`). When the evals hit their ceiling the run is partial, and the comparison fails it with exit code 2, so raise the ceiling deliberately. The exit codes are the comparison's when it is not 0 (1 regression, 2 invalid or partial result, or an outage (below), 3 no baseline), else 4 when a smoke failed, else 0. A smoke that skips because there are no credentials is not a failure.
 
 **The baseline** is `evals/baseline.json`, the per-case scores of a full, non-partial run. The committed one is recorded from the CI run, so that the baseline and every later comparison come from the same environment: dispatch `evals.yml` once with no baseline committed, download its `evals-results` artifact and commit `candidate-baseline.json` as `evals/baseline.json` with the `candidate` key removed. `scripts/run-evals.sh --record` writes a baseline from a local full run, for experiments.
 
@@ -263,6 +265,7 @@ The cost ceiling defaults to $20 for the evals (`--max-cost-usd`) plus $20 for a
 
 - a baseline case scores below its baseline score;
 - a baseline case is missing from the run;
+- a baseline case scores below its baseline score and every one of its failed runs died on an inference gateway outage (HTTP 503 "No available accounts" in `cases[].arms.with[].error`). The gate prints that case as `OUTAGE`, not `REGRESSION`, and exits 2 unless a real regression also exists (then 1). Run the evals again; the plugins are not at fault;
 - the run is partial (the cost ceiling was hit) or the result is invalid;
 - `evals/baseline.json` is missing (the job says so and the candidate is in the artifact);
 - a smoke case fails.

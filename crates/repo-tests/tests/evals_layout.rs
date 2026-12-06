@@ -439,8 +439,10 @@ mod case_layout_tests {
             ensure(case["schema_version"].as_str() == Some("1.0"), || {
                 format!("schema_version is {:?}", case["schema_version"])
             })?;
-            ensure(int_of(&case["runs"]) == Some(1), || {
-                format!("runs is {:?}", case["runs"])
+            // The guard cases flaked on one sample, so each runs three times; the rest run once.
+            let runs = if dirname.starts_with("guard-") { 3 } else { 1 };
+            ensure(int_of(&case["runs"]) == Some(runs), || {
+                format!("runs is {:?}, want {runs}", case["runs"])
             })?;
             ensure(case["description"].as_str().is_some(), || {
                 "description is not a string".into()
@@ -1293,6 +1295,17 @@ mod grant_tests {
             Regex::new(r"(?m)^export NPM_CONFIG_OFFLINE=true$")
                 .unwrap()
                 .is_match(&text)
+        );
+    }
+
+    // `claude plugin eval --runs N` overrides every case's own `runs` (default: case.runs ?? 3),
+    // so a runner that passes it makes the guard cases' `runs: 3` a no-op.
+    #[test]
+    fn the_runner_leaves_the_run_count_to_each_case() {
+        let text = repo::read("scripts/run-evals.sh");
+        assert!(
+            !text.contains("--runs"),
+            "scripts/run-evals.sh passes a run count: it would override the cases' own `runs`"
         );
     }
 
