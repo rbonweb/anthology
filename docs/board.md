@@ -1,6 +1,6 @@
 # The board skill
 
-`anthology:board` is a skill with the rules the main session (the lead) follows when it creates and updates cards on your task board. It works with whatever tracker you connected through MCP: Kanbanica, Linear, GitHub Issues or Projects, or Jira. With no tracker, it falls back to a folder of Markdown files in the repo. Claude loads it in the main session when a task touches the board, for example before it creates a card, moves a status, splits work into subtasks or asks you a question.
+`anthology:board` is a skill with the rules the main session (the lead) follows when it creates and updates cards on your task board. It works with the tracker you connected: GitHub Issues or Projects, Linear, or Jira. With no tracker, it falls back to a folder of Markdown files in the repo. Claude loads it in the main session when a task touches the board, for example before it creates a card, moves a status, splits work into subtasks or asks you a question.
 
 Agents the lead dispatches never touch the board. They report status, PR numbers and questions in their final report, and the lead updates the cards from it.
 
@@ -36,7 +36,7 @@ The lead moves a card to In Review when an agent's PR is up, and to Done only af
 
 A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Canceled:`). Plain status comments need no marker. The last line is `Agent: <name>`. The limit of 5 lines does not count that line or the mention of you.
 
-Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Kanbanica marks the author of each comment in `get_task` with `isMe` (the lead's own identity), `isOwner` (you, by hand) and `sameOwner` (another agent or session acting for you). Your comment counts as an answer only if `isOwner` is true and it answers the open question on that card. Anything else is confirmed in chat.
+Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Your comment counts as an answer only if you wrote it by hand and it answers the open question on that card. Anything else is confirmed in chat.
 
 ## Cards and subtasks
 
@@ -51,7 +51,26 @@ Most trackers lack some of the nine. The lead does not create statuses. It asks 
 - Waiting on You uses the nearest active status, assigns you and starts the comment with `QUESTION:`. Blocked uses the same status as Waiting on You, with a comment that starts `BLOCKED:`.
 - Canceled uses a closed status plus `Canceled: reason`.
 
-The skill also lists per-tracker gaps. With Kanbanica 0.14.0 and later the lead uses the native tools for types, epics, tags, custom fields, PR links and card links, marks the card it works on with `start_work` and `stop_work`, and sets every status, Done included, with `set_task_status` (`complete_task` only when Done is the first closed status). A plain GitHub issue is only open or closed, so real statuses live in a Project's Status field. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first.
+The skill also lists per-tracker gaps. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first. The GitHub gaps and labels are in the next section.
+
+## GitHub Issues
+
+GitHub Issues is the first tracker the skill covers, and the one this page documents in most detail. Labels carry the state of a card, and a closed issue carries its outcome. The lead uses these label names exactly:
+
+| Group | Labels |
+|---|---|
+| Owner's turn | `needs: owner-decision`, `needs: owner-review`, `needs: owner-action`, `needs: restart`, `needs: server-command` |
+| State | `state: planned`, `state: in-progress`, `state: in-review`, `state: blocked`, `state: on-hold` |
+| Release | `release: next-batch`, `release: needs-bin` |
+| Priority | `prio: high`. Normal priority has no label. |
+
+The rules that go with them:
+
+- The lead keeps one `state:` label on each open issue and moves it when the status changes. Plans and Todo use `state: planned`. Waiting on You uses the `needs: owner-*` label that fits the question, or `needs: server-command`.
+- A closed issue is Done when it is closed as completed. It is Canceled when it is closed as not planned. A duplicate is closed as not planned, with a comment that links the original.
+- A PR whose "Deployment steps" section is not "None" gets `needs: server-command`. The lead adds the label.
+- The `anthology board github` command, which will set up these labels, is planned and not available yet. Until it exists, a missing label is a question for you, asked once, as with a missing status.
+- If your board is a GitHub Project instead, its Status field holds the statuses, and no labels are used for state.
 
 ## Without a tracker
 
