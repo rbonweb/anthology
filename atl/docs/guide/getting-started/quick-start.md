@@ -125,7 +125,7 @@ It happens on Claude Code's own hook only — every other host, and `atl rewrite
 Commands ATL doesn't recognize run through passthrough — output is unchanged, usage is tracked:
 
 ```bash
-atl bypass make install
+atl bypass cargo run
 ```
 
 ## Next steps
