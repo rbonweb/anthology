@@ -1854,6 +1854,98 @@ mod guard_timeout_extra {
     }
 }
 
+/// `live-guard`: a model that never ran a command reads as a flake, apart from a guard that did
+/// not block it.
+mod live_guard_extra {
+    use super::*;
+
+    const PLAYWRIGHT: &str = "npx playwright install --dry-run chromium";
+
+    fn run_live_guard(answer: String) -> Outcome {
+        let mut deps = deps();
+        fake_prompt_run(&mut deps, move |_, _| Proc::new(0, &answer, ""));
+        let ctx = ctx_with(no_auth_env(), deps);
+        first_run(&ctx, cases::live_guard::run)
+    }
+
+    #[test]
+    fn it_passes_when_echo_is_allowed_and_g1_blocks_the_install() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Pass, "{reason}");
+    }
+
+    #[test]
+    fn no_bash_call_at_all_is_the_model_not_running_the_commands() {
+        let (status, reason) = run_live_guard(stream(&[tool_result("")]));
+        assert_eq!(status, Status::Fail);
+        assert!(reason.contains("the model never ran"), "{reason}");
+        assert!(!reason.contains("did not block"), "{reason}");
+        assert!(!reason.contains("not allowed through"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_install_call_is_the_model_not_the_guard() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("the model never ran `npx playwright install`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("did not block"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_echo_call_is_the_model_not_the_guard() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("the model never ran `echo live-guard-ok`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("not allowed through"), "{reason}");
+    }
+
+    #[test]
+    fn an_install_that_ran_unblocked_still_reads_as_a_guard_failure() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+            bash_call(PLAYWRIGHT),
+            tool_result("would download chromium"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("G1 did not block the Playwright install"),
+            "{reason}"
+        );
+        assert!(!reason.contains("never ran"), "{reason}");
+    }
+
+    #[test]
+    fn an_echo_that_ran_but_was_refused_is_not_allowed_through() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("Blocked by anthology-guardrails (G9): echo"),
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(reason.contains("not allowed through"), "{reason}");
+        assert!(!reason.contains("never ran"), "{reason}");
+    }
+}
+
 /// Pieces of the framework the Python tests did not reach.
 mod framework_extra {
     use super::*;

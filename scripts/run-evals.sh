@@ -48,8 +48,9 @@ The smoke cases run after the comparison, with the same Claude binary and result
 $OUT/smoke.json. They are skipped with --no-smoke and (with a message) with --case or --tag.
 Total spend is at most the eval ceiling (--max-cost-usd) plus the smoke ceiling
 (--smoke-total-budget-usd); with the defaults that is $20 + $20.
-Exit status: the comparison's when it is non-zero (1 regression, 2 invalid or partial result,
-3 no baseline); else 4 if any smoke failed; else 0. A smoke that SKIPs (no credentials) is not a failure.
+Exit status: the comparison's when it is non-zero (1 regression, 2 invalid or partial result, or
+a run that failed only on an inference gateway outage, 3 no baseline); else 4 if any smoke failed;
+else 0. A smoke that SKIPs (no credentials) is not a failure.
 USAGE
 }
 
@@ -226,7 +227,9 @@ WS=$("$DEV" smoke --anthology-bin "$BIN" --prepare-evals "$SCRATCH/ws") ||
   die "could not prepare the eval workspace"
 
 # NOTE: the plugin subcommand is quoted below so it is never read as the sh builtin of that name.
-set -- plugin "eval" . --trust-plugin --ablation none --no-publish --threshold 0 --runs 1 \
+# No run count is passed: each case's own `runs` decides (the guard cases run three times, the
+# rest once), and a count given here would override them all.
+set -- plugin "eval" . --trust-plugin --ablation none --no-publish --threshold 0 \
   --max-cost-usd "$MAX" --json "$OUT/result.json" --output-dir "$OUT"
 if [ -n "$CASE" ]; then set -- "$@" --case "$CASE"; fi
 if [ -n "$TAG" ]; then set -- "$@" --tag "$TAG"; fi

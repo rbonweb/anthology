@@ -490,6 +490,138 @@ mod compare_tests {
     }
 }
 
+/// A run where the inference gateway answered 503 "No available accounts" is an outage, not a
+/// regression: the scores it drags down say nothing about the plugins.
+mod outage_tests {
+    use super::*;
+
+    const GATEWAY: &str = r#"{"score": 0.0, "passed": false, "error": "API Error: 503 {\"message\": \"No available accounts\"}"}"#;
+    const OK_ARM: &str = r#"{"score": 1.0, "passed": true, "error": null}"#;
+    const FAILED_ARM: &str = r#"{"score": 0.0, "passed": false, "error": null}"#;
+    const OVERLOADED: &str =
+        r#"{"score": 0.0, "passed": false, "error": "API Error: 529 overloaded"}"#;
+
+    /// `(name, score, arms)` per case; `arms` is the JSON list of `arms.with`.
+    fn compare_in(
+        c: &Case,
+        now: &[(&str, &str, &[&str])],
+        base: &[(&str, &str)],
+        extra: &[&str],
+    ) -> (i32, String) {
+        let cases: Vec<String> = now
+            .iter()
+            .map(|(n, s, arms)| {
+                format!(
+                    r#"{{"name": "{n}", "aggregates": {{"score": {s}, "passRate": 1.0}},
+                        "arms": {{"with": [{}]}}}}"#,
+                    arms.join(", ")
+                )
+            })
+            .collect();
+        let text = format!(
+            r#"{{"claudeVersion": "2.1.311", "costUsd": 4.5, "startedAt": "2026-11-20T05:41:12.000Z",
+                "partial": false, "partialReason": null, "cases": [{}]}}"#,
+            cases.join(", ")
+        );
+        let result = c.write_text("result.json", &text);
+        let baseline = c.baseline(base, "2.1.311");
+        let mut argv = vec!["compare", &result, &baseline];
+        argv.extend_from_slice(extra);
+        let (code, out, _) = c.run_cli(&argv);
+        (code, out)
+    }
+
+    fn compare(
+        now: &[(&str, &str, &[&str])],
+        base: &[(&str, &str)],
+        extra: &[&str],
+    ) -> (i32, String) {
+        compare_in(&Case::new(), now, base, extra)
+    }
+
+    #[test]
+    fn a_case_that_failed_only_on_the_gateway_is_an_outage_not_a_regression() {
+        let (code, out) = compare(&[("a", "0.0", &[GATEWAY])], &[("a", "1.0")], &[]);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("OUTAGE     a: baseline 1.000, now 0.000"),
+            "{out}"
+        );
+        assert!(!out.contains("REGRESSION"), "{out}");
+        assert!(out.contains("0 regression(s)"), "{out}");
+        assert!(
+            out.contains("outage") && out.contains("503") && out.contains("No available accounts"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn one_gateway_run_among_three_is_an_outage() {
+        let (code, out) = compare(
+            &[("a", "0.667", &[OK_ARM, OK_ARM, GATEWAY])],
+            &[("a", "1.0")],
+            &[],
+        );
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("OUTAGE     a:"), "{out}");
+        assert!(!out.contains("REGRESSION"), "{out}");
+    }
+
+    #[test]
+    fn a_real_failure_next_to_a_gateway_failure_stays_a_regression() {
+        let (code, out) = compare(
+            &[("a", "0.333", &[OK_ARM, FAILED_ARM, GATEWAY])],
+            &[("a", "1.0")],
+            &[],
+        );
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("REGRESSION a:"), "{out}");
+        assert!(!out.contains("OUTAGE"), "{out}");
+    }
+
+    #[test]
+    fn another_api_error_is_still_a_regression() {
+        let (code, out) = compare(&[("a", "0.0", &[OVERLOADED])], &[("a", "1.0")], &[]);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("REGRESSION a:"), "{out}");
+    }
+
+    #[test]
+    fn a_regression_elsewhere_wins_the_exit_code_and_the_outage_row_stays_labeled() {
+        let (code, out) = compare(
+            &[("a", "0.0", &[GATEWAY]), ("b", "0.0", &[FAILED_ARM])],
+            &[("a", "1.0"), ("b", "1.0")],
+            &[],
+        );
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("OUTAGE     a:"), "{out}");
+        assert!(out.contains("REGRESSION b:"), "{out}");
+        assert!(out.contains("1 regression(s)"), "{out}");
+    }
+
+    #[test]
+    fn a_case_at_its_baseline_is_ok_even_with_a_gateway_arm() {
+        let (code, out) = compare(&[("a", "1.0", &[OK_ARM, GATEWAY])], &[("a", "1.0")], &[]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("ok         a:"), "{out}");
+    }
+
+    #[test]
+    fn the_summary_table_has_the_outage_row() {
+        let c = Case::new();
+        let summary = c.write_text("summary.md", "");
+        let (code, out) = compare_in(
+            &c,
+            &[("a", "0.0", &[GATEWAY])],
+            &[("a", "1.0")],
+            &["--summary", &summary],
+        );
+        assert_eq!(code, 2, "{out}");
+        let text = fs::read_to_string(&summary).expect("summary");
+        assert!(text.contains("| a | 1.000 | 0.000 | OUTAGE |"), "{text}");
+    }
+}
+
 /// Not ledger targets: exact output, argparse and R10 edges.
 mod lead_extras {
     use super::*;
