@@ -40,6 +40,12 @@ Read this before the first task of a large or long build (many tasks, several ag
   setting nobody asked for, or one that injects behavior, is listed for
   approval, never applied. Why: an unasked setting and an over-scoped brief
   both changed what the owner had not agreed to.
+- Questions to the owner use customer terms: what the customer or user does
+  and sees, what goes right or wrong, and what each answer changes for them.
+  Give two outcomes, a recommendation and the cost if wrong. No code, flags,
+  file names or protocol detail; that reasoning goes in the ledger. Why: a
+  live session asked the owner deep technical questions, and the owner had to
+  ask for simpler ones.
 - Do only what was asked: no unasked tasks, no host installs, and no change
   to live infrastructure (DNS, production, live servers, payment settings)
   unless the owner asked for that exact change. Propose it instead. Why: a
