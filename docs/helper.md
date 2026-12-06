@@ -143,12 +143,20 @@ The helper is off until you turn it on for a repo.
 - A repo file cannot set a model, a key, an engine or a tool list. A cloned repo cannot turn the helper on for you.
 - When the helper is on, session start adds one line to the project section. The line tells the lead to send Haiku-tier work to `anthology helper run`.
 - The line shows only when the repo is approved, the switch is `true`, `routing_guide` is not `false`, and the config and key file pass the ready check. Host mode sends no routing guide, so the line does not show there either.
-- When the line does not show, nothing says so. With `routing_guide` set to `false`, `anthology helper run` still accepts jobs, but the lead is never told the helper exists. A broken config or key file also shows no line and no note. Run `anthology helper setup preview` in the repo to see its errors.
+- When the line shows, session start also checks that Console Haiku can be reached, and adds one short sentence to the line. It sends the one-token check call that `anthology helper connections check` sends, with the `default` role's model, to your enabled Console connections in order, and stops at the first one that answers.
+  - Reachable: `Console Haiku is reachable (<connection id>).`
+  - Not reachable: ``Console Haiku is not reachable (<id>: <class>; ...): send helper jobs to Go with `--role bulk`, Sonnet last.`` Each class is one word: `auth`, `access`, `credit`, `quota` or `network`. The sentence never holds text from the service's reply.
+  - Not finished: `Console Haiku was not checked (timeout).` The whole check has a hard limit of 4 seconds, so a slow or offline network never holds a session up.
+  - The result is kept for 30 minutes in `<ah>/helper/session-check.json` (mode 600): the time, the model, the connection ids and one status per connection asked. It never holds your key or a reply. A session inside those 30 minutes reuses it and makes no call. A change to your connections or to the `default` role's model makes the next session check again.
+  - A pass clears a stale failed mark on that connection, as `connections check` does. A failure sets no mark: a real job marks the connection when it fails.
+  - The check follows `HTTPS_PROXY` as setup does, and there is no switch for it: it runs whenever the line shows.
+- When the line does not show, nothing says so, and no call is made. With `routing_guide` set to `false`, `anthology helper run` still accepts jobs, but the lead is never told the helper exists. A broken config or key file also shows no line and no note. Run `anthology helper setup preview` in the repo to see its errors.
 
 ## What leaves the machine
 
 - Everything the worker reads goes to OpenCode, then to the provider of the model you chose: the files in the job's scope, the spec file, any `--input` files, the failure text of a failed test run, and the results of any MCP tool the job calls. For `console` roles, that provider is Anthropic, under your own key and its terms.
 - `anthology helper connections check` and setup's `--check` send your key and a one-word test message to OpenCode.
+- Session start sends your key and the same tiny test call to OpenCode, at most once every 30 minutes, when the helper line shows (see [The per-repo switch](#the-per-repo-switch)). It sends nothing when the line does not show.
 - `anthology helper run` sends your key only to OpenCode. Besides the job's own model calls, it reads your Go usage from `https://opencode.ai/inference/go/v1/usage` after each Go job, and when a Go quota error comes back.
 - An MCP server that a job names is called with your own sign-in, as it is in your sessions.
 - Filter drivers you configured in git yourself, such as Git LFS, still apply to files a job writes, because git runs them when it stages or checks the files.

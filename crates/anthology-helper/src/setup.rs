@@ -299,7 +299,7 @@ fn proxy(env: &Env) -> Option<String> {
         .map(str::to_string)
 }
 
-fn endpoints(env: &Env) -> Endpoints {
+pub(crate) fn endpoints(env: &Env) -> Endpoints {
     let mut ep = Endpoints {
         proxy: proxy(env),
         ..Endpoints::default()
