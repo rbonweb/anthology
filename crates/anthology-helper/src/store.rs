@@ -6,10 +6,12 @@
 //! finish together therefore never lose an update. A reader takes no lock: the rename means it
 //! sees the old file or the new one, never half of one.
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions, TryLockError};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anthology_core::fsx;
 use anthology_pycompat::json::{self, Map, Value};
@@ -80,6 +82,20 @@ pub fn read_json(path: &Path) -> Value {
 /// The folder is created at mode 700 and must not be a link. The lock file is opened without
 /// following a link and must be a regular file.
 pub fn update_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<(), String> {
+    update(path, None, f)
+}
+
+/// [`update_json`] that waits at most `wait` for the lock. When another process holds it longer,
+/// nothing is read or written and the error says the store is busy.
+pub fn update_json_within(
+    path: &Path,
+    wait: Duration,
+    f: impl FnOnce(&mut Value),
+) -> Result<(), String> {
+    update(path, Some(wait), f)
+}
+
+fn update(path: &Path, wait: Option<Duration>, f: impl FnOnce(&mut Value)) -> Result<(), String> {
     let fail = |what: &str, e: String| format!("cannot {what} {}: {e}", path.display());
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         DirBuilder::new()
@@ -110,7 +126,24 @@ pub fn update_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<(), String
             "the lock is not a regular file".to_string(),
         ));
     }
-    lock.lock().map_err(|e| fail("lock", e.to_string()))?;
+    match wait {
+        None => lock.lock().map_err(|e| fail("lock", e.to_string()))?,
+        Some(wait) => {
+            let end = Instant::now() + wait;
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(TryLockError::WouldBlock) => {
+                        return Err(fail("lock", "the store is busy".to_string()));
+                    }
+                    Err(TryLockError::Error(e)) => return Err(fail("lock", e.to_string())),
+                }
+            }
+        }
+    }
     let mut value = match load(path) {
         Loaded::Object(v) => v,
         Loaded::Nothing => Value::Object(Map::new()),

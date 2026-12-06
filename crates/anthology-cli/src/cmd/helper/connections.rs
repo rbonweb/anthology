@@ -14,6 +14,7 @@ use anthology_helper::failover::Failure;
 use anthology_helper::http::{self, CheckResult, Endpoints};
 use anthology_helper::keyfile;
 use anthology_helper::pairing::Endpoint;
+use anthology_helper::session_check;
 use anthology_helper::status;
 use anthology_pycompat::json::{self, Int, Map, Value};
 
@@ -312,6 +313,8 @@ fn check(env: &Env, cfg: &HelperConfig, only: Option<&str>) -> Result<Map, Strin
     };
     let key = key_of(env, cfg)?;
     let ep = endpoints(env);
+    // This check is a fresher answer than the session-start one: the next session asks again.
+    session_check::clear_cache(env);
     let outcomes: Vec<CheckResult> = thread::scope(|scope| {
         let calls: Vec<_> = targets
             .iter()

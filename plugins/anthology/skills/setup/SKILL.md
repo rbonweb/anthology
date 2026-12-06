@@ -196,7 +196,7 @@ If a Bash call is blocked with "(setup)", the guard binary is missing. The block
       ```
 
       Then say: "Run /anthology:setup again after you have moved it." Never run them, and never open, print or move the file yourself. If `key_files` is empty, stop the helper step here.
-   8.5. Ask whether to set up the helper; on no, stop.
+   8.5. Ask whether to set up the helper; on no, stop. When you ask, say that once the helper is on for a repo, each session start there sends the key and one tiny test call to OpenCode, at most once every 30 minutes, to check that the default role's model can be reached on Console.
    8.6. Collect, one question at a time. Ask each question again at most once if the answer is unusable, then stop the helper step; never loop:
       - The key file and the variable inside it. Offer the names in `key_files` (names only). If `key_files` is empty, tell the user to create the key file in their own terminal (never in the chat) and point them to `docs/helper.md`; then stop the helper step. Pass `--key-file '<name>' --key-var '<VAR>'`.
       - The provider connections. The Console lists no connections through the binary (`anthology helper connections discover` always says so), so do not offer it as a lookup. Ask the user to type each provider id from the provider's Console page, with a short label for it. Pass `--connection '<id>=<label>'` once for each. A user who uses Go only has no Console connection: skip this question and pass no `--connection`.

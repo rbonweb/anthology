@@ -1018,9 +1018,18 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
 /// [`MAP_LINE`] and, when the repo turned the helper on and it is ready, [`HELPER_LINE`]. Empty
 /// for none. A choice the repo's file made but is not approved to make is
 /// ignored, and the note for it goes to `warnings`. The helper line ends with one sentence on
-/// whether Console Haiku can be reached ([`anthology_helper::session_check`]); `now` is epoch
-/// seconds, for its cache.
-fn repo_extras(env: &Env, cwd: &Path, repo: &Path, now: i64, warnings: &mut Vec<String>) -> String {
+/// whether the default role's model can be reached on Console
+/// ([`anthology_helper::session_check`]). `clock` is epoch seconds, for its cache, and the seconds
+/// since the hook started: the check is left out (the line stays) when its limit no longer fits
+/// in [`DEADLINE`].
+fn repo_extras(
+    env: &Env,
+    cwd: &Path,
+    repo: &Path,
+    clock: (i64, f64),
+    warnings: &mut Vec<String>,
+) -> String {
+    let (now, elapsed) = clock;
     let mut blocks = Vec::new();
     let (choice, ignored) = project::agent_choice(env, cwd);
     warnings.extend(ignored);
@@ -1032,7 +1041,11 @@ fn repo_extras(env: &Env, cwd: &Path, repo: &Path, now: i64, warnings: &mut Vec<
         if project::switch(&project::repo_dir(cwd), project::HELPER_KEY) == Some(true)
             && anthology_helper::gate::config_ready(env)
         {
-            blocks.push(match anthology_helper::session_check::sentence(env, now) {
+            let room = elapsed <= DEADLINE - anthology_helper::session_check::LIMIT.as_secs_f64();
+            let sentence = room
+                .then(|| anthology_helper::session_check::sentence(env, now))
+                .flatten();
+            blocks.push(match sentence {
                 Some(sentence) => format!("{HELPER_LINE} {sentence}"),
                 None => HELPER_LINE.to_string(),
             });
@@ -1449,13 +1462,8 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
                     label::PROJECT,
                     |w| {
                         fault(deps, "_repo_extras")?;
-                        Ok(repo_extras(
-                            env,
-                            &cwd,
-                            &repo,
-                            (deps.now)().floor() as i64,
-                            w,
-                        ))
+                        let now = (deps.now)().floor() as i64;
+                        Ok(repo_extras(env, &cwd, &repo, (now, elapsed()), w))
                     },
                     String::new(),
                 );

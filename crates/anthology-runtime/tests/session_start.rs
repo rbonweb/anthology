@@ -2954,12 +2954,14 @@ mod project_own {
         let out = f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]);
         assert_eq!(
             helper_block(&context(&out)),
-            format!("{HELPER_LINE} Console Haiku is reachable (p1).")
+            format!("{HELPER_LINE} Console claude-haiku-5-5 is reachable (p1).")
         );
         assert_eq!(server.requests().len(), 1);
         // The sentence is on the helper line, not a note to the user.
         assert!(
-            !lines(&out).iter().any(|l| l.contains("Console Haiku")),
+            !lines(&out)
+                .iter()
+                .any(|l| l.contains("Console claude-haiku-5-5")),
             "{out:?}"
         );
     }
@@ -3012,7 +3014,7 @@ mod project_own {
         assert_eq!(
             helper_block(&ctx),
             format!(
-                "{HELPER_LINE} Console Haiku is not reachable (p1: auth): send helper jobs to Go with `--role bulk`, Sonnet last."
+                "{HELPER_LINE} Console claude-haiku-5-5 is not reachable (p1: auth): send helper jobs to Go with `--role bulk`, Sonnet last."
             )
         );
         assert!(
@@ -3044,7 +3046,7 @@ mod project_own {
         assert!(took >= Duration::from_secs(3), "the limit is 4 s: {took:?}");
         assert_eq!(
             helper_block(&context(&out)),
-            format!("{HELPER_LINE} Console Haiku was not checked (timeout).")
+            format!("{HELPER_LINE} Console claude-haiku-5-5 was not checked (timeout).")
         );
         // The rest of the context is all there.
         assert!(context(&out).contains("# Anthology routing guide"));
@@ -3062,7 +3064,7 @@ mod project_own {
         let env = console_env(&f, &server);
         let quiet = |cwd: &Path| {
             let ctx = context(&f.go_d(&f.deps(), Some(cwd), &env, &[]));
-            assert!(!ctx.contains("Console Haiku"), "{ctx}");
+            assert!(!ctx.contains("Console claude-haiku-5-5"), "{ctx}");
             assert_eq!(server.requests().len(), 0, "a call was made");
         };
         let repo = approved_repo(&f);
@@ -3084,6 +3086,70 @@ mod project_own {
         fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
         off_file(&repo, r#"{"helper": true, "routing_guide": false}"#);
         quiet(&repo);
+    }
+
+    #[test]
+    fn a_late_session_keeps_the_line_and_skips_the_check() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        // 4 s of check no longer fits in the 50 s deadline.
+        let late = || session_start::DEADLINE - 3.0;
+        let mut d = f.deps();
+        d.elapsed = Some(&late);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert_eq!(helper_block(&ctx), HELPER_LINE);
+        assert_eq!(server.requests().len(), 0, "no call this late");
+        // Just inside the room left, the check runs.
+        let early = || session_start::DEADLINE - 5.0;
+        d.elapsed = Some(&early);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert!(helper_block(&ctx).ends_with("is reachable (p1)."), "{ctx}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn an_embedded_session_and_a_subagent_make_no_call() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        // A host that runs Claude Code for a program: no guide, so no line and no check.
+        let embedded = env
+            .clone()
+            .with("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+            .with("CLAUDE_CODE_SESSION_ATTENDED", "0");
+        let out = f.go_d(&f.deps(), Some(&repo), &embedded, &[]);
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        // A SessionStart inside a subagent (after its compact) gets the memory index only.
+        let out = f.go_d(
+            &f.deps(),
+            Some(&repo),
+            &env,
+            &[("source", "compact"), ("agent_id", "a0b1c2d3e4f5a6b7c")],
+        );
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        assert_eq!(server.requests().len(), 0);
     }
 
     #[test]

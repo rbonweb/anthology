@@ -1,46 +1,63 @@
-//! The session-start check of Console Haiku: one sentence for the helper line that says whether
-//! the helper's `default` role can be reached.
+//! The session-start check of the default role's model on Console: one sentence for the helper
+//! line that says whether it can be reached.
 //!
 //! The check asks the `default` role's model on each enabled Console connection, in config
 //! order, with the same one-token call as `anthology helper connections check`
-//! ([`http::console_check`]), and stops at the first connection that answers. It never holds a
+//! ([`http::console_probe`]), and stops at the first connection that answers. It never holds a
 //! session up: the whole check has a hard limit ([`LIMIT`]); past it the sentence says the check
 //! did not finish and the session goes on.
 //!
-//! The result is kept for [`CACHE_SECS`] in `<ah>/helper/session-check.json` (mode 600): the time,
-//! the model, the enabled connection ids and one status per connection asked (`ok`, an error
-//! class, or `timeout`). It never holds the key or any text from a reply. A session inside that
-//! time reuses the file and makes no call. The file is ignored when it is older than the limit,
-//! newer than now, or made for other connections or another model.
+//! There are three outcomes. Only a refusal that the key or the account caused (a 401, a 403 or
+//! 429 with the Console's own error body, a 402 or a credit message) says "not reachable" and
+//! points to Go. A call that got no reply (offline, DNS, TLS, a proxy, the limit) and any other
+//! reply (a 5xx, a 404, a 400, a page from a proxy) say "not checked" and give no advice, because
+//! they say nothing about the key or the account.
+//!
+//! The result is kept in `<ah>/helper/session-check.json` (mode 600): the time, the model, the
+//! enabled connection ids, the key file's name, its variable and its modification time (a stat; the
+//! key is not read for it), and one status per connection asked. It never holds the key or any text
+//! from a reply. A result lives [`CACHE_SECS`], and a "not checked" result [`UNCHECKED_SECS`]. The
+//! file is ignored when it is older than that, newer than now, or made for other connections, model
+//! or key. `anthology helper connections check` and `setup apply` delete it ([`clear_cache`]).
+//! Its writes, and the clearing of a mark, wait at most [`LOCK_WAIT`] for a lock and skip on
+//! contention.
 //!
 //! A pass clears a stale failed mark on that connection (as `connections check` does). A failure
 //! adds no mark: the run path marks on real jobs.
 
+use std::fs;
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anthology_core::Env;
 use anthology_pycompat::json::{Int, Map, Value};
 
 use crate::config::{self, Role, helper_dir};
-use crate::failover::Failure;
-use crate::http::{self, CheckResult, Endpoints};
+use crate::http::{self, Endpoints, Probe};
 use crate::keyfile;
 use crate::pairing::Endpoint;
 use crate::{setup, status, store};
 
 /// The whole check, every call together, is cut off after this long.
 pub const LIMIT: Duration = Duration::from_secs(4);
-/// A result is reused for this many seconds.
+/// A reachable or not reachable result is reused for this many seconds.
 pub const CACHE_SECS: i64 = 30 * 60;
+/// A result with any "not checked" in it is reused for this many seconds.
+pub const UNCHECKED_SECS: i64 = 2 * 60;
+/// The longest a write of the cache, or the clearing of a mark, waits for a lock held elsewhere.
+pub const LOCK_WAIT: Duration = Duration::from_millis(250);
 
 const OK: &str = "ok";
 const TIMEOUT: &str = "timeout";
-const CLASSES: [&str; 5] = ["auth", "access", "credit", "quota", "network"];
+const NETWORK: &str = "network";
+/// The classes of a refusal that the key or the account caused.
+const REFUSED: [&str; 4] = ["auth", "access", "credit", "quota"];
+const REPLY: &str = "reply-";
 
-/// The sentence for the helper line, or `None` when there is nothing to check (no enabled
-/// connection, no Console `default` role, a key that cannot be read). `now` is epoch seconds.
+/// The sentence for the helper line, or `None` when there is nothing to check or to say (no
+/// enabled connection, no Console `default` role, a key that cannot be read, no room to start a
+/// thread). `now` is epoch seconds.
 pub fn sentence(env: &Env, now: i64) -> Option<String> {
     sentence_with(env, &setup::endpoints(env), now, LIMIT)
 }
@@ -61,93 +78,177 @@ pub fn sentence_with(env: &Env, ep: &Endpoints, now: i64, limit: Duration) -> Op
     if ids.is_empty() {
         return None;
     }
-    if let Some(rows) = read_cache(env, now, &spec.model, &ids) {
-        return render(&rows);
+    let key_mtime = fs::metadata(keyfile::key_dir(env).join(&cfg.key_file))
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+    let made_for = MadeFor {
+        model: spec.model.clone(),
+        ids: ids.clone(),
+        key_file: cfg.key_file.clone(),
+        key_var: cfg.key_var.clone(),
+        key_mtime,
+    };
+    if let Some(rows) = read_cache(env, now, &made_for) {
+        return render(&spec.model, &rows);
     }
     let key = Arc::new(keyfile::read_key(env, &cfg.key_file, &cfg.key_var).ok()?);
-    let rows = ask(ep.clone(), key, &spec.model, &ids, limit);
+    let rows = ask(ep.clone(), key, &spec.model, &ids, limit)?;
     for (id, st) in &rows {
         // A mark is only looked up, so a good check leaves no state file behind.
         if st == OK && status::failed(env).contains_key(id) {
-            let _ = status::clear(env, id);
+            let _ = status::clear_within(env, id, LOCK_WAIT);
         }
     }
-    let _ = write_cache(env, now, &spec.model, &ids, &rows);
-    render(&rows)
+    let _ = write_cache(env, now, &made_for, &rows);
+    render(&spec.model, &rows)
 }
 
-/// One status per connection asked: `ok`, a class from [`CLASSES`], or `timeout` for the call that
-/// was still running at the limit. The calls run on one thread, so the limit covers all of them;
-/// a call that outlives the limit is left to end with the process.
+/// Deletes the cache, so the next session start asks again. A missing file is not an error, and a
+/// link in its place is removed, not followed.
+pub fn clear_cache(env: &Env) {
+    let _ = fs::remove_file(cache_path(env));
+}
+
+/// One status per connection asked: `ok`, a class (a refusal from [`REFUSED`], `network`, or
+/// `reply-<code>`), or `timeout` for the call that was still running at the limit. The calls run
+/// on one thread, so the limit covers all of them; a call that outlives the limit is left to end
+/// with the process. `None` when the thread cannot be started.
 fn ask(
     ep: Endpoints,
     key: Arc<keyfile::Secret>,
     model: &str,
     ids: &[String],
     limit: Duration,
-) -> Vec<(String, String)> {
-    let (tx, rx) = mpsc::channel::<(String, &'static str)>();
+) -> Option<Vec<(String, String)>> {
+    let (tx, rx) = mpsc::channel::<(String, String)>();
     let (model, asked) = (model.to_string(), ids.to_vec());
-    thread::spawn(move || {
-        for id in asked {
-            let st = class_of(&http::console_check(&ep, &key, &id, &model));
-            let done = st == OK;
-            if tx.send((id, st)).is_err() || done {
-                break;
+    thread::Builder::new()
+        .name("helper-session-check".to_string())
+        .spawn(move || {
+            for id in asked {
+                let st = class_of(&http::console_probe(&ep, &key, &id, &model));
+                let done = st == OK;
+                if tx.send((id, st)).is_err() || done {
+                    break;
+                }
             }
-        }
-    });
+        })
+        .ok()?;
     let deadline = Instant::now() + limit;
     let mut rows: Vec<(String, String)> = Vec::new();
     while rows.last().is_none_or(|(_, st)| st != OK) && rows.len() < ids.len() {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
-            Ok((id, st)) => rows.push((id, st.to_string())),
+            Ok(row) => rows.push(row),
             Err(e) => {
                 // At the limit the call in flight is `timeout`; a worker that died is `network`.
                 let st = if e == mpsc::RecvTimeoutError::Timeout {
                     TIMEOUT
                 } else {
-                    "network"
+                    NETWORK
                 };
                 rows.push((ids[rows.len()].clone(), st.to_string()));
                 break;
             }
         }
     }
-    rows
+    Some(rows)
 }
 
-fn class_of(r: &CheckResult) -> &'static str {
-    match r {
-        CheckResult::Ok => OK,
-        CheckResult::Failed { failure, .. } => match failure {
-            Failure::Auth => "auth",
-            Failure::Access => "access",
-            Failure::Credit => "credit",
-            Failure::Quota { .. } => "quota",
-            Failure::Down => "network",
-        },
+/// The class of one call. A refusal counts only when the key or the account caused it: a 401, a
+/// 403 or 429 that carries the Console's own error body, a 402, or a credit message in that body.
+/// Any other reply is `reply-<code>`, and no reply at all is `network`.
+fn class_of(p: &Probe) -> String {
+    use crate::failover::Failure;
+    match p {
+        Probe::Ok => OK.to_string(),
+        Probe::Transport { .. } => NETWORK.to_string(),
+        Probe::Reply {
+            status,
+            failure,
+            own_error,
+            ..
+        } => match failure {
+            Failure::Auth if *status == 401 => "auth",
+            Failure::Credit if *status == 402 || *own_error => "credit",
+            Failure::Access if *status == 403 && *own_error => "access",
+            Failure::Quota { .. } if *status == 429 && *own_error => "quota",
+            _ => return format!("{REPLY}{status}"),
+        }
+        .to_string(),
     }
 }
 
-/// The sentence for a set of statuses. Reachable wins over everything; then a call that did not
-/// finish; else the classes.
-fn render(rows: &[(String, String)]) -> Option<String> {
+/// How a status reads in a sentence: `reply-500` is `reply 500`.
+fn show(st: &str) -> String {
+    match st.strip_prefix(REPLY) {
+        Some(code) => format!("reply {code}"),
+        None => st.to_string(),
+    }
+}
+
+/// The sentence for a set of statuses. Reachable wins over everything. When every call was
+/// refused by the key or the account, it is not reachable, with the way around. Otherwise the
+/// check did not finish, and the sentence says why, with no advice.
+fn render(model: &str, rows: &[(String, String)]) -> Option<String> {
     if let Some((id, _)) = rows.iter().find(|(_, st)| st == OK) {
-        return Some(format!("Console Haiku is reachable ({id})."));
-    }
-    if rows.iter().any(|(_, st)| st == TIMEOUT) {
-        return Some(format!("Console Haiku was not checked ({TIMEOUT})."));
+        return Some(format!("Console {model} is reachable ({id})."));
     }
     if rows.is_empty() {
         return None;
     }
-    let list: Vec<String> = rows.iter().map(|(id, st)| format!("{id}: {st}")).collect();
-    Some(format!(
-        "Console Haiku is not reachable ({}): send helper jobs to Go with `--role bulk`, Sonnet last.",
-        list.join("; ")
-    ))
+    let list = |rows: &[(String, String)]| {
+        rows.iter()
+            .map(|(id, st)| format!("{id}: {}", show(st)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    if rows.iter().all(|(_, st)| REFUSED.contains(&st.as_str())) {
+        return Some(format!(
+            "Console {model} is not reachable ({}): send helper jobs to Go with `--role bulk`, Sonnet last.",
+            list(rows)
+        ));
+    }
+    let why = match rows {
+        [(_, st)] => show(st),
+        _ => list(rows),
+    };
+    Some(format!("Console {model} was not checked ({why})."))
+}
+
+/// How long a set of statuses is reused: a pass or a set of refusals for [`CACHE_SECS`]. Any
+/// "not checked" with no pass is only a hint about the network, so it goes stale sooner.
+fn life(rows: &[(String, String)]) -> i64 {
+    let reachable = rows.iter().any(|(_, st)| st == OK);
+    let refused = rows.iter().all(|(_, st)| REFUSED.contains(&st.as_str()));
+    if reachable || refused {
+        CACHE_SECS
+    } else {
+        UNCHECKED_SECS
+    }
+}
+
+/// A status this module writes: `ok`, a refusal class, `network`, `timeout` or `reply-<code>`.
+fn known_status(st: &str) -> bool {
+    st == OK
+        || st == NETWORK
+        || st == TIMEOUT
+        || REFUSED.contains(&st)
+        || st.strip_prefix(REPLY).is_some_and(|code| {
+            code.len() == 3 && code.parse::<u16>().is_ok_and(|c| (100..600).contains(&c))
+        })
+}
+
+/// What a cache was made for. Any difference makes it stale.
+struct MadeFor {
+    model: String,
+    ids: Vec<String>,
+    key_file: String,
+    key_var: String,
+    key_mtime: i64,
 }
 
 fn cache_path(env: &Env) -> std::path::PathBuf {
@@ -161,16 +262,21 @@ fn text(s: &str) -> Value {
 fn write_cache(
     env: &Env,
     now: i64,
-    model: &str,
-    ids: &[String],
+    made_for: &MadeFor,
     rows: &[(String, String)],
 ) -> Result<(), String> {
     let mut doc = Map::new();
     doc.insert("ts".to_string(), Value::Int(Int::Small(now)));
-    doc.insert("model".to_string(), text(model));
+    doc.insert("model".to_string(), text(&made_for.model));
     doc.insert(
         "enabled".to_string(),
-        Value::Array(ids.iter().map(|i| text(i)).collect()),
+        Value::Array(made_for.ids.iter().map(|i| text(i)).collect()),
+    );
+    doc.insert("key_file".to_string(), text(&made_for.key_file));
+    doc.insert("key_var".to_string(), text(&made_for.key_var));
+    doc.insert(
+        "key_mtime".to_string(),
+        Value::Int(Int::Small(made_for.key_mtime)),
     );
     let checked = rows
         .iter()
@@ -182,17 +288,25 @@ fn write_cache(
         })
         .collect();
     doc.insert("checked".to_string(), Value::Array(checked));
-    store::update_json(&cache_path(env), |root| *root = Value::Object(doc))
+    store::update_json_within(&cache_path(env), LOCK_WAIT, |root| {
+        *root = Value::Object(doc);
+    })
 }
 
-/// The cached statuses when the file is younger than [`CACHE_SECS`] (and not from the future),
-/// made for this model and these enabled connections, and every row names one of them with a
-/// status this module writes. Anything else is `None`: the file is only a hint, never trusted.
-fn read_cache(env: &Env, now: i64, model: &str, ids: &[String]) -> Option<Vec<(String, String)>> {
+/// The cached statuses when the file is younger than [`life`] of them (and not from the future),
+/// and was made for `made_for`, and every row names one of its connections with a status this
+/// module writes. Anything else is `None`: the file is only a hint, never trusted.
+fn read_cache(env: &Env, now: i64, made_for: &MadeFor) -> Option<Vec<(String, String)>> {
     let root = store::read_json(&cache_path(env));
     let doc = root.as_object()?;
     let age = now - doc.get("ts")?.as_i64()?;
-    if !(0..CACHE_SECS).contains(&age) || doc.get("model")?.as_str()? != model {
+    let same_text = |key: &str, want: &str| doc.get(key).and_then(Value::as_str) == Some(want);
+    if age < 0
+        || !same_text("model", &made_for.model)
+        || !same_text("key_file", &made_for.key_file)
+        || !same_text("key_var", &made_for.key_var)
+        || doc.get("key_mtime")?.as_i64()? != made_for.key_mtime
+    {
         return None;
     }
     let enabled: Vec<&str> = doc
@@ -201,7 +315,7 @@ fn read_cache(env: &Env, now: i64, model: &str, ids: &[String]) -> Option<Vec<(S
         .iter()
         .map(Value::as_str)
         .collect::<Option<_>>()?;
-    if enabled != ids {
+    if enabled != made_for.ids {
         return None;
     }
     let mut rows = Vec::new();
@@ -209,12 +323,10 @@ fn read_cache(env: &Env, now: i64, model: &str, ids: &[String]) -> Option<Vec<(S
         let row = row.as_object()?;
         let id = row.get("id")?.as_str()?;
         let st = row.get("status")?.as_str()?;
-        let known =
-            ids.iter().any(|i| i == id) && (st == OK || st == TIMEOUT || CLASSES.contains(&st));
-        if !known {
+        if !made_for.ids.iter().any(|i| i == id) || !known_status(st) {
             return None;
         }
         rows.push((id.to_string(), st.to_string()));
     }
-    Some(rows)
+    (age < life(&rows)).then_some(rows)
 }

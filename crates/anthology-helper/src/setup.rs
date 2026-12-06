@@ -42,7 +42,7 @@ const MAX_DIFF_LINES: usize = 5000;
 const REPO_FILE_REL: &str = ".claude/anthology.json";
 
 /// What the user is told before they agree, word for word.
-const SAYS: [&str; 8] = [
+const SAYS: [&str; 9] = [
     "Files in a job's scope go to OpenCode and then to the model's provider (Anthropic for the console roles, under your own key and its terms).",
     "The helper sets no budget of its own: only the provider's limits stop a run. Spend per connection is reported from Claude Code's list-price estimate and can differ from your invoice.",
     "Keep Extra Usage off on Go.",
@@ -50,6 +50,7 @@ const SAYS: [&str; 8] = [
     "The defaults were picked for Europe and US regions.",
     "The worker is Claude Code, so it can reach the MCP servers a job lists, and each job lists only what it needs.",
     "Anthropic does not support routing Claude Code to non-Claude models through a gateway; the go roles do that, and you decide.",
+    "Once the helper is on for a repo, each session start there sends your key and one tiny test call to OpenCode to check that the default role's model can be reached on Console: one call per enabled connection until one answers, at most once every 30 minutes, with up to 4 seconds of waiting when it asks.",
     "See the disclaimer in docs/helper.md.",
 ];
 
@@ -642,6 +643,8 @@ pub fn apply(
     if let Err(e) = config::save(env, &plan.cfg) {
         return refused(&[e]);
     }
+    // What setup saved may change the answer of the session-start check.
+    crate::session_check::clear_cache(env);
     let switch = if !a.repo_on {
         "not requested"
     } else if !repo.approved {
