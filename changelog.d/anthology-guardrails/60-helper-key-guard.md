@@ -1,1 +1,0 @@
-- Add: the guard refuses any read of ~/.config/anthology-helper/, where the helper's OpenCode key lives (rule G7).

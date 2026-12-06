@@ -828,6 +828,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.25] - 2026-12-06
+
+- Add: the guard refuses any read of ~/.config/anthology-helper/, where the helper's OpenCode key lives (rule G7).
+
 ### [0.2.24] - 2026-12-05
 
 - Pin the anthology binary 0.2.15.
