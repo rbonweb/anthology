@@ -23,6 +23,8 @@ Commands inside `docker` or `docker-compose` are exempt from G1 and G2 only. Rul
 
 G7 checks file paths, shell words and redirections, Glob and Grep search roots, and paths spelled out in code. A tool call that only writes text naming the folder is not blocked. Other Anthology credentials in `~/.config/anthology/` stay readable.
 
+G3 and G7 match paths as written. A command that mounts or copies a parent folder, such as `docker run -v ~/.config:/k` or `cp -r ~/.config /tmp/x`, exposes the folders inside it, including the helper key folder and any Chrome profile folder. The guard does not catch this. Since #452, G3 and G7 also read paths after `@` or `<`, after short options that are glued or bundled, in comma lists, inside braces and in quoted values.
+
 If the guard cannot run (its binary is missing, broken or cannot be installed), it fails closed. Read-only tools still work, everything else is blocked with a message that says why and names the fix, and session start says so loudly. See [The `anthology` binary](binary.md#if-it-cannot-be-installed).
 
 ## Known limits
