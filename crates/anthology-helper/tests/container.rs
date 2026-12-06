@@ -191,6 +191,34 @@ fn a_root_group_folder_and_a_root_group_user_never_reach_docker() {
     assert!(!work.path().join("log").exists(), "docker was started");
 }
 
+/// A folder owned by root, in an ordinary group.
+fn root_owned_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 0,
+        gid: 1000,
+        user_gid: 20,
+    })
+}
+
+#[test]
+fn a_root_owned_folder_is_refused_by_the_ids_and_never_reaches_docker() {
+    let ids = root_owned_folder(Path::new("/")).unwrap();
+    assert_eq!(
+        ids.container(),
+        Err("refused: the job folder belongs to root".to_string())
+    );
+    let ok = Ids { uid: 1000, ..ids };
+    assert_eq!(ok.container(), Ok((1000, 1000)));
+
+    let folder = tempfile::tempdir().unwrap();
+    let (mut tests, work) = runner("pass");
+    tests.ids = root_owned_folder;
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.refused && !out.passed, "{out:?}");
+    assert_eq!(out.tail, "refused: the job folder belongs to root");
+    assert!(!work.path().join("log").exists(), "docker was started");
+}
+
 #[test]
 fn a_run_that_could_not_start_is_not_a_test_failure() {
     // The folder is missing.

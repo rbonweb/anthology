@@ -27,6 +27,9 @@ const REMOVE_TIME: Duration = Duration::from_secs(30);
 /// How often a run that can be canceled looks at its flag.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+/// The refusal for a job folder owned by root, from the test run and from the worker's wrapper.
+const ROOT_OWNED: &str = "refused: the job folder belongs to root";
+
 /// What to run: a shell command, in this image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestSpec {
@@ -149,7 +152,7 @@ pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), Stri
         return Err("refused: the job folder name holds : or ,".to_string());
     }
     if uid == 0 {
-        return Err("refused: the job folder is owned by root".to_string());
+        return Err(ROOT_OWNED.to_string());
     }
     Ok(())
 }
@@ -176,8 +179,12 @@ pub struct Ids {
 }
 
 impl Ids {
-    /// The `uid` and group the container runs with (see [`container_gid`]).
+    /// The `uid` and group the container runs with (see [`container_gid`]). A folder owned by
+    /// root is refused, as in [`check_inputs`]: the container would run as root.
     pub fn container(&self) -> Result<(u32, u32), String> {
+        if self.uid == 0 {
+            return Err(ROOT_OWNED.to_string());
+        }
         container_gid(self.gid, self.user_gid).map(|gid| (self.uid, gid))
     }
 }

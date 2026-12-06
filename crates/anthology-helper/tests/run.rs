@@ -1378,6 +1378,33 @@ fn a_root_group_folder_and_user_refuse_the_job_before_any_worker_starts() {
     assert!(fx.helper_branches().is_empty());
 }
 
+/// A job folder owned by root, in an ordinary group.
+fn root_owned_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 0,
+        gid: 1000,
+        user_gid: 20,
+    })
+}
+
+#[test]
+fn a_root_owned_folder_refuses_the_job_before_any_worker_starts() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().with_ids(root_owned_folder);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Unavailable);
+    assert_eq!(
+        reason(&r),
+        "test run refused: the job folder belongs to root"
+    );
+    assert_eq!(engine.starts(), 0);
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(fx.helper_worktrees(), 0);
+}
+
 #[test]
 fn what_a_test_run_leaves_behind_is_not_judged_or_committed_on_the_retry() {
     let fx = fx();
