@@ -144,8 +144,9 @@ fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
     );
     if edits_list && plugin_option::controls_list(env) {
         return Err(format!(
-            "the plugin option {} of the Anthology plugin controls the connection list (its ids and their order); change it in Claude Code's plugin settings (/plugin, Installed tab, Configure options), or clear it to manage the list with this command. enable, disable and check still work",
-            plugin_option::OPTION_KEY
+            "the plugin option {} of the Anthology plugin controls the connection list (its ids and their order); change it {}. To manage the list with this command instead, clear the option the same way, then start a new session. enable, disable and check still work",
+            plugin_option::OPTION_KEY,
+            plugin_option::WHERE_TO_SET
         ));
     }
     // A change reads, edits and writes the config under one lock, so two at once lose nothing.
@@ -539,6 +540,8 @@ mod tests {
             assert_eq!(code, 1, "{args:?}: {out}");
             assert!(out.contains("console_provider_ids"), "{args:?}: {out}");
             assert!(out.contains("plugin settings"), "{args:?}: {out}");
+            assert!(out.contains("Configure options"), "{args:?}: {out}");
+            assert!(out.contains("start a new session"), "{args:?}: {out}");
         }
         assert_eq!(
             std::fs::read(config::config_path(&env)).expect("read"),

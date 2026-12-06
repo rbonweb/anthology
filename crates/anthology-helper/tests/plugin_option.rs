@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use anthology_core::Env;
 use anthology_helper::config::{self, Connection, HelperConfig};
-use anthology_helper::plugin_option::{self, OPTION_ENV, OPTION_KEY};
+use anthology_helper::plugin_option::{self, OPTION_ENV, OPTION_KEY, SyncError};
 use anthology_helper::status;
+use std::time::{Duration, Instant};
 
 fn conn(id: &str, label: &str, enabled: bool) -> Connection {
     Connection {
@@ -204,7 +205,9 @@ fn a_bad_id_is_one_error_and_syncs_nothing() {
     plugin_option::sync(&f.with_option("good-1")).unwrap();
     let config_before = f.config_bytes();
     let stored_before = plugin_option::stored(&f.env);
-    let err = plugin_option::sync(&f.with_option("good-1,has space,other")).unwrap_err();
+    let err = plugin_option::sync(&f.with_option("good-1,has space,other"))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("has space"), "{err}");
     assert!(!err.contains('\n'), "one line: {err}");
     assert_eq!(f.config_bytes(), config_before);
@@ -251,7 +254,9 @@ fn a_config_that_cannot_be_read_stops_the_sync_untouched() {
     let f = fx();
     f.save(&base());
     fs::write(config::config_path(&f.env), "{ not json").unwrap();
-    let err = plugin_option::sync(&f.with_option("one")).unwrap_err();
+    let err = plugin_option::sync(&f.with_option("one"))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("config.json"), "{err}");
     assert_eq!(f.config_bytes(), b"{ not json");
     assert!(plugin_option::stored(&f.env).is_empty());
@@ -275,4 +280,117 @@ fn the_sync_never_writes_a_claude_code_settings_file() {
             "unexpected {name:?}"
         );
     }
+}
+
+#[test]
+fn a_busy_config_lock_skips_the_sync_within_the_bound() {
+    let f = fx();
+    f.save(&base());
+    let before = f.config_bytes();
+    let held = config::lock(&f.env).unwrap().expect("a lock file");
+    let start = Instant::now();
+    let err = plugin_option::sync(&f.with_option("one,two")).unwrap_err();
+    assert!(matches!(err, SyncError::Busy), "{err}");
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "the sync waited {:?}",
+        start.elapsed()
+    );
+    assert_eq!(f.config_bytes(), before);
+    assert!(plugin_option::stored(&f.env).is_empty());
+    // Once the holder is done, the next sync goes through.
+    drop(held);
+    plugin_option::sync(&f.with_option("one,two")).unwrap();
+    assert_eq!(plugin_option::stored(&f.env), ["one", "two"]);
+}
+
+#[test]
+fn the_config_lock_refuses_a_link_or_a_non_file_in_its_place() {
+    let f = fx();
+    f.save(&base());
+    let mut name = config::config_path(&f.env).into_os_string();
+    name.push(".lock");
+    let lock = PathBuf::from(name);
+    let target = f.dir.path().join("elsewhere");
+    fs::write(&target, "x").unwrap();
+    fs::remove_file(&lock).ok();
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    assert!(config::lock(&f.env).is_err(), "followed a link");
+    assert!(matches!(
+        plugin_option::sync(&f.with_option("one")),
+        Err(SyncError::Config(_))
+    ));
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    assert!(config::lock(&f.env).is_err(), "took a folder as a lock");
+    assert_eq!(fs::read(&target).unwrap(), b"x");
+}
+
+#[test]
+fn only_a_bad_option_gets_the_plugin_settings_advice() {
+    let f = fx();
+    f.save(&base());
+    let bad = plugin_option::sync(&f.with_option("has space")).unwrap_err();
+    assert!(matches!(bad, SyncError::BadOption(_)));
+    let note = bad.note();
+    assert!(note.contains("has space"), "{note}");
+    assert!(note.contains("Configure options"), "{note}");
+    assert!(note.contains("start a new session"), "{note}");
+    // A config that cannot be read says to fix the config, not the option.
+    fs::write(config::config_path(&f.env), "{ not json").unwrap();
+    let broken = plugin_option::sync(&f.with_option("one")).unwrap_err();
+    let note = broken.note();
+    assert!(matches!(broken, SyncError::Config(_)));
+    assert!(note.contains("config.json"), "{note}");
+    assert!(!note.contains("Configure options"), "{note}");
+    // A busy lock is a skip, with no advice about the ids.
+    let note = SyncError::Busy.note();
+    assert!(note.contains("another helper command"), "{note}");
+    assert!(!note.contains("Configure options"), "{note}");
+}
+
+#[test]
+fn an_echoed_bad_id_is_cut_to_64_characters() {
+    let long = format!("{}!", "x".repeat(300));
+    let err = plugin_option::parse_ids(&long).unwrap_err();
+    assert!(err.contains(OPTION_KEY), "{err}");
+    assert!(err.contains(&"x".repeat(64)), "{err}");
+    assert!(!err.contains(&"x".repeat(65)), "{err}");
+    assert!(!err.contains('\n'));
+}
+
+#[test]
+fn a_sync_that_stopped_before_clearing_marks_is_healed_by_the_next_one() {
+    let f = fx();
+    // What a sync that saved the config and then stopped leaves: the list is already the
+    // option's, the ids file is not written, and the dropped id still has its mark. A running
+    // job can also mark a dropped id again after a sync.
+    let mut cfg = base();
+    cfg.connections = vec![conn("one", "One", true), conn("two", "Two", true)];
+    f.save(&cfg);
+    status::mark_failed(&f.env, "gone", "credit", 1).unwrap();
+    status::mark_failed(&f.env, "two", "quota", 2).unwrap();
+    let config_before = f.config_bytes();
+    plugin_option::sync(&f.with_option("one,two")).unwrap();
+    assert_eq!(f.config_bytes(), config_before);
+    let marks = status::failed(&f.env);
+    assert!(!marks.contains_key("gone"), "{marks:?}");
+    assert!(marks.contains_key("two"), "{marks:?}");
+    assert_eq!(plugin_option::stored(&f.env), ["one", "two"]);
+}
+
+#[test]
+fn a_sweep_with_no_stale_mark_writes_nothing() {
+    let f = fx();
+    f.save(&base());
+    plugin_option::sync(&f.with_option("one,two")).unwrap();
+    status::mark_failed(&f.env, "one", "credit", 1).unwrap();
+    let state = config::helper_dir(&f.env).join("connections-state.json");
+    let key = |p: &Path| {
+        let m = fs::metadata(p).unwrap();
+        (m.ino(), m.mtime(), m.mtime_nsec(), fs::read(p).unwrap())
+    };
+    let before = key(&state);
+    plugin_option::sync(&f.with_option("one,two")).unwrap();
+    assert_eq!(key(&state), before, "connections-state.json was rewritten");
 }

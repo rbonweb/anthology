@@ -2960,11 +2960,47 @@ mod project_own {
         assert_eq!(notes.len(), 1, "{out:?}");
         assert!(notes[0].contains("has space"), "{notes:?}");
         assert!(notes[0].contains("plugin settings"), "{notes:?}");
+        assert!(notes[0].contains("Configure options"), "{notes:?}");
         assert_eq!(
             fs::read(anthology_helper::config::config_path(&f.env())).unwrap(),
             before
         );
         assert_eq!(helper_ids(&f), ["p1"]);
+    }
+
+    #[test]
+    fn a_busy_helper_config_is_a_short_skip_and_never_holds_session_start() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let held = anthology_helper::config::lock(&f.env())
+            .expect("lock")
+            .expect("a lock file");
+        let start = std::time::Instant::now();
+        let env = f.env().with(OPTION_ENV, "opt-1,opt-2");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let said = lines(&out).join("\n");
+        assert!(said.contains("another helper command"), "{said}");
+        assert!(!said.contains("Configure options"), "{said}");
+        assert_eq!(helper_ids(&f), ["p1"]);
+        drop(held);
+    }
+
+    #[test]
+    fn a_config_problem_is_not_blamed_on_the_plugin_option() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        write(
+            &anthology_helper::config::config_path(&f.env()),
+            "{ not json",
+            Some(0o600),
+        );
+        let env = f.env().with(OPTION_ENV, "opt-1");
+        let said = lines(&f.go_d(&f.deps(), None, &env, &[])).join("\n");
+        assert!(said.contains("config.json"), "{said}");
+        assert!(!said.contains("Configure options"), "{said}");
     }
 
     #[test]

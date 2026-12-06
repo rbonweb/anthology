@@ -193,8 +193,9 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
     let option_ids = plugin_option::stored(env);
     if !option_ids.is_empty() && !a.connections.is_empty() {
         errors.push(format!(
-            "--connection is refused: the plugin option {} controls the connection list; set the ids in the Anthology plugin settings, or clear that option to type them here",
-            plugin_option::OPTION_KEY
+            "--connection is refused: the plugin option {} controls the connection list; set the ids {}, or clear that option to type them here",
+            plugin_option::OPTION_KEY,
+            plugin_option::WHERE_TO_SET
         ));
     }
     // Go and no connection on a first setup: the shipped defaults are console roles, which need a
@@ -665,6 +666,19 @@ pub fn apply(
     repo: &Repo,
     write_switch: &dyn Fn(&Path) -> Result<bool, String>,
 ) -> Value {
+    apply_with(env, a, repo, write_switch, &|| {})
+}
+
+/// [`apply`], and `release` is called once everything is written, before the first check call.
+/// The CLI lets go of the config lock there: a check call can take 30 seconds, and nothing the
+/// lock guards is left to do.
+pub fn apply_with(
+    env: &Env,
+    a: &SetupArgs,
+    repo: &Repo,
+    write_switch: &dyn Fn(&Path) -> Result<bool, String>,
+    release: &dyn Fn(),
+) -> Value {
     let plan = plan(env, a, repo);
     if !plan.errors.is_empty() {
         return refused(&plan.errors);
@@ -698,6 +712,7 @@ pub fn apply(
         ("repo_switch", text(switch)),
     ];
     // Everything is written: a check that fails changes nothing that was saved.
+    release();
     if a.check {
         let checks = run_checks(env, &plan);
         out.push(("connections", connection_rows(&plan.cfg, &checks)));

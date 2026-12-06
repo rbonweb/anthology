@@ -12,7 +12,7 @@ use anthology_helper::config::{self, Role};
 use anthology_helper::keyfile::key_dir;
 use anthology_helper::pairing::Endpoint;
 use anthology_helper::plugin_option::{self, OPTION_ENV};
-use anthology_helper::setup::{Repo, SetupArgs, apply, preview};
+use anthology_helper::setup::{self, Repo, SetupArgs, apply, preview};
 use anthology_helper::terms;
 use anthology_pycompat::json::{self, Value};
 use anthology_testkit::http::{Route, TestServer};
@@ -566,6 +566,37 @@ fn apply_check_saves_the_config_then_reports_each_connection_and_never_the_key()
     assert_eq!(server.requests().len(), 1);
     assert!(!text(&out).contains(&f.key));
     assert!(config::config_path(&f.env).exists());
+}
+
+/// The config lock is let go after the save and before the first check call, so a session start
+/// that wants it is not held up by a check that can take 30 seconds.
+#[test]
+fn apply_releases_the_config_lock_after_the_save_and_before_the_checks() {
+    let f = with_key_file();
+    let server = TestServer::http();
+    server.route(
+        "/inference/anthropic/v1/messages",
+        Route::ok(br#"{"id":"m","type":"message","role":"assistant","content":[]}"#),
+    );
+    let env = f.env.clone().with(
+        "ANTHOLOGY_HELPER_TEST_CONSOLE",
+        &server.url("/inference/anthropic"),
+    );
+    let mut a = args(&f);
+    a.check = true;
+    let released = Cell::new(0);
+    let release = || {
+        released.set(released.get() + 1);
+        assert!(
+            config::config_path(&env).exists(),
+            "released before the save"
+        );
+        assert!(server.requests().is_empty(), "released after a check call");
+    };
+    let out = setup::apply_with(&env, &a, &repo(&f, false), &never_written, &release);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    assert_eq!(released.get(), 1);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]
