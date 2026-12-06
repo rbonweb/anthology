@@ -2,6 +2,7 @@
 ## feedback
 - [Fetch origin build first](feedback-worktree-base-can-be-stale.md) — The agent worktree can branch from an old build commit; fetch and fast-forward before editing
 ## project
+- [Guard path limits appear on two pages](project-guard-limit-docs-mirror.md) — The parent-folder mount limit and the path readings since #452 are in SECURITY.md and docs/guardrails.md; change both
 - [Helper docs: pinned text and key-read facts](project-helper-docs-pins-and-key-reads.md) — Helper page text that tests pin, and the key-read and session-line facts a helper docs edit must match
 - [Adding a model-invoked skill: the places it touches](project-new-skill-checklist.md) — A new plugins/anthology/skills folder needs the session_start skills_folder_test list, a DOC_PAGES entry plus…
 - [Skill packs page mirrors packs.rs](project-skill-packs-docs-mirror.md) — docs/skill-packs.md repeats the packs.rs exit codes, limits, runs_code keys and attach checks, so both change together
