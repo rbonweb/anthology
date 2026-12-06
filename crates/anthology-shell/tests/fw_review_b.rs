@@ -5,9 +5,11 @@
 //! Rust is stricter here (D-8). Every "clear" row is an everyday form of the same programs, which must stay
 //! complete and must not read as a browser install. The G1 helpers are copied from `fw_i.rs`.
 
-use std::time::{Duration, Instant};
-
 use anthology_shell::{Analysis, Entry, analyze};
+
+#[path = "support/growth.rs"]
+mod growth;
+use growth::assert_grows_slowly;
 
 const HOME: &str = "/home/tester";
 
@@ -450,32 +452,44 @@ fn stdin_lines_over_the_cap_are_read() {
 
 #[test]
 fn part_b_shapes_stay_quick_at_100_kb() {
-    let fill = |unit: &str, tail: &str| format!("{}{tail}", unit.repeat(100_000 / unit.len()));
-    let shapes = [
+    // each shape is built to about `bytes`; 4x the input (25 KB to 100 KB) costs less than 10x
+    type Build = Box<dyn Fn(usize) -> String>;
+    let fill = |unit: &'static str, tail: &'static str| -> Build {
+        Box::new(move |bytes| format!("{}{tail}", unit.repeat(bytes / unit.len())))
+    };
+    let shapes: Vec<Build> = vec![
         fill("{a,b}", ""),
         fill("{a,b} ", ""),
         fill("{", "a,b}"),
         fill("{a,", "b"),
-        format!("echo {}{}", "{a,".repeat(5000), "}".repeat(5000)),
-        format!(
-            "curl -d '{{\"k\":1,\"v\":[{}]}}' x",
-            "{\"a\":1,\"b\":2},".repeat(5000)
-        ),
+        Box::new(|bytes| {
+            format!(
+                "echo {}{}",
+                "{a,".repeat(bytes / 20),
+                "}".repeat(bytes / 20)
+            )
+        }),
+        Box::new(|bytes| {
+            format!(
+                "curl -d '{{\"k\":1,\"v\":[{}]}}' x",
+                "{\"a\":1,\"b\":2},".repeat(bytes / 20)
+            )
+        }),
         fill("let 'a[$(ls)]=1'; ", ""),
         fill("declare 'a[", "$(ls)]'"),
-        format!("echo -e '{}' | sh", "\\x20\\0040".repeat(10_000)),
-        format!("printf '%b' {} | xargs echo", "'\\0040a' ".repeat(10_000)),
+        Box::new(|bytes| format!("echo -e '{}' | sh", "\\x20\\0040".repeat(bytes / 10))),
+        Box::new(|bytes| {
+            format!(
+                "printf '%b' {} | xargs echo",
+                "'\\0040a' ".repeat(bytes / 10)
+            )
+        }),
     ];
-    for shape in &shapes {
-        let start = Instant::now();
-        let a = analyze(shape, HOME);
-        let took = start.elapsed();
-        assert!(
-            took < Duration::from_secs(8),
-            "{:?}... took {took:?} (incomplete {})",
-            &shape[..40.min(shape.len())],
-            a.incomplete
-        );
+    for make in &shapes {
+        let sample = make(100);
+        assert_grows_slowly(&format!("{sample:?}..."), 25_000, make, |shape| {
+            analyze(shape, HOME);
+        });
     }
     // a JSON body is quoted text, not brace expressions: it stays complete
     let json = format!(

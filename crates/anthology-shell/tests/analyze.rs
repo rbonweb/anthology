@@ -9,6 +9,10 @@ use anthology_shell::{
 };
 use proptest::prelude::*;
 
+#[path = "support/growth.rs"]
+mod growth;
+use growth::assert_grows_slowly;
+
 const HOME: &str = "/home/tester";
 
 fn progs(a: &Analysis) -> Vec<&str> {
@@ -992,14 +996,8 @@ fn a_path_regex_limit_sets_incomplete() {
 
 // ------------------------------------------------------------------ fail-closed bounds
 
-/// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a regression.
-fn assert_quick(what: &str, bound: Duration, f: impl FnOnce()) {
-    let bound = bound.max(Duration::from_secs(8));
-    let start = Instant::now();
-    f();
-    let took = start.elapsed();
-    assert!(took < bound, "{what}: {took:?} (bound {bound:?})");
-}
+// Each growth test grows its input 4 times (`assert_grows_slowly`): the cost may not grow 10 times. A
+// runner's speed cancels out of that, and a quadratic blow-up (16 times) does not.
 
 #[test]
 fn deep_find_exec_is_walked_without_recursion_and_capped() {
@@ -1009,18 +1007,21 @@ fn deep_find_exec_is_walked_without_recursion_and_capped() {
     let a = analyze(&deep(40), HOME);
     assert!(!a.incomplete);
     assert_eq!(a.entries.len(), 41);
-    assert_quick("find cap", Duration::from_secs(1), || {
-        assert!(analyze(&deep(400), HOME).incomplete);
-        assert!(analyze(&deep(1500), HOME).incomplete);
+    assert_grows_slowly("find cap", 400, deep, |command| {
+        assert!(analyze(command, HOME).incomplete);
     });
 }
 
 #[test]
 fn quadratic_option_rescans_stop_at_the_budget() {
-    let command = format!("docker run img{}", " fish -cX".repeat(4000));
-    assert_quick("docker fish rescan", Duration::from_secs(5), || {
-        assert!(analyze(&command, HOME).incomplete);
-    });
+    assert_grows_slowly(
+        "docker fish rescan",
+        2000,
+        |n| format!("docker run img{}", " fish -cX".repeat(n)),
+        |command| {
+            assert!(analyze(command, HOME).incomplete);
+        },
+    );
 }
 
 #[test]

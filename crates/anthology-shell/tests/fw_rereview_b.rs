@@ -7,9 +7,11 @@
 //! reference misses each of them, so Rust is stricter (D-8, or the oracle applies the rule too). Every
 //! "clear" row is a negative control. The G1 helper below is fw_review_a.rs's.
 
-use std::time::{Duration, Instant};
-
 use anthology_shell::{Analysis, Entry, analyze};
+
+#[path = "support/growth.rs"]
+mod growth;
+use growth::assert_grows_slowly;
 
 const HOME: &str = "/home/tester";
 
@@ -397,30 +399,14 @@ fn re_review_shapes_stay_linear_at_100_kb() {
         "unset 'a[1]'; ",
     ];
     for unit in units {
-        let mut best = None;
-        for _ in 0..3 {
-            let small = {
-                let text = fill(unit, 25_000);
-                let start = Instant::now();
-                analyze(&text, HOME);
-                start.elapsed()
-            };
-            let text = fill(unit, 100_000);
-            let start = Instant::now();
-            let a = analyze(&text, HOME);
-            let large = start.elapsed();
-            // 4x input costs less than 10x (floor 0.5 s); 8 s is only a catastrophe guard
-            let ok = large < Duration::from_secs(8)
-                && large < (small * 10).max(Duration::from_millis(500));
-            best = Some((ok, small, large, a.incomplete));
-            if ok {
-                break;
-            }
-        }
-        let (ok, small, large, incomplete) = best.unwrap();
-        assert!(
-            ok,
-            "{unit:?}: 25 KB {small:?}, 100 KB {large:?} (incomplete {incomplete})"
+        // 4x input (25 KB to 100 KB) costs less than 10x
+        assert_grows_slowly(
+            &format!("{unit:?}"),
+            25_000,
+            |bytes| fill(unit, bytes),
+            |text| {
+                analyze(text, HOME);
+            },
         );
     }
 }
