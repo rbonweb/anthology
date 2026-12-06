@@ -2918,6 +2918,101 @@ mod project_own {
         assert!(ctx.find("# Anthology routing guide").unwrap() < ctx.find(MAP_LINE).unwrap());
     }
 
+    const OPTION_ENV: &str = "CLAUDE_PLUGIN_OPTION_CONSOLE_PROVIDER_IDS";
+
+    fn helper_ids(f: &Fx) -> Vec<String> {
+        anthology_helper::config::load(&f.env())
+            .expect("load")
+            .expect("a config")
+            .connections
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    fn option_notes(out: &Value) -> Vec<String> {
+        lines(out)
+            .into_iter()
+            .filter(|l| l.contains("console_provider_ids"))
+            .collect()
+    }
+
+    #[test]
+    fn the_plugin_option_ids_are_synced_into_the_helper_config_at_session_start() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let env = f.env().with(OPTION_ENV, "opt-1, opt-2");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        assert_eq!(helper_ids(&f), ["opt-1", "opt-2"]);
+        assert!(option_notes(&out).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_bad_plugin_option_id_is_one_note_and_no_sync() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let before = fs::read(anthology_helper::config::config_path(&f.env())).unwrap();
+        let env = f.env().with(OPTION_ENV, "opt-1,has space");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        let notes = option_notes(&out);
+        assert_eq!(notes.len(), 1, "{out:?}");
+        assert!(notes[0].contains("has space"), "{notes:?}");
+        assert!(notes[0].contains("plugin settings"), "{notes:?}");
+        assert_eq!(
+            fs::read(anthology_helper::config::config_path(&f.env())).unwrap(),
+            before
+        );
+        assert_eq!(helper_ids(&f), ["p1"]);
+    }
+
+    #[test]
+    fn without_the_plugin_option_session_start_touches_no_helper_file() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        let out = f.go();
+        assert!(option_notes(&out).is_empty());
+        assert!(
+            !anthology_helper::config::helper_dir(&f.env()).exists(),
+            "a helper folder appeared"
+        );
+        ready_helper(&f);
+        let path = anthology_helper::config::config_path(&f.env());
+        let before = fs::read(&path).unwrap();
+        f.go();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(
+            !anthology_helper::config::helper_dir(&f.env())
+                .join("plugin-ids.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn session_start_with_the_option_rewrites_nothing_the_second_time_and_spares_the_settings() {
+        use std::os::unix::fs::MetadataExt;
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let settings = f.config().join("settings.json");
+        write(&settings, "{\"pluginConfigs\": {}}\n", None);
+        let env = f.env().with(OPTION_ENV, "opt-1,opt-2");
+        f.go_d(&f.deps(), None, &env, &[]);
+        let path = anthology_helper::config::config_path(&f.env());
+        let first = fs::metadata(&path).unwrap();
+        f.go_d(&f.deps(), None, &env, &[]);
+        let second = fs::metadata(&path).unwrap();
+        assert_eq!(
+            (first.ino(), first.mtime_nsec()),
+            (second.ino(), second.mtime_nsec())
+        );
+        assert_eq!(
+            fs::read_to_string(&settings).unwrap(),
+            "{\"pluginConfigs\": {}}\n"
+        );
+    }
+
     #[test]
     fn no_line_without_a_config_or_with_a_bad_key_file() {
         if !needs_git() {

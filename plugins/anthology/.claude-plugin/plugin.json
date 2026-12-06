@@ -7,6 +7,13 @@
   "repository": "https://github.com/rbonweb/anthology",
   "engines": { "claude-code": ">=2.1.330" },
   "types": "./types/anthology.d.ts",
+  "userConfig": {
+    "console_provider_ids": {
+      "type": "string",
+      "title": "Helper: Console provider ids",
+      "description": "Optional. The OpenCode Console provider ids the helper uses, separated by commas, for example: console-anthropic, console-anthropic-2. The order is the failover order: the helper uses the first id that works and moves to the next when one runs out of credit or quota. When set, this list replaces the connections in the helper's own config. Leave it empty to keep that list."
+    }
+  },
   "dependencies": [
     { "name": "anthology-guardrails", "version": "~0.2.7" },
     { "name": "anthology-superpowers", "version": "~0.2" }

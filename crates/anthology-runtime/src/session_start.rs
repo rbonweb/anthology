@@ -130,6 +130,9 @@ pub const NOT_A_REPO: &str = "anthology: this folder is not a git repo, but git 
 /// Said after the guide for a repo approved in setup. The architect run for a missing project
 /// map is for those repos only, so it is not in the guide itself, which every repo gets.
 pub const MAP_LINE: &str = "This repo is approved in /anthology:setup. Before planning, read `.claude/memory/reference-project-map.md`; missing: dispatch anthology:architect.";
+/// Ends the session-start note for a plugin option that could not be synced.
+const HELPER_IDS_FIX: &str = "Nothing was synced. Set the ids in the Anthology plugin settings (/plugin, Installed tab, Configure options).";
+
 /// Said after the map line for an approved repo that turned the helper on, when the helper's
 /// config and key file pass [`anthology_helper::gate::config_ready`].
 pub const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run --mode write|read --spec FILE --scope PATH,... [--test CMD --test-image IMG] [--mcp SERVER] [--input FILE] [--urgent]` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result; a read job's answer is the file at its `out` path. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, dispatch Sonnet now when `on_quota` is `sonnet` or `resets_at` is null, else wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path when there is one.";
@@ -509,6 +512,7 @@ pub mod label {
     pub const SUBAGENT: &str = "the subagent model check";
     pub const GIT_FOLDER: &str = "the git folder check";
     pub const MEMORY: &str = "memory sync";
+    pub const HELPER_IDS: &str = "the helper connection ids sync";
     pub const GUIDE: &str = "reading the routing guide";
     pub const PROJECT: &str = "reading the repo's own agents and skills";
     pub const SWITCHES: &str = "reading the repo's .claude/anthology.json";
@@ -1395,6 +1399,20 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
         );
         warnings.extend(w);
     }
+
+    step(
+        &mut warnings,
+        label::HELPER_IDS,
+        |w| {
+            // The plugin option reaches only hook processes, so this hook copies it into the
+            // helper's own files. A bad id is one note and nothing is synced.
+            if let Err(e) = anthology_helper::plugin_option::sync(env) {
+                w.push(format!("anthology helper: {e}. {HELPER_IDS_FIX}"));
+            }
+            Ok(())
+        },
+        (),
+    );
 
     let (memory, messages) = memory_step(&mut warnings, &cwd, env, deps);
     // A compact that runs in a git worktree the session moved into (or an agent's worktree)

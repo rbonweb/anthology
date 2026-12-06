@@ -14,6 +14,7 @@ use anthology_helper::failover::Failure;
 use anthology_helper::http::{self, CheckResult, Endpoints};
 use anthology_helper::keyfile;
 use anthology_helper::pairing::Endpoint;
+use anthology_helper::plugin_option;
 use anthology_helper::status;
 use anthology_pycompat::json::{self, Int, Map, Value};
 
@@ -135,6 +136,18 @@ fn parse(args: &[OsString]) -> Result<Cmd, String> {
 
 fn execute(args: &[OsString], env: &Env) -> Result<Map, String> {
     let cmd = parse(args)?;
+    // While the plugin option holds ids it is the list: these commands would only be undone by
+    // the next session start.
+    let edits_list = matches!(
+        cmd,
+        Cmd::Add { .. } | Cmd::Remove(_) | Cmd::Move { .. } | Cmd::Discover { add: true }
+    );
+    if edits_list && plugin_option::controls_list(env) {
+        return Err(format!(
+            "the plugin option {} of the Anthology plugin controls the connection list (its ids and their order); change it in Claude Code's plugin settings (/plugin, Installed tab, Configure options), or clear it to manage the list with this command. enable, disable and check still work",
+            plugin_option::OPTION_KEY
+        ));
+    }
     // A change reads, edits and writes the config under one lock, so two at once lose nothing.
     let changes = !matches!(
         cmd,
@@ -499,6 +512,62 @@ mod tests {
         let err = discover_with(&env, &mut cfg, listed, true).expect_err("refused");
         assert!(err.contains("connection id"), "{err}");
         assert_eq!(ids(&env).len(), 1);
+    }
+
+    fn call(env: &Env, args: &[&str]) -> (i32, String) {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let out = run_with(&args, env);
+        (out.code, String::from_utf8(out.stdout).expect("utf-8"))
+    }
+
+    #[test]
+    fn add_remove_move_and_discover_add_refuse_while_the_plugin_option_controls_the_list() {
+        let (dir, env, _cfg) = setup();
+        let settings = dir.path().join(".claude/settings.json");
+        std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&settings, "{\"theme\": \"dark\"}\n").expect("write");
+        let option = env.clone().with(plugin_option::OPTION_ENV, "a,b");
+        plugin_option::sync(&option).expect("sync");
+        let before = std::fs::read(config::config_path(&env)).expect("read");
+        for args in [
+            &["add", "c", "--label", "C"][..],
+            &["remove", "a"],
+            &["move", "b", "1"],
+            &["discover", "--add"],
+        ] {
+            let (code, out) = call(&env, args);
+            assert_eq!(code, 1, "{args:?}: {out}");
+            assert!(out.contains("console_provider_ids"), "{args:?}: {out}");
+            assert!(out.contains("plugin settings"), "{args:?}: {out}");
+        }
+        assert_eq!(
+            std::fs::read(config::config_path(&env)).expect("read"),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(&settings).expect("read"),
+            "{\"theme\": \"dark\"}\n"
+        );
+        // Turning a connection on or off, and listing, still work.
+        let (code, out) = call(&env, &["disable", "b"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = call(&env, &["enable", "b"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = call(&env, &["list"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("\"id\": \"b\""), "{out}");
+    }
+
+    #[test]
+    fn the_commands_work_as_before_without_the_option() {
+        let (_dir, env, _cfg) = setup();
+        let (code, out) = call(&env, &["add", "c", "--label", "C"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = call(&env, &["move", "c", "1"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = call(&env, &["remove", "a"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(ids(&env), [("c".to_string(), "C".to_string())]);
     }
 
     #[test]
