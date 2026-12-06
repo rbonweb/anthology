@@ -1026,18 +1026,78 @@ fn quadratic_option_rescans_stop_at_the_budget() {
 
 #[test]
 fn many_substitutions_in_one_command_cost_linear_time() {
-    // `resolve_holders` looked each probe word up in the list of substitutions: words times substitutions
-    // (25 KB took 5 ms, 100 KB took 99 ms)
-    for unit in ["$( ) ", "$( ${ ) ", "a$(x)b "] {
+    // `add_one` looked each word up in the list of holders (words that held a substitution, a parameter or a
+    // glob), in `resolve_holders`, `held_program` and the assignment checks: words times holders. Before the
+    // fix `$( ) ` repeated to 25 KB took 5.7 ms and to 100 KB 101 ms (about 17 times). A head that is a
+    // literal word passes `resolve_holders` and reaches `held_program` (`ls $( ) ` took 24 ms and 435 ms,
+    // about 18 times; `ls $x ` and `ls *.c ` about 16 times). Fixing only `resolve_holders` leaves the
+    // three `ls` units red, and fixing only `held_program` and the rest leaves the `$( ) ` units red. Units
+    // that make an entry each (`$(a) `) run into the work budget first and stay cheap either way.
+    for (head, unit) in [
+        ("", "$( ) "),
+        ("ls ", "$( ) "),
+        ("FOO=1 ls ", "$( ) "),
+        ("ls ", "$x "),
+        ("ls ", "*.c "),
+    ] {
         assert_grows_slowly(
-            unit,
-            5000,
-            |n| unit.repeat(n),
+            &format!("{head}{unit}"),
+            25_000 / unit.len(),
+            |n| format!("{head}{}", unit.repeat(n)),
             |command| {
                 analyze(command, HOME);
             },
         );
     }
+}
+
+#[test]
+fn several_holders_in_one_command_read_as_before() {
+    // pins the output of `add_one`'s holder lookups (set lookups since PR 457) for commands with more than
+    // one holder: what runs, and whether the analysis is complete
+    let read = |command: &str| {
+        let a = analyze(command, HOME);
+        let entries: Vec<(String, Vec<String>)> = a
+            .entries
+            .iter()
+            .map(|e| (e.prog.clone(), e.args.clone()))
+            .collect();
+        (a.incomplete, entries)
+    };
+    let run = |prog: &str, args: &[&str]| (prog.to_string(), strings(args));
+    // the program is a substitution that names one program: it is that program
+    assert_eq!(
+        read("$(which sudo) $(which npx) playwright install"),
+        (
+            false,
+            vec![
+                run("which", &["sudo"]),
+                run("which", &["npx"]),
+                run("playwright", &["install"])
+            ]
+        )
+    );
+    assert_eq!(
+        read("FOO=$(x) BAR=$(y) npx playwright install"),
+        (
+            false,
+            vec![
+                run("x", &[]),
+                run("y", &[]),
+                run("playwright", &["install"])
+            ]
+        )
+    );
+    assert_eq!(
+        read("ls $x $(a) *.c"),
+        (false, vec![run("a", &[]), run("ls", &["$x", "", "*.c"])])
+    );
+    // a program from a parameter, with a substitution after it: too complex
+    assert!(read("$x playwright install $(a)").0);
+    assert!(read("$(echo ls) a").0);
+    // a name set from an expansion
+    assert!(read("read RANDOM $(a) $(b)").0);
+    assert!(read("read -r a $x $(b)").0);
 }
 
 #[test]

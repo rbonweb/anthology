@@ -20,9 +20,12 @@ const CLEAR_RATIO: u32 = 6;
 pub const LINEAR_LIMIT: u32 = 10;
 
 /// The limit for an input whose size is capped by the code (a chain of at most 64 wrappers, say) and
-/// whose cost may be a polynomial of the size, a few microseconds of fixed work apart from it. It
-/// still tells such a cost from an exponential one, which is what a test of that kind guards.
-pub const CAPPED_LIMIT: u32 = 100;
+/// whose cost is a polynomial of the size above 2, so 4 times the size costs more than 10 times as much
+/// (a chain of 8 wrappers costs 14 to 23 microseconds, 32 cost 90 to 410: 6 to 18 times). 30 passes
+/// that and fails a cubic cost (64 times, less the fixed work) and anything steeper, an exponential one
+/// included. A test with this limit also needs an absolute bound on the capped size itself, which has a
+/// known worst case.
+pub const CAPPED_LIMIT: u32 = 30;
 
 /// What [`measure_growth`] saw, in the round in the middle.
 pub struct Growth {

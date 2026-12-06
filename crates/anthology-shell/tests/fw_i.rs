@@ -10,6 +10,8 @@
 //! programs these payloads reach. A row "runs" when some entry or alternate reading (`Analysis.alternates`,
 //! which the guard checks against G1 only, lead ruling Q3=A) is a G1 install and the analysis is complete.
 
+use std::time::{Duration, Instant};
+
 use anthology_shell::{Analysis, Entry, Opaque, analyze};
 
 #[path = "support/growth.rs"]
@@ -1235,15 +1237,20 @@ fn long_wrapper_chains_still_show_the_install() {
         "sudo ",
         "timeout 5 ",
     ] {
-        // 5 wrappers, then 20. The cost of a chain is a polynomial of its length (a chain over 64 is too
-        // complex), not linear: 5 wrappers cost about 10 microseconds and 20 cost 40 to 120. The limit
-        // is that of a capped size, which still fails an exponential cost.
-        growth::assert_grows_within(
-            unit,
-            5,
-            growth::CAPPED_LIMIT,
-            |n| format!("{}npx playwright install", unit.repeat(n)),
-            |command| assert_runs(&[command.as_str()]),
-        );
+        let chain = |n: usize| format!("{}npx playwright install", unit.repeat(n));
+        // the install of a 20-wrapper chain is still seen
+        assert_runs(&[chain(20).as_str()]);
+        // The cost of a chain is a polynomial of its length above 2 (a chain over 64 is too complex), not
+        // linear: 8 wrappers cost 14 to 23 microseconds and 32 cost 90 to 410. So the growth limit is that
+        // of a capped size (a cubic or steeper cost fails it) ...
+        growth::assert_grows_within(unit, 8, growth::CAPPED_LIMIT, chain, |command| {
+            analyze(command, HOME);
+        });
+        // ... and the longest chain, where the budget stops the analysis (under a millisecond), gets a
+        // bound no runner comes near: only a blow-up reaches it
+        let longest = chain(64);
+        let start = Instant::now();
+        analyze(&longest, HOME);
+        assert!(start.elapsed() < Duration::from_secs(1), "{unit:?} x 64");
     }
 }

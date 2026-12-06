@@ -3295,8 +3295,8 @@ impl<'a> Ctx<'a> {
             // Re-review R1: a name it sets that is an integer variable (`read -r RANDOM < t`, `mapfile -t
             // RANDOM < t`), or that comes from an expansion, gets its value evaluated as arithmetic
             for (j, name) in input_targets(&prog, &args) {
-                let dynamic = words.len() != tokens.len()
-                    || held_at.contains(&(program_at + 1 + j));
+                let dynamic =
+                    words.len() != tokens.len() || held_at.contains(&(program_at + 1 + j));
                 if dynamic || INTEGER_SPECIALS.contains(&name) {
                     integer_unproven = true;
                     self.integer_stop.get_or_insert_with(|| {
