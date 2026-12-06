@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "bash": "command -v atl >/dev/null 2>&1 || exit 0; exec atl hook copilot",
+        "powershell": "if (Get-Command atl -ErrorAction SilentlyContinue) { atl hook copilot }",
+        "cwd": ".",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}

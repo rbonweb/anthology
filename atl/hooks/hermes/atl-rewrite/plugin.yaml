@@ -1,0 +1,8 @@
+name: atl-rewrite
+version: "0.1.0"
+description: Rewrite Hermes terminal commands through ATL before execution.
+author: ATL Contributors
+hooks:
+  - pre_tool_call
+provides_hooks:
+  - pre_tool_call
