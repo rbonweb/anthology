@@ -2,6 +2,7 @@
 ## feedback
 - [Fetch origin build first](feedback-worktree-base-can-be-stale.md) — The agent worktree can branch from an old build commit; fetch and fast-forward before editing
 ## project
+- [Board skill and docs name the GitHub labels exactly](project-board-skill-github-labels.md) — plugins/anthology/skills/board/SKILL.md and docs/board.md list the GitHub label names of the lead plan;…
 - [Guard path limits appear on two pages](project-guard-limit-docs-mirror.md) — The parent-folder mount limit and the path readings since #452 are in SECURITY.md and docs/guardrails.md; change both
 - [Helper docs: pinned text and key-read facts](project-helper-docs-pins-and-key-reads.md) — Helper page text that tests pin, and the key-read and session-line facts a helper docs edit must match
 - [Routing guide lines pinned by tests](project-routing-guide-pinned-needles.md) — Which guide and large-builds phrases tests pin, the guide character cap (5901 now), and what room is left
