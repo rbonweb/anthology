@@ -117,7 +117,7 @@ fn test_real_pins_match_the_plan() {
     let wd = get(&p, "web-design-guidelines");
     assert_eq!(
         field(wd, "commit"),
-        Some("1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62")
+        Some("5a37a6329fbad3666c3207392a6a7c0110e92efb")
     );
     assert_eq!(field(wd, "path"), Some("skills/web-design-guidelines"));
     assert!(wd.get("license_file").unwrap().is_null());

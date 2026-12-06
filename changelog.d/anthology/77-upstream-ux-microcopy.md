@@ -1,0 +1,1 @@
+- Update: the vendored `ux-microcopy` knowledge takes one upstream edge case: when a request sets a character limit, the limit wins over length but never over meaning, so the writer cuts words before facts and names any fact that did not fit.

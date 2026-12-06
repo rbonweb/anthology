@@ -153,7 +153,7 @@ fn the_marketing_sources_are_pinned() {
             "https://github.com/humbleteam/ux-writing",
             "",
             "main",
-            "c6a63c59c846c6cadc3d8b1067b4bec531c8f2dc",
+            "bcd480347d713a7f4de1bbcc60f23b709f50eab3",
             "MIT",
         ),
     ];

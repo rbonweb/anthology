@@ -240,10 +240,10 @@ Pins were resolved read-only with `gh api` and `git ls-remote`. SPDX ids come fr
 | `anthropics/knowledge-work-plugins` | `engineering/`, `design/`, `product-management/`, `marketing/` | `0e0fcacddcc892eb92a1b7873ff9d68159c47571` (`main` head; all four plugin.json at 1.2.0, the same commit the directory serves as 1.2.0) | Apache-2.0 |
 | `uxkin/agent` | `plugins/website-design/` | branch **`website-design`** = `07e8f5f61421c7268fddc1511878fb09945da854` (plugin 1.0.0). The folder is not on `main`. | MIT |
 | `anthropics/skills` | `skills/frontend-design/` | `e4bb5d960d87126ff3b3a8af1a104b7db67560ba` (`main` head) | Apache-2.0 (folder `LICENSE.txt`; the repo has no top-level license) |
-| `vercel-labs/agent-skills` | `skills/web-design-guidelines/` | `1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62` (`main` head) | MIT (stated in README; the repo has no LICENSE file) |
+| `vercel-labs/agent-skills` | `skills/web-design-guidelines/` | `5a37a6329fbad3666c3207392a6a7c0110e92efb` (`main` head) | MIT (stated in README; the repo has no LICENSE file) |
 | `leonxlnx/taste-skill` | design-taste-frontend | tag `v2.5.1` = `f6b76575f949707b4e3c37cd86cb44b0b98643e8` | MIT |
 | `multica-ai/andrej-karpathy-skills` | `skills/karpathy-guidelines/` | `2c606141936f1eeef17fa3043a72095b4765b9c2` (`main` head, pinned 2026-11-21) | MIT (declared in README, SKILL.md frontmatter and plugin.json, author forrestchang; the repo has no LICENSE file) |
-| `juliusbrussee/caveman` | `skills/caveman/` | tag `v4.1.0` = `1e91f1306d602d4ca23618701b1185575ae1869b` | Apache-2.0 |
+| `juliusbrussee/caveman` | `skills/caveman/` | tag `v5.1.0` = `35c0b3066f039a5e49f07faec2585270da15e37f` | Apache-2.0 |
 | `cuellarfr/design-skills` | whole repo | `7e25e66e87f64f9d3dea22198f9e29937e7c48f5` (`main` head = 1.0.0; no tags) | MIT |
 | ui-taste (uizze.sh) | `/.well-known/skills/ui-taste/` | `CHECKSUMS.sha256` sha256 `405765de761bfaeed98407e75bb6fe67cf9b6f0179562453554f2e9ddacd1612` (25 entries, manifest version `uizze-design-v14`) | Apache-2.0 (shipped LICENSE, matching its checksum line) |
 | `rbonweb/rtk` (fork) | whole repo | `develop` = `9b790c414de16f5fb688126b3945c73aa0e0218e` | Apache-2.0 |

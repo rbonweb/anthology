@@ -1,0 +1,1 @@
+- Update: the vendored `web-design-guidelines` knowledge (version 1.1.0) now ships its rules in `references/command.md`, so a UI review reads them from the plugin instead of fetching them from the network.
