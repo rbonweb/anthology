@@ -509,6 +509,7 @@ pub mod label {
     pub const SUBAGENT: &str = "the subagent model check";
     pub const GIT_FOLDER: &str = "the git folder check";
     pub const MEMORY: &str = "memory sync";
+    pub const HELPER_IDS: &str = "the helper connection ids sync";
     pub const GUIDE: &str = "reading the routing guide";
     pub const PROJECT: &str = "reading the repo's own agents and skills";
     pub const SWITCHES: &str = "reading the repo's .claude/anthology.json";
@@ -1017,8 +1018,19 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
 /// and skills with the agent choice ([`project::section`]), and, for an approved repo,
 /// [`MAP_LINE`] and, when the repo turned the helper on and it is ready, [`HELPER_LINE`]. Empty
 /// for none. A choice the repo's file made but is not approved to make is
-/// ignored, and the note for it goes to `warnings`.
-fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -> String {
+/// ignored, and the note for it goes to `warnings`. The helper line ends with one sentence on
+/// whether the default role's model can be reached on Console
+/// ([`anthology_helper::session_check`]). `clock` is epoch seconds, for its cache, and the seconds
+/// since the hook started: the check is left out (the line stays) when its limit no longer fits
+/// in [`DEADLINE`].
+fn repo_extras(
+    env: &Env,
+    cwd: &Path,
+    repo: &Path,
+    clock: (i64, f64),
+    warnings: &mut Vec<String>,
+) -> String {
+    let (now, elapsed) = clock;
     let mut blocks = Vec::new();
     let (choice, ignored) = project::agent_choice(env, cwd);
     warnings.extend(ignored);
@@ -1030,7 +1042,14 @@ fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -
         if project::switch(&project::repo_dir(cwd), project::HELPER_KEY) == Some(true)
             && anthology_helper::gate::config_ready(env)
         {
-            blocks.push(HELPER_LINE.to_string());
+            let room = elapsed <= DEADLINE - anthology_helper::session_check::LIMIT.as_secs_f64();
+            let sentence = room
+                .then(|| anthology_helper::session_check::sentence(env, now))
+                .flatten();
+            blocks.push(match sentence {
+                Some(sentence) => format!("{HELPER_LINE} {sentence}"),
+                None => HELPER_LINE.to_string(),
+            });
         }
     }
     blocks.join("\n\n")
@@ -1396,6 +1415,20 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
         warnings.extend(w);
     }
 
+    step(
+        &mut warnings,
+        label::HELPER_IDS,
+        |w| {
+            // The plugin option reaches only hook processes, so this hook copies it into the
+            // helper's own files. A bad id is one note and nothing is synced.
+            if let Err(e) = anthology_helper::plugin_option::sync(env) {
+                w.push(format!("anthology helper: {}", cut(&e.note(), 400)));
+            }
+            Ok(())
+        },
+        (),
+    );
+
     let (memory, messages) = memory_step(&mut warnings, &cwd, env, deps);
     // A compact that runs in a git worktree the session moved into (or an agent's worktree)
     // really writes that worktree's setting, but the notice is noise mid-session: keep it quiet.
@@ -1444,7 +1477,8 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
                     label::PROJECT,
                     |w| {
                         fault(deps, "_repo_extras")?;
-                        Ok(repo_extras(env, &cwd, &repo, w))
+                        let now = (deps.now)().floor() as i64;
+                        Ok(repo_extras(env, &cwd, &repo, (now, elapsed()), w))
                     },
                     String::new(),
                 );

@@ -93,12 +93,15 @@ fn run_with(
         Mode::Preview => reply(0, &setup::preview(env, &parsed, &repo, detect)),
         Mode::Apply => {
             // Apply loads the saved config, plans and saves it: one lock around all three, so a
-            // `connections add` that runs at the same time is not overwritten.
-            let _lock = match lock_config(env) {
-                Ok(lock) => lock,
+            // `connections add` that runs at the same time is not overwritten. The lock is let go
+            // before the `--check` calls, which can take 30 seconds each and need no lock: a
+            // session start that wants the config must not wait for them.
+            let lock = match lock_config(env) {
+                Ok(lock) => std::cell::RefCell::new(lock),
                 Err(e) => return refusal(e),
             };
-            let out = setup::apply(env, &parsed, &repo, &write_switch);
+            let release = || drop(lock.borrow_mut().take());
+            let out = setup::apply_with(env, &parsed, &repo, &write_switch, &release);
             let ok = out
                 .as_object()
                 .and_then(|o| o.get("ok"))

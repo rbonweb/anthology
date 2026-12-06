@@ -9,6 +9,8 @@
 //! - [`config`]: the roles, the connections and the private `config.json`.
 //! - [`filter`]: the deny-first tool rules for one job, built from checked paths.
 //! - [`mcp`]: the MCP servers a job may see, copied from the user's own Claude Code config.
+//! - [`plugin_option`]: the Console provider ids as a plugin option, synced into the helper's own
+//!   files at session start.
 //! - [`keyfile`]: the key folder `~/.config/anthology-helper/`, its mode and link checks, and the
 //!   redacted `Secret`.
 //! - [`scripts`]: the per-run `apiKeyHelper` script and the `run-tests` Docker wrapper.
@@ -17,6 +19,8 @@
 //! - [`record`]: the last finished jobs per model and mode (`record.json`).
 //! - [`spend`]: what each connection spent per month (`spend.json`), for reporting only.
 //! - [`status`]: which connections are marked failed (`connections-state.json`).
+//! - [`session_check`]: the session-start check of Console Haiku and its 30-minute cache
+//!   (`session-check.json`).
 #![deny(unsafe_code)]
 
 pub mod attempt;
@@ -34,12 +38,14 @@ pub mod keyfile;
 pub mod mcp;
 pub mod pairing;
 pub mod pgid;
+pub mod plugin_option;
 pub mod record;
 pub mod report;
 pub mod result;
 pub mod run;
 pub mod scope;
 pub mod scripts;
+pub mod session_check;
 pub mod settings;
 pub mod setup;
 pub mod spend;

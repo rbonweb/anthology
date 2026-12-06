@@ -11,7 +11,8 @@ use anthology_core::Env;
 use anthology_helper::config::{self, Role};
 use anthology_helper::keyfile::key_dir;
 use anthology_helper::pairing::Endpoint;
-use anthology_helper::setup::{Repo, SetupArgs, apply, preview};
+use anthology_helper::plugin_option::{self, OPTION_ENV};
+use anthology_helper::setup::{self, Repo, SetupArgs, apply, preview};
 use anthology_helper::terms;
 use anthology_pycompat::json::{self, Value};
 use anthology_testkit::http::{Route, TestServer};
@@ -170,7 +171,7 @@ fn a_key_file_with_a_loose_mode_is_flagged_in_the_listing() {
 }
 
 #[test]
-fn says_holds_the_eight_statements_word_for_word() {
+fn says_holds_the_nine_statements_word_for_word() {
     let f = with_key_file();
     let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
     assert_eq!(
@@ -183,6 +184,7 @@ fn says_holds_the_eight_statements_word_for_word() {
             "The defaults were picked for Europe and US regions.",
             "The worker is Claude Code, so it can reach the MCP servers a job lists, and each job lists only what it needs.",
             "Anthropic does not support routing Claude Code to non-Claude models through a gateway; the go roles do that, and you decide.",
+            "Once the helper is on for a repo, each session start there sends your key and one tiny test call to OpenCode to check that the default role's model can be reached on Console: one call per enabled connection until one answers, at most once every 30 minutes, with up to 4 seconds of waiting when it asks.",
             "See the disclaimer in docs/helper.md.",
         ]
     );
@@ -369,6 +371,17 @@ fn go_with_a_connection_keeps_the_console_roles() {
     assert_eq!(saved.roles[&Role::Default].endpoint, Endpoint::Console);
     assert_eq!(saved.roles[&Role::Fallback].endpoint, Endpoint::Console);
     assert_eq!(saved.roles[&Role::Bulk].endpoint, Endpoint::Go);
+}
+
+#[test]
+fn apply_deletes_the_session_start_cache() {
+    let f = with_key_file();
+    let cache = config::helper_dir(&f.env).join("session-check.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, "{}").unwrap();
+    let out = apply(&f.env, &args(&f), &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    assert!(!cache.exists(), "the next session start asks again");
 }
 
 #[test]
@@ -565,6 +578,37 @@ fn apply_check_saves_the_config_then_reports_each_connection_and_never_the_key()
     assert_eq!(server.requests().len(), 1);
     assert!(!text(&out).contains(&f.key));
     assert!(config::config_path(&f.env).exists());
+}
+
+/// The config lock is let go after the save and before the first check call, so a session start
+/// that wants it is not held up by a check that can take 30 seconds.
+#[test]
+fn apply_releases_the_config_lock_after_the_save_and_before_the_checks() {
+    let f = with_key_file();
+    let server = TestServer::http();
+    server.route(
+        "/inference/anthropic/v1/messages",
+        Route::ok(br#"{"id":"m","type":"message","role":"assistant","content":[]}"#),
+    );
+    let env = f.env.clone().with(
+        "ANTHOLOGY_HELPER_TEST_CONSOLE",
+        &server.url("/inference/anthropic"),
+    );
+    let mut a = args(&f);
+    a.check = true;
+    let released = Cell::new(0);
+    let release = || {
+        released.set(released.get() + 1);
+        assert!(
+            config::config_path(&env).exists(),
+            "released before the save"
+        );
+        assert!(server.requests().is_empty(), "released after a check call");
+    };
+    let out = setup::apply_with(&env, &a, &repo(&f, false), &never_written, &release);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    assert_eq!(released.get(), 1);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]
@@ -939,4 +983,130 @@ fn apply_adds_nothing_under_home_but_the_helper_folder_and_the_repo_file() {
     // Nothing that was there before went away.
     assert!(before.is_subset(&after));
     assert!(f.repo.join(".claude/anthology.json").exists());
+}
+
+/// The ids the session-start sync keeps for setup: the option set, no config saved yet.
+fn with_plugin_ids(f: &Fixture, ids: &str) {
+    plugin_option::sync(&f.env.clone().with(OPTION_ENV, ids)).unwrap();
+}
+
+fn no_connections(f: &Fixture) -> SetupArgs {
+    SetupArgs {
+        connections: Vec::new(),
+        ..args(f)
+    }
+}
+
+fn source(v: &Value) -> (String, Vec<String>) {
+    let s = get(v, "connections_source");
+    let kind = get(s, "kind").as_str().expect("kind").to_string();
+    let ids = s
+        .as_object()
+        .and_then(|o| o.get("ids"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|i| i.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
+    (kind, ids)
+}
+
+#[test]
+fn the_preview_names_the_plugin_option_ids_and_where_they_came_from() {
+    let f = with_key_file();
+    with_plugin_ids(&f, "opt-a, opt-b");
+    let out = preview(&f.env, &no_connections(&f), &repo(&f, false), &no_go);
+    assert_eq!(
+        source(&out),
+        (
+            "plugin_option".to_string(),
+            vec!["opt-a".to_string(), "opt-b".to_string()]
+        )
+    );
+    assert_eq!(
+        get(get(&out, "connections_source"), "option").as_str(),
+        Some("console_provider_ids")
+    );
+    let rows = list(&out, "connections");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|r| get(r, "id").as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["opt-a", "opt-b"]);
+    assert_eq!(get(&rows[0], "label").as_str(), Some("opt-a"));
+    assert!(
+        strings(&out, "errors").is_empty(),
+        "{:?}",
+        strings(&out, "errors")
+    );
+    assert!(text(get(get(&out, "diffs"), "config")).contains("opt-b"));
+    // A preview writes no config.
+    assert!(!config::config_path(&f.env).exists());
+}
+
+#[test]
+fn without_the_option_the_connections_come_from_the_config() {
+    let f = with_key_file();
+    let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
+    assert_eq!(source(&out), ("config".to_string(), Vec::new()));
+}
+
+#[test]
+fn apply_saves_the_plugin_option_ids_as_the_connections() {
+    let f = with_key_file();
+    with_plugin_ids(&f, "opt-a,opt-b");
+    let out = apply(
+        &f.env,
+        &no_connections(&f),
+        &repo(&f, false),
+        &never_written,
+    );
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    let saved = config::load(&f.env).unwrap().unwrap();
+    let ids: Vec<(&str, &str)> = saved
+        .connections
+        .iter()
+        .map(|c| (c.id.as_str(), c.label.as_str()))
+        .collect();
+    assert_eq!(ids, [("opt-a", "opt-a"), ("opt-b", "opt-b")]);
+}
+
+#[test]
+fn a_connection_argument_is_refused_while_the_plugin_option_controls_the_list() {
+    let f = with_key_file();
+    with_plugin_ids(&f, "opt-a");
+    let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
+    let errors = strings(&out, "errors").join("\n");
+    assert!(errors.contains("console_provider_ids"), "{errors}");
+    assert!(errors.contains("--connection"), "{errors}");
+    let applied = apply(&f.env, &args(&f), &repo(&f, false), &never_written);
+    assert_eq!(get(&applied, "ok").as_bool(), Some(false));
+    assert!(!config::config_path(&f.env).exists());
+}
+
+#[test]
+fn go_with_plugin_option_ids_keeps_the_console_roles() {
+    let f = with_key_file();
+    with_plugin_ids(&f, "opt-a");
+    let mut a = no_connections(&f);
+    a.go = true;
+    let out = apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    let saved = config::load(&f.env).unwrap().unwrap();
+    assert_eq!(saved.roles[&Role::Default].endpoint, Endpoint::Console);
+    assert_eq!(saved.roles[&Role::Bulk].endpoint, Endpoint::Go);
+}
+
+#[test]
+fn setup_with_plugin_ids_leaves_the_claude_code_settings_alone() {
+    let f = with_key_file();
+    let settings = f.home.join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, "{\"theme\": \"dark\"}\n").unwrap();
+    with_plugin_ids(&f, "opt-a");
+    let a = no_connections(&f);
+    preview(&f.env, &a, &repo(&f, false), &no_go);
+    apply(&f.env, &a, &repo(&f, false), &never_written);
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "{\"theme\": \"dark\"}\n"
+    );
 }

@@ -269,8 +269,41 @@ fn cut(text: &str) -> String {
 /// [`Failure::Credit`]. `detail` is the status and the server's message, with the key replaced
 /// by `[redacted]` and cut to 200 characters.
 pub fn console_check(ep: &Endpoints, key: &Secret, provider: &str, model: &str) -> CheckResult {
+    match console_probe(ep, key, provider, model) {
+        Probe::Ok => CheckResult::Ok,
+        Probe::Transport { failure, detail }
+        | Probe::Reply {
+            failure, detail, ..
+        } => CheckResult::Failed { failure, detail },
+    }
+}
+
+/// What [`console_probe`] saw. Unlike [`CheckResult`] it keeps apart a call that got no reply
+/// (offline, DNS, TLS, a proxy, a refused connection, a cut-off) and a reply that refused it.
+#[derive(Clone, Debug)]
+pub enum Probe {
+    Ok,
+    /// No HTTP reply came back, or the call was not sent. `failure` is what [`classify`] makes of
+    /// the redacted error text, and `detail` is that text cut to 200 characters.
+    Transport {
+        failure: Failure,
+        detail: String,
+    },
+    /// A reply that is not a success. `own_error` is true when the body is an API error object,
+    /// `{"error": {...}}`, as the Console writes its own refusals; a proxy's or a gateway's page is
+    /// not.
+    Reply {
+        status: u16,
+        failure: Failure,
+        detail: String,
+        own_error: bool,
+    },
+}
+
+/// [`console_check`], keeping what kind of failure it was ([`Probe`]).
+pub fn console_probe(ep: &Endpoints, key: &Secret, provider: &str, model: &str) -> Probe {
     let redact = Redact::new(key, ep.proxy.as_deref());
-    let down = |text: &str| CheckResult::Failed {
+    let down = |text: &str| Probe::Transport {
         failure: classify(None, &redact.apply(text)),
         detail: cut(&redact.apply(text)),
     };
@@ -298,7 +331,7 @@ pub fn console_check(ep: &Endpoints, key: &Secret, provider: &str, model: &str) 
         .send(payload.as_str());
     match read_reply(sent, |s| !is_success(s)) {
         Err(e) => down(&e),
-        Ok(Reply { status, .. }) if is_success(status) => CheckResult::Ok,
+        Ok(Reply { status, .. }) if is_success(status) => Probe::Ok,
         Ok(Reply {
             status,
             body,
@@ -306,6 +339,7 @@ pub fn console_check(ep: &Endpoints, key: &Secret, provider: &str, model: &str) 
         }) => {
             let body = redact.apply(&body);
             let message = error_message(&body);
+            let own_error = is_error_object(&body);
             let failure = if status == 400 && message.to_ascii_lowercase().contains("credit") {
                 Failure::Credit
             } else {
@@ -315,12 +349,22 @@ pub fn console_check(ep: &Endpoints, key: &Secret, provider: &str, model: &str) 
                 };
                 classify(Some(status), &text)
             };
-            CheckResult::Failed {
+            Probe::Reply {
+                status,
                 failure,
                 detail: cut(&format!("HTTP {status}: {message}")),
+                own_error,
             }
         }
     }
+}
+
+/// Is the body a JSON object with an `error` object in it?
+fn is_error_object(body: &str) -> bool {
+    json::loads(body)
+        .ok()
+        .and_then(|v| v.as_object()?.get("error")?.as_object().map(|_| ()))
+        .is_some()
 }
 
 /// The provider ids the Console connections use.

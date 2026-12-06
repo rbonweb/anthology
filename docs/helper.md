@@ -90,11 +90,25 @@ Run `/anthology:setup`. Its last step offers the helper when setup finds an Open
 
    A key file left in the old `~/.config/anthology/` folder is listed by name in setup's preview, and the setup step prints the `mv` and `chmod 600` commands for you to run.
 
-4. Give setup the provider id of each Console connection, and a label for it. Type each id from the Console page. OpenCode's model list shows no connection ids, so no command can find them. With `--check`, setup then makes one tiny call on each enabled connection and reports the result. For a Go-only setup, skip this step; see [Go only](#go-only).
+4. Give Anthology the provider id of each Console connection, from the Console page. OpenCode's model list shows no connection ids, so no command can find them. Set them in the plugin option, as described under [Where the connection ids live](#where-the-connection-ids-live). With `--check`, setup then makes one tiny call on each enabled connection and reports the result. For a Go-only setup, skip this step; see [Go only](#go-only).
 
 5. Setup shows the roles, their defaults and the quota behavior. You can change any of them, and the pairing rule applies to what you type. It shows each change as a diff, then writes. Its writes go to Anthology's own user state, and to `"helper": true` in `.claude/anthology.json` when this repo is approved. Setup writes nothing to Claude Code's settings. It adds no `Read` deny and no allow rule. It also says what leaves the machine.
 
-The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch. `--check` makes the tiny calls, and `apply --check` makes the same calls after it writes.
+The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch. `--check` makes the tiny calls, and `apply --check` makes the same calls after it writes. While the plugin option holds ids, `--connection` is refused, and the preview's `connections_source` shows `{"kind": "plugin_option", "option": "console_provider_ids", "ids": [...]}`. With no option, it shows `{"kind": "config"}`.
+
+### Where the connection ids live
+
+The ids are an option of the Anthology plugin, `console_provider_ids`, in Claude Code's own plugin settings. It is a text field with the ids separated by commas, for example `console-anthropic, console-anthropic-2`. The order is the failover order: the helper uses the first enabled id that is not marked failed, and moves to the next when one runs out of credit or quota.
+
+1. Set it in Claude Code with `/plugin`, the **Installed** tab, Anthology, **Configure options** (the item Claude Code shows for a plugin that declares options; the separate **Configure** item is for a plugin's bundled MCP server). The field is "Helper: Console provider ids". `/plugin configure anthology@anthology` and `claude plugin configure anthology@anthology` open the same dialog, and Claude Code also shows the field as a row in `/config`. The field is optional.
+2. Claude Code saves the value under `pluginConfigs` in your own `settings.json`. The helper never writes that file. It also never reads it: Claude Code hands the value to the plugin's session-start hook in the environment variable `CLAUDE_PLUGIN_OPTION_CONSOLE_PROVIDER_IDS`, and a plain Bash command does not get it.
+3. At each session start, Anthology checks each id with the rule `connections add` uses (1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit, no repeats) and copies the ids into the helper's own files, `config.json` and `plugin-ids.json`, under `~/.claude/anthology/helper/`. A bad id gives one note in the session-start message, and nothing is copied: the list stays as it was. A `config.json` that cannot be used gets a note that says to fix the config, not the option. If another helper command holds the config for more than two seconds (setup's `--check` calls no longer do), the sync is skipped with a short note and tries again at the next session start. Session start never waits longer.
+4. A connection that is already in `config.json` keeps its label and its enabled flag. A new one is enabled, and its label is its id. After each sync, the failed mark of every id that is not in the list is cleared, so a sync that stopped half way, or a running job that marked a dropped id, is healed by the next one. Failed and quota marks stay in the helper's own files (`connections-state.json`), never in the option.
+5. Change the option, then start a new session: the new list takes effect at the next session start, not before. A resumed or compacted session starts the hook again.
+
+While the option holds ids, `anthology helper connections add`, `remove`, `move` and `discover --add` refuse, and the message points to the plugin settings and says to start a new session after you clear the option. `list`, `enable`, `disable` and `check` still work. `setup apply` refuses `--connection` for the same reason.
+
+When the option is empty, the list in `config.json` is the source, as before: add, remove and move connections with `anthology helper connections`, or pass `--connection <id>=<label>` to setup. Clearing the option leaves the list as it was last copied, and the commands work on it again. The helper never writes your Claude Code settings. It cannot see a change you made in the same session until the next session start.
 
 ### Go only
 
@@ -105,13 +119,13 @@ Manage the connections with `anthology helper connections`:
 | Command | What it does |
 |---|---|
 | `list` | Shows the connections in failover order, with each enabled flag and any failed mark. |
-| `add <id> --label <label>` | Adds a connection. |
-| `remove <id>` | Removes a connection. |
+| `add <id> --label <label>` | Adds a connection. Refused while [the plugin option](#where-the-connection-ids-live) holds ids. |
+| `remove <id>` | Removes a connection. Refused while the plugin option holds ids. |
 | `enable <id>` | Turns a connection on. A failed mark stays after `enable` until a later `check` passes. |
 | `disable <id>` | Turns a connection off. |
 | `check [<id>]` | Makes a tiny call on each enabled connection, or on the one you name. It marks a connection failed for a credit, auth, access or quota error. A network outage never marks one. `check` needs the default role on the Console endpoint. |
-| `move <id> <position>` | Moves a connection to a place in the order. 1 is first. The helper uses the first enabled connection that is not marked failed. |
-| `discover [--add]` | Does not find ids. It exits 1 with "Console lists no connections; type the provider ids from the Console page." |
+| `move <id> <position>` | Moves a connection to a place in the order. 1 is first. The helper uses the first enabled connection that is not marked failed. Refused while the plugin option holds ids. |
+| `discover [--add]` | Does not find ids. It exits 1 with "Console lists no connections; type the provider ids from the Console page." With `--add` it is refused while the plugin option holds ids. |
 
 Every connections command prints one JSON object. It exits 0 on success and 1 on error.
 
@@ -143,12 +157,23 @@ The helper is off until you turn it on for a repo.
 - A repo file cannot set a model, a key, an engine or a tool list. A cloned repo cannot turn the helper on for you.
 - When the helper is on, session start adds one line to the project section. The line tells the lead to send Haiku-tier work to `anthology helper run`.
 - The line shows only when the repo is approved, the switch is `true`, `routing_guide` is not `false`, and the config and key file pass the ready check. Host mode sends no routing guide, so the line does not show there either.
-- When the line does not show, nothing says so. With `routing_guide` set to `false`, `anthology helper run` still accepts jobs, but the lead is never told the helper exists. A broken config or key file also shows no line and no note. Run `anthology helper setup preview` in the repo to see its errors.
+- When the line shows, session start also checks that the `default` role's model can be reached on Console, and adds one short sentence to the line. It sends one tiny call per enabled Console connection, in order, until one answers: the same one-token call that `anthology helper connections check` sends. It asks at most once per cache life (below). On a cache miss, a session start waits up to 4 seconds for the answer. The sentence has three forms, and `<model>` is the `default` role's model:
+  - Reachable: `Console <model> is reachable (<connection id>).`
+  - Not reachable: ``Console <model> is not reachable (<id>: <class>; ...): send helper jobs to Go with `--role bulk`, Sonnet last.`` This is only for a refusal that your key or your account caused, and each class is one word: `auth` (a 401), `access` (a 403 with the Console's own error), `credit` (no credit) or `quota` (a 429 with the Console's own error).
+  - Not checked: `Console <model> was not checked (<why>).` Here `<why>` is `network` (no reply came back: offline, DNS, TLS or a proxy), `timeout` (the 4-second limit) or `reply <code>` (any other reply, such as a 5xx, a 404, or a 403 or 429 that is not the Console's own error). With more than one connection it names each: `(a: auth; b: timeout)`. These say nothing about your key or account, so the sentence gives no advice to use Go.
+  - The sentence never holds text from the service's reply. The key is read in the process and sent only to OpenCode.
+  - The whole check has a hard limit of 4 seconds, so a slow or offline network never holds a session up. A session that starts too late to fit the limit in its time budget skips the check, and the line stays without a sentence.
+  - The result is kept in `<ah>/helper/session-check.json` (mode 600): the time, the model, the connection ids, the key file's name and variable and its modification time, and one status per connection asked. It never holds your key or a reply. A reachable or not reachable result is reused for 30 minutes and a not checked result for 2 minutes; a session inside that time makes no call.
+  - A change to your connections, to the `default` role's model, or to the key (another key file or variable, or a key file that was written again) makes the next session check again. `anthology helper connections check` and `anthology helper setup apply` delete the file.
+  - A pass clears a stale failed mark on that connection, as `connections check` does. A failure sets no mark: a real job marks the connection when it fails. If another process holds the lock for more than a fraction of a second, the mark or the cache is not written, and the session goes on.
+  - The check follows `HTTPS_PROXY` as setup does, and there is no switch for it: it runs whenever the line shows.
+- When the line does not show, nothing says so, and no call is made. With `routing_guide` set to `false`, `anthology helper run` still accepts jobs, but the lead is never told the helper exists. A broken config or key file also shows no line and no note. Run `anthology helper setup preview` in the repo to see its errors.
 
 ## What leaves the machine
 
 - Everything the worker reads goes to OpenCode, then to the provider of the model you chose: the files in the job's scope, the spec file, any `--input` files, the failure text of a failed test run, and the results of any MCP tool the job calls. For `console` roles, that provider is Anthropic, under your own key and its terms.
 - `anthology helper connections check` and setup's `--check` send your key and a one-word test message to OpenCode.
+- Session start sends your key and the same tiny test call to OpenCode, one call per enabled connection until one answers, at most once per cache life (30 minutes, or 2 minutes after a result that was not checked), when the helper line shows (see [The per-repo switch](#the-per-repo-switch)). It sends nothing when the line does not show.
 - `anthology helper run` sends your key only to OpenCode. Besides the job's own model calls, it reads your Go usage from `https://opencode.ai/inference/go/v1/usage` after each Go job, and when a Go quota error comes back.
 - An MCP server that a job names is called with your own sign-in, as it is in your sessions.
 - Filter drivers you configured in git yourself, such as Git LFS, still apply to files a job writes, because git runs them when it stages or checks the files.

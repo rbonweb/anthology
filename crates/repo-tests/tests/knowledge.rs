@@ -266,7 +266,7 @@ mod knowledge_folders_test {
     #[test]
     fn test_expected_set_is_the_22_plus_the_other_seven() {
         assert_eq!(repo::stripped_knowledge().len(), 22);
-        assert_eq!(repo::expected_knowledge().len(), 57);
+        assert_eq!(repo::expected_knowledge().len(), 64);
     }
 
     /// Every `target` of `vendor/sources.json` that is a folder directly under the knowledge folder.

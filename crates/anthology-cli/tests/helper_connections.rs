@@ -281,6 +281,20 @@ mod fake_console {
     }
 
     #[test]
+    fn check_deletes_the_session_start_cache() {
+        let sb = Sandbox::new(vec![conn("a", true)]);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(br#"{"type":"message","content":[]}"#));
+        let cache = sb
+            .home()
+            .join(".claude/anthology/helper/session-check.json");
+        std::fs::write(&cache, "{}").expect("cache");
+        let (code, doc) = sb.run(&["check"], Some(&server.url("/inference/anthropic")));
+        assert_eq!(code, 0, "{doc:?}");
+        assert!(!cache.exists(), "the next session start asks again");
+    }
+
+    #[test]
     fn check_marks_and_clears() {
         let sb = Sandbox::new(vec![conn("a", true), conn("b", true), conn("off", false)]);
         let server = TestServer::http();

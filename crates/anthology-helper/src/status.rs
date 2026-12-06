@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anthology_core::Env;
 use anthology_pycompat::json::{Int, Map, Value};
@@ -93,13 +94,51 @@ pub fn clear_expired(env: &Env, now: i64) -> Result<(), String> {
 
 /// Removes a connection's failed mark. A connection with no mark is not an error.
 pub fn clear(env: &Env, id: &str) -> Result<(), String> {
+    store::update_json(&path(env), |root| remove_mark(root, id))
+}
+
+/// [`clear`] that waits at most `wait` for the store's lock, and gives an error when it stays
+/// busy. For a caller that must not be held up.
+pub fn clear_within(env: &Env, id: &str, wait: Duration) -> Result<(), String> {
+    store::update_json_within(&path(env), wait, |root| remove_mark(root, id))
+}
+
+fn remove_mark(root: &mut Value, id: &str) {
+    let failed = root
+        .as_object_mut()
+        .and_then(|top| top.get_mut(FAILED))
+        .and_then(Value::as_object_mut);
+    if let Some(failed) = failed {
+        failed.remove(id);
+    }
+}
+
+/// Removes the failed mark of every connection that is not in `keep`. The file is not touched
+/// when there is no such mark.
+pub fn retain_only(env: &Env, keep: &[String]) -> Result<(), String> {
+    let stale = |id: &String| !keep.contains(id);
+    let any = store::read_json(&path(env))
+        .as_object()
+        .and_then(|top| top.get(FAILED))
+        .and_then(Value::as_object)
+        .is_some_and(|marks| marks.iter().any(|(id, _)| stale(&id.to_string())));
+    if !any {
+        return Ok(());
+    }
     store::update_json(&path(env), |root| {
         let failed = root
             .as_object_mut()
             .and_then(|top| top.get_mut(FAILED))
             .and_then(Value::as_object_mut);
         if let Some(failed) = failed {
-            failed.remove(id);
+            let ids: Vec<String> = failed
+                .iter()
+                .map(|(id, _)| id.to_string())
+                .filter(stale)
+                .collect();
+            for id in ids {
+                failed.remove(&id);
+            }
         }
     })
 }

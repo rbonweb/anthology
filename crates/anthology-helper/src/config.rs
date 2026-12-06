@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anthology_core::{Env, fsx, paths};
 use anthology_pycompat::json::{self, Int, Map, Value};
@@ -209,8 +210,12 @@ pub fn model_id(spec: &RoleSpec, conn: Option<&Connection>) -> String {
     }
 }
 
+/// What a provider id may be, in words: the rule of [`valid_provider_id`].
+pub const PROVIDER_ID_RULE: &str =
+    "1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit";
+
 /// `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.
-fn valid_provider_id(s: &str) -> bool {
+pub fn valid_provider_id(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && s.len() <= 64
@@ -256,7 +261,7 @@ pub fn validate(cfg: &HelperConfig) -> Vec<String> {
     for c in &cfg.connections {
         if !valid_provider_id(&c.id) {
             problems.push(format!(
-                "connection id {:?} must be 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit",
+                "connection id {:?} must be {PROVIDER_ID_RULE}",
                 c.id
             ));
         }
@@ -479,6 +484,75 @@ pub fn load(env: &Env) -> Result<Option<HelperConfig>, String> {
     parse(&doc)
         .map(Some)
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// An exclusive lock on `<config>.lock`, the same file naming the store uses, held until the
+/// guard drops. Every writer of `config.json` takes it around its load and save, so a change
+/// made by one is not lost to another. `None` when the helper folder does not exist yet: there
+/// is no config to change or lose, and the load or save that follows says so (or creates the
+/// folder).
+///
+/// The lock file is opened as the stores' lock files are: a link is not followed, a named pipe
+/// does not block the open, and anything but a regular file is refused.
+pub fn lock(env: &Env) -> Result<Option<fs::File>, String> {
+    let Some(file) = open_lock(env)? else {
+        return Ok(None);
+    };
+    file.lock()
+        .map_err(|e| format!("cannot lock the helper config: {e}"))?;
+    Ok(Some(file))
+}
+
+/// Why [`lock_within`] gave no lock.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockError {
+    /// Another process held the lock for the whole wait.
+    Busy,
+    /// The lock file could not be opened or locked; the text says why.
+    Failed(String),
+}
+
+/// Like [`lock`], but waits at most `wait` for a holder to let go, so a caller that must not be
+/// held up (the session-start hook) skips instead.
+pub fn lock_within(env: &Env, wait: Duration) -> Result<Option<fs::File>, LockError> {
+    let Some(file) = open_lock(env).map_err(LockError::Failed)? else {
+        return Ok(None);
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(LockError::Busy),
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(LockError::Failed(format!(
+                    "cannot lock the helper config: {e}"
+                )));
+            }
+        }
+    }
+}
+
+/// `<config>.lock`, opened and created at mode 600; `None` when the helper folder is missing.
+fn open_lock(env: &Env) -> Result<Option<fs::File>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut name = config_path(env).into_os_string();
+    name.push(".lock");
+    let opened = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&name);
+    match opened {
+        Ok(file) if file.metadata().is_ok_and(|m| m.file_type().is_file()) => Ok(Some(file)),
+        Ok(_) => Err("the helper config lock is not a regular file".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
+    }
 }
 
 /// Writes the config: the folder at mode 700 (narrowed again if it was wider), then the file at
