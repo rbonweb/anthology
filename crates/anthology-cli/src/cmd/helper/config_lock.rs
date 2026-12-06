@@ -1,39 +1,21 @@
 //! The one lock on `config.json` that `helper connections` and `helper setup apply` share, so a
 //! change made by one is not lost to the other.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 
 use anthology_core::Env;
 use anthology_helper::config;
 
-/// An exclusive lock on `<config>.lock`, the same file naming the store uses, held until the
-/// guard drops. `None` when the helper folder does not exist yet: there is no config to change or
-/// lose, and the load or save that follows says so (or creates the folder).
+/// An exclusive lock on `<config>.lock`, held until the guard drops: [`config::lock`], which the
+/// session-start sync of the plugin option takes too.
 pub(super) fn lock_config(env: &Env) -> Result<Option<File>, String> {
-    let mut name = config::config_path(env).into_os_string();
-    name.push(".lock");
-    let opened = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&name);
-    match opened {
-        Ok(file) => {
-            file.lock()
-                .map_err(|e| format!("cannot lock the helper config: {e}"))?;
-            Ok(Some(file))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot open the helper config lock: {e}")),
-    }
+    config::lock(env)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
 
     #[test]
     fn there_is_no_lock_before_the_helper_folder_exists() {

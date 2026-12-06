@@ -509,6 +509,7 @@ pub mod label {
     pub const SUBAGENT: &str = "the subagent model check";
     pub const GIT_FOLDER: &str = "the git folder check";
     pub const MEMORY: &str = "memory sync";
+    pub const HELPER_IDS: &str = "the helper connection ids sync";
     pub const GUIDE: &str = "reading the routing guide";
     pub const PROJECT: &str = "reading the repo's own agents and skills";
     pub const SWITCHES: &str = "reading the repo's .claude/anthology.json";
@@ -1413,6 +1414,20 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
         );
         warnings.extend(w);
     }
+
+    step(
+        &mut warnings,
+        label::HELPER_IDS,
+        |w| {
+            // The plugin option reaches only hook processes, so this hook copies it into the
+            // helper's own files. A bad id is one note and nothing is synced.
+            if let Err(e) = anthology_helper::plugin_option::sync(env) {
+                w.push(format!("anthology helper: {}", cut(&e.note(), 400)));
+            }
+            Ok(())
+        },
+        (),
+    );
 
     let (memory, messages) = memory_step(&mut warnings, &cwd, env, deps);
     // A compact that runs in a git worktree the session moved into (or an agent's worktree)

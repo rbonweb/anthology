@@ -90,11 +90,25 @@ Run `/anthology:setup`. Its last step offers the helper when setup finds an Open
 
    A key file left in the old `~/.config/anthology/` folder is listed by name in setup's preview, and the setup step prints the `mv` and `chmod 600` commands for you to run.
 
-4. Give setup the provider id of each Console connection, and a label for it. Type each id from the Console page. OpenCode's model list shows no connection ids, so no command can find them. With `--check`, setup then makes one tiny call on each enabled connection and reports the result. For a Go-only setup, skip this step; see [Go only](#go-only).
+4. Give Anthology the provider id of each Console connection, from the Console page. OpenCode's model list shows no connection ids, so no command can find them. Set them in the plugin option, as described under [Where the connection ids live](#where-the-connection-ids-live). With `--check`, setup then makes one tiny call on each enabled connection and reports the result. For a Go-only setup, skip this step; see [Go only](#go-only).
 
 5. Setup shows the roles, their defaults and the quota behavior. You can change any of them, and the pairing rule applies to what you type. It shows each change as a diff, then writes. Its writes go to Anthology's own user state, and to `"helper": true` in `.claude/anthology.json` when this repo is approved. Setup writes nothing to Claude Code's settings. It adds no `Read` deny and no allow rule. It also says what leaves the machine.
 
-The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch. `--check` makes the tiny calls, and `apply --check` makes the same calls after it writes.
+The same steps are available as `anthology helper setup preview|apply [--cwd <dir>] [--key-file <name> --key-var <VAR>] [--connection <id>=<label>]... [--go] [--role <role>=<endpoint>:<model>]... [--quota wait|sonnet] [--check] [--repo-on]`. `--repo-on` writes the switch. `--check` makes the tiny calls, and `apply --check` makes the same calls after it writes. While the plugin option holds ids, `--connection` is refused, and the preview's `connections_source` shows `{"kind": "plugin_option", "option": "console_provider_ids", "ids": [...]}`. With no option, it shows `{"kind": "config"}`.
+
+### Where the connection ids live
+
+The ids are an option of the Anthology plugin, `console_provider_ids`, in Claude Code's own plugin settings. It is a text field with the ids separated by commas, for example `console-anthropic, console-anthropic-2`. The order is the failover order: the helper uses the first enabled id that is not marked failed, and moves to the next when one runs out of credit or quota.
+
+1. Set it in Claude Code with `/plugin`, the **Installed** tab, Anthology, **Configure options** (the item Claude Code shows for a plugin that declares options; the separate **Configure** item is for a plugin's bundled MCP server). The field is "Helper: Console provider ids". `/plugin configure anthology@anthology` and `claude plugin configure anthology@anthology` open the same dialog, and Claude Code also shows the field as a row in `/config`. The field is optional.
+2. Claude Code saves the value under `pluginConfigs` in your own `settings.json`. The helper never writes that file. It also never reads it: Claude Code hands the value to the plugin's session-start hook in the environment variable `CLAUDE_PLUGIN_OPTION_CONSOLE_PROVIDER_IDS`, and a plain Bash command does not get it.
+3. At each session start, Anthology checks each id with the rule `connections add` uses (1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit, no repeats) and copies the ids into the helper's own files, `config.json` and `plugin-ids.json`, under `~/.claude/anthology/helper/`. A bad id gives one note in the session-start message, and nothing is copied: the list stays as it was. A `config.json` that cannot be used gets a note that says to fix the config, not the option. If another helper command holds the config for more than two seconds (setup's `--check` calls no longer do), the sync is skipped with a short note and tries again at the next session start. Session start never waits longer.
+4. A connection that is already in `config.json` keeps its label and its enabled flag. A new one is enabled, and its label is its id. After each sync, the failed mark of every id that is not in the list is cleared, so a sync that stopped half way, or a running job that marked a dropped id, is healed by the next one. Failed and quota marks stay in the helper's own files (`connections-state.json`), never in the option.
+5. Change the option, then start a new session: the new list takes effect at the next session start, not before. A resumed or compacted session starts the hook again.
+
+While the option holds ids, `anthology helper connections add`, `remove`, `move` and `discover --add` refuse, and the message points to the plugin settings and says to start a new session after you clear the option. `list`, `enable`, `disable` and `check` still work. `setup apply` refuses `--connection` for the same reason.
+
+When the option is empty, the list in `config.json` is the source, as before: add, remove and move connections with `anthology helper connections`, or pass `--connection <id>=<label>` to setup. Clearing the option leaves the list as it was last copied, and the commands work on it again. The helper never writes your Claude Code settings. It cannot see a change you made in the same session until the next session start.
 
 ### Go only
 
@@ -105,13 +119,13 @@ Manage the connections with `anthology helper connections`:
 | Command | What it does |
 |---|---|
 | `list` | Shows the connections in failover order, with each enabled flag and any failed mark. |
-| `add <id> --label <label>` | Adds a connection. |
-| `remove <id>` | Removes a connection. |
+| `add <id> --label <label>` | Adds a connection. Refused while [the plugin option](#where-the-connection-ids-live) holds ids. |
+| `remove <id>` | Removes a connection. Refused while the plugin option holds ids. |
 | `enable <id>` | Turns a connection on. A failed mark stays after `enable` until a later `check` passes. |
 | `disable <id>` | Turns a connection off. |
 | `check [<id>]` | Makes a tiny call on each enabled connection, or on the one you name. It marks a connection failed for a credit, auth, access or quota error. A network outage never marks one. `check` needs the default role on the Console endpoint. |
-| `move <id> <position>` | Moves a connection to a place in the order. 1 is first. The helper uses the first enabled connection that is not marked failed. |
-| `discover [--add]` | Does not find ids. It exits 1 with "Console lists no connections; type the provider ids from the Console page." |
+| `move <id> <position>` | Moves a connection to a place in the order. 1 is first. The helper uses the first enabled connection that is not marked failed. Refused while the plugin option holds ids. |
+| `discover [--add]` | Does not find ids. It exits 1 with "Console lists no connections; type the provider ids from the Console page." With `--add` it is refused while the plugin option holds ids. |
 
 Every connections command prints one JSON object. It exits 0 on success and 1 on error.
 

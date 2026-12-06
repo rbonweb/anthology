@@ -113,6 +113,36 @@ fn remove_mark(root: &mut Value, id: &str) {
     }
 }
 
+/// Removes the failed mark of every connection that is not in `keep`. The file is not touched
+/// when there is no such mark.
+pub fn retain_only(env: &Env, keep: &[String]) -> Result<(), String> {
+    let stale = |id: &String| !keep.contains(id);
+    let any = store::read_json(&path(env))
+        .as_object()
+        .and_then(|top| top.get(FAILED))
+        .and_then(Value::as_object)
+        .is_some_and(|marks| marks.iter().any(|(id, _)| stale(&id.to_string())));
+    if !any {
+        return Ok(());
+    }
+    store::update_json(&path(env), |root| {
+        let failed = root
+            .as_object_mut()
+            .and_then(|top| top.get_mut(FAILED))
+            .and_then(Value::as_object_mut);
+        if let Some(failed) = failed {
+            let ids: Vec<String> = failed
+                .iter()
+                .map(|(id, _)| id.to_string())
+                .filter(stale)
+                .collect();
+            for id in ids {
+                failed.remove(&id);
+            }
+        }
+    })
+}
+
 /// The failed connections: id to `(reason, ts)`.
 pub fn failed(env: &Env) -> BTreeMap<String, (String, i64)> {
     let root = store::read_json(&path(env));

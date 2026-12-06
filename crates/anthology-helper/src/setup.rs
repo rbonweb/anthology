@@ -25,6 +25,7 @@ use crate::failover::Failure;
 use crate::http::{self, CheckResult, Endpoints};
 use crate::keyfile;
 use crate::pairing::Endpoint;
+use crate::plugin_option;
 use crate::terms;
 
 /// The test console URL. Read only in debug builds, so a release binary never has the override.
@@ -121,6 +122,8 @@ struct Plan {
     /// The saved file's own text, the base of the diff: re-printing the parsed config would hide
     /// a change that only touches how the file is written.
     old_text: Option<String>,
+    /// The ids of the plugin option when it controls the connection list; empty otherwise.
+    option_ids: Vec<String>,
     errors: Vec<String>,
 }
 
@@ -187,9 +190,18 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
         }
     };
     let (file, var) = key.clone().unwrap_or_default();
+    // While the plugin option holds ids, it is the connection list: typed ids are refused.
+    let option_ids = plugin_option::stored(env);
+    if !option_ids.is_empty() && !a.connections.is_empty() {
+        errors.push(format!(
+            "--connection is refused: the plugin option {} controls the connection list; set the ids {}, or clear that option to type them here",
+            plugin_option::OPTION_KEY,
+            plugin_option::WHERE_TO_SET
+        ));
+    }
     // Go and no connection on a first setup: the shipped defaults are console roles, which need a
     // connection, so they are left out and the user's own `--role` values define the roles.
-    let go_only = old.is_none() && a.go && a.connections.is_empty();
+    let go_only = old.is_none() && a.go && a.connections.is_empty() && option_ids.is_empty();
     let mut cfg = old
         .clone()
         .unwrap_or_else(|| config::defaults(&file, &var, Vec::new(), false));
@@ -199,15 +211,19 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
     }
     cfg.key_file = file.clone();
     cfg.key_var = var.clone();
-    for (id, label) in &a.connections {
-        match cfg.connections.iter_mut().find(|c| &c.id == id) {
-            Some(c) => c.label = label.clone(),
-            None => cfg.connections.push(Connection {
-                id: id.clone(),
-                label: label.clone(),
-                enabled: true,
-            }),
+    if option_ids.is_empty() {
+        for (id, label) in &a.connections {
+            match cfg.connections.iter_mut().find(|c| &c.id == id) {
+                Some(c) => c.label = label.clone(),
+                None => cfg.connections.push(Connection {
+                    id: id.clone(),
+                    label: label.clone(),
+                    enabled: true,
+                }),
+            }
         }
+    } else {
+        plugin_option::apply_ids(&mut cfg, &option_ids);
     }
     if a.go && !cfg.roles.contains_key(&Role::Bulk) {
         let mut shipped = config::defaults(&file, &var, Vec::new(), true).roles;
@@ -254,6 +270,7 @@ fn plan(env: &Env, a: &SetupArgs, repo: &Repo) -> Plan {
         key,
         cfg,
         old_text: read_config_text(env),
+        option_ids,
         errors,
     }
 }
@@ -413,6 +430,19 @@ fn connection_rows(cfg: &HelperConfig, checks: &[Value]) -> Value {
             })
             .collect(),
     )
+}
+
+/// Where the connection ids come from: `{"kind": "plugin_option", "option": …, "ids": […]}` when
+/// the plugin option controls the list, else `{"kind": "config"}` (the user types them).
+fn connections_source(option_ids: &[String]) -> Value {
+    if option_ids.is_empty() {
+        return object(vec![("kind", text("config"))]);
+    }
+    object(vec![
+        ("kind", text("plugin_option")),
+        ("option", text(plugin_option::OPTION_KEY)),
+        ("ids", strings(option_ids)),
+    ])
 }
 
 fn role_rows(roles: &BTreeMap<Role, RoleSpec>) -> Value {
@@ -608,6 +638,7 @@ pub fn preview(env: &Env, a: &SetupArgs, repo: &Repo, detect: &dyn Fn() -> bool)
         ("stray_key_files", strings(&stray)),
         ("go_seen", Value::Bool(go_seen)),
         ("connections", connections),
+        ("connections_source", connections_source(&plan.option_ids)),
         ("roles", role_rows(&plan.cfg.roles)),
         ("errors", strings(&plan.errors)),
         (
@@ -635,6 +666,19 @@ pub fn apply(
     a: &SetupArgs,
     repo: &Repo,
     write_switch: &dyn Fn(&Path) -> Result<bool, String>,
+) -> Value {
+    apply_with(env, a, repo, write_switch, &|| {})
+}
+
+/// [`apply`], and `release` is called once everything is written, before the first check call.
+/// The CLI lets go of the config lock there: a check call can take 30 seconds, and nothing the
+/// lock guards is left to do.
+pub fn apply_with(
+    env: &Env,
+    a: &SetupArgs,
+    repo: &Repo,
+    write_switch: &dyn Fn(&Path) -> Result<bool, String>,
+    release: &dyn Fn(),
 ) -> Value {
     let plan = plan(env, a, repo);
     if !plan.errors.is_empty() {
@@ -671,6 +715,7 @@ pub fn apply(
         ("repo_switch", text(switch)),
     ];
     // Everything is written: a check that fails changes nothing that was saved.
+    release();
     if a.check {
         let checks = run_checks(env, &plan);
         out.push(("connections", connection_rows(&plan.cfg, &checks)));
