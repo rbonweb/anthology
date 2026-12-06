@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anthology_core::Env;
 use anthology_helper::container::{
-    DockerTests, TestRunner, TestSpec, check_gid, check_inputs, test_args,
+    DockerTests, Ids, TestRunner, TestSpec, check_inputs, container_gid, folder_ids, test_args,
 };
 
 /// One fake `docker` for every test, written once before any test starts a program: a script that
@@ -57,8 +57,27 @@ fn runner(mode: &str) -> (DockerTests, tempfile::TempDir) {
     let tests = DockerTests {
         docker: fake_docker().to_path_buf(),
         env,
+        ids: folder_ids,
     };
     (tests, work)
+}
+
+/// A folder in the root group (gid 0), owned by uid 1000; the user's own group is 20.
+fn root_group_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 1000,
+        gid: 0,
+        user_gid: 20,
+    })
+}
+
+/// The same, for a user whose own group is root's too.
+fn root_group_user(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 1000,
+        gid: 0,
+        user_gid: 0,
+    })
 }
 
 fn has_pair(args: &[String], key: &str, value: &str) -> bool {
@@ -119,8 +138,18 @@ fn inputs_that_would_change_the_docker_line_are_refused() {
     assert!(check_inputs(Path::new("/work/a:b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/a,b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/job"), &ok, 0).is_err());
-    assert!(check_gid(1001).is_ok());
-    assert!(check_gid(0).is_err());
+}
+
+#[test]
+fn a_folder_in_the_root_group_runs_with_the_users_own_group() {
+    // A normal group is used as it is, whatever the user's own is.
+    assert_eq!(container_gid(1001, 20), Ok(1001));
+    assert_eq!(container_gid(1001, 0), Ok(1001));
+    // macOS gives a folder under /tmp the group wheel (gid 0): the user's own group stands in.
+    assert_eq!(container_gid(0, 20), Ok(20));
+    // Both root: the container would run with group 0, which is refused.
+    let refusal = container_gid(0, 0).unwrap_err();
+    assert_eq!(refusal, "refused: the job folder belongs to the root group");
 }
 
 #[test]
@@ -131,8 +160,93 @@ fn a_refused_input_never_reaches_docker() {
     let (tests, work) = runner("pass");
     let out = tests.run(&folder, &spec(), Duration::from_secs(20));
     assert!(!out.passed && !out.stalled, "{out:?}");
+    assert!(out.refused, "a refusal is not a test failure: {out:?}");
     assert!(out.tail.contains("refused"), "{out:?}");
     assert!(!work.path().join("log").exists(), "docker was started");
+}
+
+#[test]
+fn a_root_group_folder_starts_the_container_with_the_users_own_group() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut tests, work) = runner("pass");
+    tests.ids = root_group_folder;
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.passed && !out.refused, "{out:?}");
+    let log = std::fs::read_to_string(work.path().join("log")).unwrap();
+    assert!(log.contains("--user 1000:20 "), "{log}");
+    assert!(!log.contains("--user 1000:0 "), "{log}");
+}
+
+#[test]
+fn a_root_group_folder_and_a_root_group_user_never_reach_docker() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut tests, work) = runner("pass");
+    tests.ids = root_group_user;
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.refused && !out.passed, "{out:?}");
+    assert_eq!(
+        out.tail,
+        "refused: the job folder belongs to the root group"
+    );
+    assert!(!work.path().join("log").exists(), "docker was started");
+}
+
+/// A folder owned by root, in an ordinary group.
+fn root_owned_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 0,
+        gid: 1000,
+        user_gid: 20,
+    })
+}
+
+#[test]
+fn a_root_owned_folder_is_refused_by_the_ids_and_never_reaches_docker() {
+    let ids = root_owned_folder(Path::new("/")).unwrap();
+    assert_eq!(
+        ids.container(),
+        Err("refused: the job folder belongs to root".to_string())
+    );
+    let ok = Ids { uid: 1000, ..ids };
+    assert_eq!(ok.container(), Ok((1000, 1000)));
+
+    let folder = tempfile::tempdir().unwrap();
+    let (mut tests, work) = runner("pass");
+    tests.ids = root_owned_folder;
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.refused && !out.passed, "{out:?}");
+    assert_eq!(out.tail, "refused: the job folder belongs to root");
+    assert!(!work.path().join("log").exists(), "docker was started");
+}
+
+#[test]
+fn a_run_that_could_not_start_is_not_a_test_failure() {
+    // The folder is missing.
+    let parent = tempfile::tempdir().unwrap();
+    let (tests, _work) = runner("pass");
+    let out = tests.run(
+        &parent.path().join("gone"),
+        &spec(),
+        Duration::from_secs(20),
+    );
+    assert!(out.refused && !out.passed && !out.stalled, "{out:?}");
+    assert_eq!(out.tail, "the job folder is missing");
+
+    // Docker is not there.
+    let folder = tempfile::tempdir().unwrap();
+    let (mut tests, _work) = runner("pass");
+    tests.docker = parent.path().join("no-docker");
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(out.refused && !out.passed && !out.stalled, "{out:?}");
+    assert!(out.tail.starts_with("could not start docker"), "{out:?}");
+}
+
+#[test]
+fn a_failing_suite_is_not_a_refusal() {
+    let folder = tempfile::tempdir().unwrap();
+    let (tests, _work) = runner("fail");
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(!out.passed && !out.refused, "{out:?}");
 }
 
 #[test]

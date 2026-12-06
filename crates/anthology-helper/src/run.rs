@@ -799,9 +799,18 @@ impl<'a, 'd> Run<'a, 'd> {
         ))
     }
 
+    /// Writes the worker's `run-tests` wrapper. The container's group is settled here, before the
+    /// worker starts: a folder in the root group runs with the user's own group, and a job that
+    /// would run with group 0 ends before any paid run (the same rule as the job's own test run).
     fn write_wrapper(&self, folder: &Path, test: &TestSpec) -> Step<PathBuf> {
-        let meta = fs::metadata(folder)
+        let ids = self
+            .deps
+            .tests
+            .ids(folder)
             .map_err(|e| Stop::unavailable(format!("cannot read the job folder: {e}")))?;
+        let (uid, gid) = ids
+            .container()
+            .map_err(|why| Stop::unavailable(not_started_reason(&why)))?;
         // The wrapper pins the Docker host and context the caller has, and no other variable.
         scripts::write_test_wrapper(
             &self.run_dir,
@@ -809,8 +818,8 @@ impl<'a, 'd> Run<'a, 'd> {
             self.deps.docker,
             &test.image,
             &test.command,
-            meta.uid(),
-            meta.gid(),
+            uid,
+            gid,
             &self.run_id,
             self.env().get("DOCKER_HOST"),
             self.env().get("DOCKER_CONTEXT"),
@@ -1255,6 +1264,11 @@ impl<'a, 'd> Run<'a, 'd> {
             self.kill_test_containers()?;
             // A run that was stopped by the flag says nothing about the tests.
             self.check_cancel()?;
+            // The tests never started: no test failed, and a retry would be refused the same way.
+            // `res.tests` stays `not-run`.
+            if outcome.refused {
+                return Err(Stop::failed(not_started_reason(&outcome.tail)));
+            }
             if outcome.stalled {
                 self.res.tests = "stalled";
                 return Err(Stop::failed("test stalled"));
@@ -1689,6 +1703,17 @@ fn failure_word(f: &Failure) -> &'static str {
         Failure::Access => "access",
         Failure::Quota { .. } => "quota",
         Failure::Down => "down",
+    }
+}
+
+/// The result reason for tests that never started. A refusal (`refused: <why>`) reads
+/// `test run refused: <why>`; any other text (the folder or Docker was not there) reads
+/// `test run could not start: <text>`.
+fn not_started_reason(tail: &str) -> String {
+    let tail = tail.trim();
+    match tail.strip_prefix("refused: ") {
+        Some(why) => format!("test run refused: {why}"),
+        None => format!("test run could not start: {tail}"),
     }
 }
 

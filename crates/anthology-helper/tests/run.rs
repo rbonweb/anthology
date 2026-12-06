@@ -20,7 +20,7 @@ use anthology_helper::brief::brief;
 use anthology_helper::config::{
     Connection, EngineKind, HelperConfig, Mode, QuotaBehavior, Role, RoleSpec, defaults,
 };
-use anthology_helper::container::{TestOutcome, TestRunner, TestSpec};
+use anthology_helper::container::{Ids, TestOutcome, TestRunner, TestSpec, folder_ids};
 use anthology_helper::engine::{Engine, EngineJob, EngineRun};
 use anthology_helper::http::Endpoints;
 use anthology_helper::keyfile::{self, Secret};
@@ -305,9 +305,34 @@ struct FakeTests {
     flag_after: Option<Arc<AtomicBool>>,
     /// How many runs were stopped by the flag.
     stopped: AtomicUsize,
+    /// What the runner says about the job folder's owner and groups; the real folder's when `None`.
+    ids: Option<fn(&Path) -> std::io::Result<Ids>>,
+}
+
+/// A job folder in the root group (gid 0), owned by uid 1000; the user's own group is 20.
+fn root_group_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 1000,
+        gid: 0,
+        user_gid: 20,
+    })
+}
+
+/// The same, for a user whose own group is root's too.
+fn root_group_user(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 1000,
+        gid: 0,
+        user_gid: 0,
+    })
 }
 
 impl FakeTests {
+    fn with_ids(mut self, ids: fn(&Path) -> std::io::Result<Ids>) -> FakeTests {
+        self.ids = Some(ids);
+        self
+    }
+
     fn blocking(mut self) -> FakeTests {
         self.blocks = true;
         self
@@ -347,6 +372,7 @@ fn pass() -> TestOutcome {
     TestOutcome {
         passed: true,
         stalled: false,
+        refused: false,
         tail: "all passed".to_string(),
     }
 }
@@ -355,6 +381,7 @@ fn fail(tail: &str) -> TestOutcome {
     TestOutcome {
         passed: false,
         stalled: false,
+        refused: false,
         tail: tail.to_string(),
     }
 }
@@ -363,11 +390,29 @@ fn stall() -> TestOutcome {
     TestOutcome {
         passed: false,
         stalled: true,
+        refused: false,
         tail: String::new(),
     }
 }
 
+/// The runner would not start the tests: `tail` is its refusal text.
+fn refusal(tail: &str) -> TestOutcome {
+    TestOutcome {
+        passed: false,
+        stalled: false,
+        refused: true,
+        tail: tail.to_string(),
+    }
+}
+
 impl TestRunner for FakeTests {
+    fn ids(&self, folder: &Path) -> std::io::Result<Ids> {
+        match self.ids {
+            Some(ids) => ids(folder),
+            None => folder_ids(folder),
+        }
+    }
+
     fn run(&self, folder: &Path, _spec: &TestSpec, _stall: Duration) -> TestOutcome {
         self.calls.fetch_add(1, Ordering::SeqCst);
         // What this run leaves in the folder (a build file nobody ignored, a rewritten lock).
@@ -1248,6 +1293,116 @@ fn a_stalled_test_run_fails_without_a_retry() {
     assert_eq!(reason(&r), "test stalled");
     assert_eq!(r.tests, "stalled");
     assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn a_refused_test_run_fails_at_once_with_the_refusal_as_the_reason_and_no_retry() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::new(vec![refusal(
+        "refused: the job folder belongs to the root group",
+    )]);
+    let r = fx.run(&fx.args(), &engine, &tests);
+
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(exit_code(r.status), 1);
+    assert_eq!(
+        reason(&r),
+        "test run refused: the job folder belongs to the root group"
+    );
+    // No test ran, so no test failed; and the worker is not asked again.
+    assert_eq!(r.tests, "not-run");
+    assert_eq!(tests.calls(), 1);
+    assert_eq!(engine.starts(), 1);
+    assert_eq!(r.commit, None);
+    assert_eq!(
+        git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+        "1"
+    );
+    assert!(fx.helper_branches().is_empty());
+    assert_eq!(record::load(&fx.env)[0].outcome, Outcome::Failed);
+}
+
+#[test]
+fn a_run_that_could_not_start_says_so_and_is_not_retried() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::new(vec![refusal("could not start docker: no such file")]);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(
+        reason(&r),
+        "test run could not start: could not start docker: no such file"
+    );
+    assert_eq!(r.tests, "not-run");
+    assert_eq!(tests.calls(), 1);
+    assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn the_workers_run_tests_wrapper_uses_the_users_group_for_a_root_group_folder() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().with_ids(root_group_folder);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Done, "{:?}", r.reason);
+    let wrappers = engine.wrappers.lock().unwrap().clone();
+    assert_eq!(wrappers.len(), 1);
+    assert!(wrappers[0].contains("--user 1000:20 "), "{}", wrappers[0]);
+    assert!(!wrappers[0].contains("--user 1000:0 "), "{}", wrappers[0]);
+}
+
+#[test]
+fn a_root_group_folder_and_user_refuse_the_job_before_any_worker_starts() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().with_ids(root_group_user);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Unavailable);
+    assert_eq!(
+        reason(&r),
+        "test run refused: the job folder belongs to the root group"
+    );
+    // No paid run, no test run, nothing left behind.
+    assert_eq!(engine.starts(), 0);
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(fx.helper_worktrees(), 0);
+    assert!(fx.helper_branches().is_empty());
+}
+
+/// A job folder owned by root, in an ordinary group.
+fn root_owned_folder(_: &Path) -> std::io::Result<Ids> {
+    Ok(Ids {
+        uid: 0,
+        gid: 1000,
+        user_gid: 20,
+    })
+}
+
+#[test]
+fn a_root_owned_folder_refuses_the_job_before_any_worker_starts() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::default().with_ids(root_owned_folder);
+    let r = fx.run(&fx.args(), &engine, &tests);
+    assert_eq!(r.status, Status::Unavailable);
+    assert_eq!(
+        reason(&r),
+        "test run refused: the job folder belongs to root"
+    );
+    assert_eq!(engine.starts(), 0);
+    assert_eq!(tests.calls(), 0);
+    assert_eq!(fx.helper_worktrees(), 0);
 }
 
 #[test]
@@ -2820,6 +2975,7 @@ fn a_docker_test_run_is_stopped_by_the_flag_and_its_container_removed() {
         env: Env::default()
             .with_os("PATH", std::env::var_os("PATH").expect("PATH is set"))
             .with_os("HOME", home.path()),
+        ids: folder_ids,
     };
     let spec = TestSpec {
         command: "cargo test".to_string(),

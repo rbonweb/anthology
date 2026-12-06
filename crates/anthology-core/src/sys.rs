@@ -3,6 +3,7 @@
 //! - [`passwd_home`]: `getpwuid_r(getuid())`'s `pw_dir`, as `pwd.getpwuid(os.getuid()).pw_dir`.
 //! - [`user_home`]: `getpwnam_r(name)`'s `pw_dir`, as `pwd.getpwnam(name).pw_dir`.
 //! - [`local_date`]: `tzset` then `localtime_r`, as `datetime.date.fromtimestamp`.
+//! - [`getgid`]: `getgid`, the process's real group id (the helper's test container uses it).
 //! - [`hostname`]: `gethostname`, as `socket.gethostname`.
 //! - [`uname`]: `uname`'s `sysname` and `machine`, as `platform.system()` and `machine()`.
 //! - [`fd_path`]: where an open file really is (`/proc/self/fd/<n>`, or macOS `F_GETPATH`).
@@ -119,6 +120,13 @@ pub fn local_date(t: i64) -> Option<(i32, u8, u8)> {
         u8::try_from(tm.tm_mon + 1).ok()?,
         u8::try_from(tm.tm_mday).ok()?,
     ))
+}
+
+/// The real group id of the current process (`getgid(2)`). That is the login group unless the
+/// process was started with another one (`sg`, `newgrp`, a set-group-id program).
+pub fn getgid() -> u32 {
+    // SAFETY: getgid has no preconditions and cannot fail.
+    unsafe { libc::getgid() }
 }
 
 /// The host name, or `None` if `gethostname` fails.
@@ -483,6 +491,19 @@ mod tests {
     #[test]
     fn hostname_is_not_empty() {
         assert!(!hostname().expect("gethostname").is_empty());
+    }
+
+    #[test]
+    fn getgid_is_the_group_id_that_id_reports() {
+        let out = std::process::Command::new("id")
+            .arg("-gr")
+            .output()
+            .expect("id runs");
+        let want: u32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("id -gr prints a number");
+        assert_eq!(getgid(), want);
     }
 
     fn pid_of(child: &std::process::Child) -> libc::pid_t {

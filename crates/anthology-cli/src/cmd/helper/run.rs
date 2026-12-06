@@ -37,7 +37,7 @@ use anthology_core::git::find_on_absolute_path;
 use anthology_core::{Env, sys};
 use anthology_helper::claude::{self, ClaudeCodeEngine};
 use anthology_helper::config::{self, Mode, Role};
-use anthology_helper::container::{DockerTests, TestSpec};
+use anthology_helper::container::{DockerTests, TestSpec, folder_ids};
 use anthology_helper::gate::{LazyInputs, gate_lazy};
 use anthology_helper::http::Endpoints;
 use anthology_helper::keyfile;
@@ -339,6 +339,7 @@ fn run_with(flags: &Flags, env: &Env, cwd: &Path, stop: &Arc<Interrupt>) -> Outp
     let tests = DockerTests {
         docker: docker.clone(),
         env: docker_env(env),
+        ids: folder_ids,
     };
     let http = endpoints(env);
     let now = || {
