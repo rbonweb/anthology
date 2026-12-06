@@ -11,8 +11,8 @@ use repo_tests::repo;
 // The current pins. scripts/sync-atl.sh rewrites the upstream pin in sources.json on every sync,
 // so a merged sync bumps UPSTREAM_TAG and UPSTREAM_COMMIT here with it.
 const FORK_COMMIT: &str = "9b790c414de16f5fb688126b3945c73aa0e0218e";
-const UPSTREAM_TAG: &str = "v1.2.1";
-const UPSTREAM_COMMIT: &str = "d0f0399a5ff8cd1d81325a033f0b2d8864d665f6";
+const UPSTREAM_TAG: &str = "v1.3.0";
+const UPSTREAM_COMMIT: &str = "b3693b49c56ce2bf8d6529600a8a586345a6f226";
 const RELEASE_TAG: &str = r"v[0-9]+\.[0-9]+\.[0-9]+";
 const FULL_SHA: &str = "[0-9a-f]{40}";
 // Fork change 8 (custom `[upstream.*]` headers) lived only in the BUSL engine and was dropped

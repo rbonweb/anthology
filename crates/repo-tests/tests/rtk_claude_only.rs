@@ -67,6 +67,7 @@ fn cargo_deps_expected() -> BTreeMap<String, Vec<String>> {
                 "dirs",
                 "encoding_rs",
                 "flate2",
+                "getrandom",
                 "ignore",
                 "oem_cp",
                 "quick-xml",

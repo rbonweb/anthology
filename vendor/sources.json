@@ -1095,8 +1095,8 @@
       },
       "upstream": {
         "repo": "https://github.com/rtk-ai/rtk",
-        "ref": "v1.2.1",
-        "commit": "d0f0399a5ff8cd1d81325a033f0b2d8864d665f6"
+        "ref": "v1.3.0",
+        "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
     }
   ]

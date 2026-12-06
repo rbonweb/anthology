@@ -26,7 +26,8 @@ enum Form {
 use Form::{Fixed, Passthrough, Runner};
 
 /// Every subcommand `atl --help` lists, plus the hidden alias `proxy`, as of
-/// 1.2.1-anthology.6. Keep it sorted.
+/// 1.3.0-anthology.1. Keep it sorted. `nix` wraps the fixed tool `nix` (it filters
+/// `nix search` and passes every other nix command through), so it is `Fixed`.
 const PINNED: &[(&str, Form)] = &[
     ("ast-grep", Fixed),
     ("aws", Fixed),
@@ -75,6 +76,7 @@ const PINNED: &[(&str, Form)] = &[
     ("mypy", Fixed),
     ("next", Fixed),
     ("ng", Fixed),
+    ("nix", Fixed),
     ("npm", Fixed),
     ("npx", Fixed),
     ("oc", Fixed),

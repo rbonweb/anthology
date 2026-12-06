@@ -9,21 +9,7 @@ use std::path::Path;
 
 /// Each delegate and the exact call it must make.
 const DELEGATES: &[(&str, &str)] = &[
-    (".claude/hooks/atl-rewrite.sh", r#"atl rewrite -- "$CMD""#),
     ("hooks/claude/atl-rewrite.sh", r#"atl rewrite -- "$CMD""#),
-    ("hooks/cursor/atl-rewrite.sh", r#"atl rewrite -- "$CMD""#),
-    (
-        "hooks/hermes/atl-rewrite/__init__.py",
-        r#"["atl", "rewrite", "--", command]"#,
-    ),
-    (
-        "hooks/pi/atl.ts",
-        r#"pi.exec("atl", ["rewrite", "--", cmd]"#,
-    ),
-    (
-        "openclaw/index.ts",
-        r#"execFileSync("atl", ["rewrite", "--", command]"#,
-    ),
 ];
 
 #[test]

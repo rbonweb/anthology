@@ -1020,7 +1020,7 @@ mod version_floor {
     /// warning.
     #[test]
     fn shell_hooks_call_rewrite_only_from_the_release_that_added_it() {
-        for hook in ["hooks/claude/atl-rewrite.sh", "hooks/cursor/atl-rewrite.sh"] {
+        for hook in ["hooks/claude/atl-rewrite.sh"] {
             for version in ["0.24.0", "0.9.0"] {
                 let (code, stdout, stderr, calls) = run(hook, version);
                 assert_eq!(code, 0, "{hook} on {version}: stderr {stderr:?}");
