@@ -6,4 +6,4 @@ metadata:
   modified: 2026-12-06
 ---
 
-After gh pr update-branch, gh run list shows the old head run still in progress for a short time, then it is canceled and a new run for the new head is queued. Waiting on the old run ID with timeout 170 gh run watch returns when it is cancelled; list the branch runs again, take the run whose headSha is the new head, and watch that ID in timeout 170 chunks. Checks can read no checks reported until the new run starts. Why: PR 454 update-branch, 2026-12-06: the new run was not listed until the old run was cancelled.
+After gh pr update-branch, gh run list shows the old head run still in progress for a short time, then it is canceled and a new run for the new head is queued. Waiting on the old run ID with timeout 170 gh run watch returns when it is canceled; list the branch runs again, take the run whose headSha is the new head, and watch that ID in timeout 170 chunks. Checks can read no checks reported until the new run starts. Why: PR 454 update-branch, 2026-12-06: the new run was not listed until the old run was canceled.
