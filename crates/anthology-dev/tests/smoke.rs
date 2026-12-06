@@ -74,21 +74,21 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
         "architect",
         "sonnet",
         false,
-        &["writing-plans"],
+        &[],
         &["system-design", "architecture", "testing-strategy"],
     ),
     (
         "implementer",
         "sonnet",
         true,
-        &["test-driven-development", "verification-before-completion"],
+        &[],
         &["karpathy-guidelines"],
     ),
     (
         "debugger",
         "sonnet",
         true,
-        &["systematic-debugging"],
+        &[],
         &["karpathy-guidelines"],
     ),
     (
@@ -122,7 +122,7 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
         "specialist",
         "sonnet",
         true,
-        &["test-driven-development", "verification-before-completion"],
+        &[],
         &["karpathy-guidelines"],
     ),
 ];
@@ -704,10 +704,8 @@ mod helper_tests {
         let agent = parse_agent(&text).unwrap();
         assert_eq!(agent.model, "sonnet");
         assert!(agent.worktree);
-        assert_eq!(
-            agent.preloads,
-            ["test-driven-development", "verification-before-completion"]
-        );
+        // The two skills it needs load on demand through the Skill tool, not by preload.
+        assert!(agent.preloads.is_empty());
         assert_eq!(agent.startup[0], "caveman");
     }
 
