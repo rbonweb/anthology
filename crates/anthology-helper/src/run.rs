@@ -1255,6 +1255,13 @@ impl<'a, 'd> Run<'a, 'd> {
             self.kill_test_containers()?;
             // A run that was stopped by the flag says nothing about the tests.
             self.check_cancel()?;
+            // The tests never started: no test failed, and a retry would be refused the same way.
+            // `res.tests` stays `not-run`.
+            if outcome.refused {
+                let why = outcome.tail.trim();
+                let why = why.strip_prefix("refused: ").unwrap_or(why);
+                return Err(Stop::failed(format!("test run refused: {why}")));
+            }
             if outcome.stalled {
                 self.res.tests = "stalled";
                 return Err(Stop::failed("test stalled"));

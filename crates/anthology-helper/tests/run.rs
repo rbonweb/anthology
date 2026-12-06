@@ -347,6 +347,7 @@ fn pass() -> TestOutcome {
     TestOutcome {
         passed: true,
         stalled: false,
+        refused: false,
         tail: "all passed".to_string(),
     }
 }
@@ -355,6 +356,7 @@ fn fail(tail: &str) -> TestOutcome {
     TestOutcome {
         passed: false,
         stalled: false,
+        refused: false,
         tail: tail.to_string(),
     }
 }
@@ -363,7 +365,18 @@ fn stall() -> TestOutcome {
     TestOutcome {
         passed: false,
         stalled: true,
+        refused: false,
         tail: String::new(),
+    }
+}
+
+/// The runner would not start the tests: `tail` is its refusal text.
+fn refusal(tail: &str) -> TestOutcome {
+    TestOutcome {
+        passed: false,
+        stalled: false,
+        refused: true,
+        tail: tail.to_string(),
     }
 }
 
@@ -1248,6 +1261,36 @@ fn a_stalled_test_run_fails_without_a_retry() {
     assert_eq!(reason(&r), "test stalled");
     assert_eq!(r.tests, "stalled");
     assert_eq!(engine.starts(), 1);
+}
+
+#[test]
+fn a_refused_test_run_fails_at_once_with_the_refusal_as_the_reason_and_no_retry() {
+    let fx = fx();
+    let engine = ScriptEngine::new(vec![
+        ok("conn-a/claude-haiku-5-5").writing("src/lib.rs", "two\n"),
+    ]);
+    let tests = FakeTests::new(vec![refusal(
+        "refused: the job folder belongs to the root group",
+    )]);
+    let r = fx.run(&fx.args(), &engine, &tests);
+
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(exit_code(r.status), 1);
+    assert_eq!(
+        reason(&r),
+        "test run refused: the job folder belongs to the root group"
+    );
+    // No test ran, so no test failed; and the worker is not asked again.
+    assert_eq!(r.tests, "not-run");
+    assert_eq!(tests.calls(), 1);
+    assert_eq!(engine.starts(), 1);
+    assert_eq!(r.commit, None);
+    assert_eq!(
+        git(fx.repo.path(), &["rev-list", "--all", "--count"]).trim(),
+        "1"
+    );
+    assert!(fx.helper_branches().is_empty());
+    assert_eq!(record::load(&fx.env)[0].outcome, Outcome::Failed);
 }
 
 #[test]

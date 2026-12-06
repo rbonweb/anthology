@@ -35,10 +35,15 @@ pub struct TestSpec {
 }
 
 /// How a test run ended. `tail` holds the last [`TAIL_CHARS`] characters of its output.
+///
+/// `refused` is set when the runner would not start the tests (see [`check_inputs`] and
+/// [`container_gid`]): no test ran, so none failed, and `tail` holds the refusal text, which starts
+/// with `refused: `. Trying again cannot change that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestOutcome {
     pub passed: bool,
     pub stalled: bool,
+    pub refused: bool,
     pub tail: String,
 }
 
@@ -143,13 +148,16 @@ pub fn check_inputs(folder: &Path, spec: &TestSpec, uid: u32) -> Result<(), Stri
     Ok(())
 }
 
-/// Refuses a job folder whose group is root's: the container would run with group 0. The user
-/// check is in [`check_inputs`].
-pub fn check_gid(gid: u32) -> Result<(), String> {
-    if gid == 0 {
-        return Err("refused: the job folder belongs to the root group".to_string());
+/// The group the test container runs with: the job folder's group, `folder_gid`. A folder in
+/// the root group (on macOS everything under `/tmp` is in `wheel`, gid 0) runs with the user's own
+/// group, `user_gid`, instead. It is refused only when that is root's too: the container would then
+/// run with group 0. The user check is in [`check_inputs`].
+pub fn container_gid(folder_gid: u32, user_gid: u32) -> Result<u32, String> {
+    match (folder_gid, user_gid) {
+        (0, 0) => Err("refused: the job folder belongs to the root group".to_string()),
+        (0, own) => Ok(own),
+        (gid, _) => Ok(gid),
     }
-    Ok(())
 }
 
 /// The real Docker. `env` is the whole environment `docker` gets.
@@ -200,7 +208,12 @@ impl DockerTests {
         let failed = |why: String| TestOutcome {
             passed: false,
             stalled: false,
+            refused: false,
             tail: why,
+        };
+        let refused = |why: String| TestOutcome {
+            refused: true,
+            ..failed(why)
         };
         // The folder as the wrapper takes it: the real path, owned by the user who runs the job.
         let Ok(folder) = folder.canonicalize() else {
@@ -209,13 +222,14 @@ impl DockerTests {
         let Ok(meta) = folder.metadata() else {
             return failed("the job folder cannot be read".to_string());
         };
-        if let Err(why) =
-            check_inputs(&folder, spec, meta.uid()).and_then(|()| check_gid(meta.gid()))
+        let gid = match check_inputs(&folder, spec, meta.uid())
+            .and_then(|()| container_gid(meta.gid(), sys::getgid()))
         {
-            return failed(why);
-        }
+            Ok(gid) => gid,
+            Err(why) => return refused(why),
+        };
         let name = container_name();
-        let args = test_args(&folder, spec, meta.uid(), meta.gid(), &name, run_id);
+        let args = test_args(&folder, spec, meta.uid(), gid, &name, run_id);
 
         let Ok((mut reader, writer)) = std::io::pipe() else {
             return failed("could not open a pipe for the test output".to_string());
@@ -299,6 +313,7 @@ impl DockerTests {
         TestOutcome {
             passed,
             stalled,
+            refused: false,
             tail: last_chars(&kept),
         }
     }

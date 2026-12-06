@@ -471,6 +471,42 @@ fn the_add_on_rule_holds() {
     );
 }
 
+/// `setup apply --check` and `setup preview --check` ask the Console and nothing else: no `claude`
+/// starts, so no `~/.claude/projects/<folder key>/memory/` folder appears (a started `claude`, the
+/// fake one here, makes one in every working folder). Nothing listens on port 1, so each check
+/// reads as down, which is all this test needs.
+#[test]
+fn a_setup_check_starts_no_claude_and_leaves_no_project_folder() {
+    let rig = Rig::new();
+    for mode in ["apply", "preview"] {
+        let out = Command::new(BIN)
+            .args(["helper", "setup", mode, "--check"])
+            .args(["--key-file", "k.env", "--key-var", "OPENCODE_API_KEY"])
+            .args(["--connection", "conn-a=Main"])
+            .env_clear()
+            .env("HOME", rig.p("home"))
+            .env("PATH", rig.path())
+            .env("TMPDIR", rig.p("cap"))
+            .env("ANTHOLOGY_HELPER_TEST_CONSOLE", "http://127.0.0.1:1")
+            .current_dir(rig.p("repo"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run anthology");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{mode}: {stdout}");
+        assert!(
+            stdout.contains("\"reason\""),
+            "{mode} made no check call: {stdout}"
+        );
+        assert!(!rig.claude_started(), "{mode} started claude");
+        assert_eq!(
+            entries(&rig.p("home/.claude/projects")),
+            BTreeSet::new(),
+            "{mode} left a folder under ~/.claude/projects/"
+        );
+    }
+}
+
 #[test]
 fn the_canary_key_is_absent_everywhere() {
     let rig = Rig::new();

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anthology_core::Env;
 use anthology_helper::container::{
-    DockerTests, TestRunner, TestSpec, check_gid, check_inputs, test_args,
+    DockerTests, TestRunner, TestSpec, check_inputs, container_gid, test_args,
 };
 
 /// One fake `docker` for every test, written once before any test starts a program: a script that
@@ -119,8 +119,18 @@ fn inputs_that_would_change_the_docker_line_are_refused() {
     assert!(check_inputs(Path::new("/work/a:b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/a,b"), &ok, 1000).is_err());
     assert!(check_inputs(Path::new("/work/job"), &ok, 0).is_err());
-    assert!(check_gid(1001).is_ok());
-    assert!(check_gid(0).is_err());
+}
+
+#[test]
+fn a_folder_in_the_root_group_runs_with_the_users_own_group() {
+    // A normal group is used as it is, whatever the user's own is.
+    assert_eq!(container_gid(1001, 20), Ok(1001));
+    assert_eq!(container_gid(1001, 0), Ok(1001));
+    // macOS gives a folder under /tmp the group wheel (gid 0): the user's own group stands in.
+    assert_eq!(container_gid(0, 20), Ok(20));
+    // Both root: the container would run with group 0, which is refused.
+    let refusal = container_gid(0, 0).unwrap_err();
+    assert_eq!(refusal, "refused: the job folder belongs to the root group");
 }
 
 #[test]
@@ -131,8 +141,17 @@ fn a_refused_input_never_reaches_docker() {
     let (tests, work) = runner("pass");
     let out = tests.run(&folder, &spec(), Duration::from_secs(20));
     assert!(!out.passed && !out.stalled, "{out:?}");
+    assert!(out.refused, "a refusal is not a test failure: {out:?}");
     assert!(out.tail.contains("refused"), "{out:?}");
     assert!(!work.path().join("log").exists(), "docker was started");
+}
+
+#[test]
+fn a_failing_suite_is_not_a_refusal() {
+    let folder = tempfile::tempdir().unwrap();
+    let (tests, _work) = runner("fail");
+    let out = tests.run(folder.path(), &spec(), Duration::from_secs(20));
+    assert!(!out.passed && !out.refused, "{out:?}");
 }
 
 #[test]
