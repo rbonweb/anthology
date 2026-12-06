@@ -10,6 +10,14 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.8] - 2026-12-06
+
+- Remove: one task tracker from the board skill and `docs/board.md`, because Anthology no longer supports it. The rules for GitHub Issues, Linear, Jira and the plain-file board stay as they were.
+- Add: a GitHub Issues section to the board skill and `docs/board.md`. It names the labels the lead uses for owner questions, states and releases, and the rule that a PR with server steps gets `needs: server-command`. The `anthology board github` command that sets up these labels is planned and not available yet.
+- Add: the `large-builds` skill asks the owner in customer terms, with two outcomes, a recommendation and the cost if wrong, and no code or file names. Technical reasoning goes in the ledger.
+- Update: ATL moves to upstream rtk 1.3.0 (ATL 1.3.0-anthology.1). The rewrite now handles lowercase env assignments such as `foo=bar git status` and quoted values, and adds filters for `terraform`, `tofu` (OpenTofu), `ansible-playbook` and `nix`. ATL still never widens permissions: a rewrite of one of these lines is made only when `anthology perm classify` proves it read-only or one of your own allow rules covers it, and your deny and ask rules hold behind an env assignment. Upstream's new local history database migration runs on first use, and the hook protocol and exit codes are unchanged.
+- Update: the vendored `caveman` knowledge moves from v4.1.0 to v5.1.0. The skill text is unchanged; the shipped `NOTICE` gains the upstream line for the trim-2 engine's third-party code. Agent startup size does not change.
+
 ### [0.6.7] - 2026-12-06
 
 - Fix: Anthology's agents no longer load whole skills at start. With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`, a Haiku agent such as `docs-writer` (which compacts against a 100K window, so at 40K tokens) used to fill its context before it began and compact again within three turns. The `implementer`, `debugger`, `architect` and `specialist` now load `test-driven-development`, `verification-before-completion`, `systematic-debugging` and `writing-plans` with the Skill tool when the job reaches them, instead of preloading them in frontmatter (a preload is loaded at start and again after every compaction). The `docs-writer` reads the humanizer only right before it commits, lines 1 to 170 first, and reads one UX skill first instead of three. The startup budgets drop: architect 45519 to 33865, implementer 43356 to 30176, debugger 42257 to 32834, specialist 32619 to 16510.

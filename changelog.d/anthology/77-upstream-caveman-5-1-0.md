@@ -1,1 +1,0 @@
-- Update: the vendored `caveman` knowledge moves from v4.1.0 to v5.1.0. The skill text is unchanged; the shipped `NOTICE` gains the upstream line for the trim-2 engine's third-party code. Agent startup size does not change.

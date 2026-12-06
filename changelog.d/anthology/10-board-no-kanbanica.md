@@ -1,2 +1,0 @@
-- Remove: one task tracker from the board skill and `docs/board.md`, because Anthology no longer supports it. The rules for GitHub Issues, Linear, Jira and the plain-file board stay as they were.
-- Add: a GitHub Issues section to the board skill and `docs/board.md`. It names the labels the lead uses for owner questions, states and releases, and the rule that a PR with server steps gets `needs: server-command`. The `anthology board github` command that sets up these labels is planned and not available yet.
