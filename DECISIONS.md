@@ -1184,3 +1184,24 @@ Claude Code sessions on one machine can message each other, and a session can ha
 **Consequences**
 
 `crossSessionInbound: "accept"` means other local sessions can send this session messages, and the dispatch guard does not block `SendMessage`. The Opus advisor was measured once behind one LLM gateway with `advisorModel` set and the advisor not attached; the cause is not confirmed (the binary gates on provider, a flag and the model), so the docs tell users to check with `/advisor` and to use `/model opus` for planning-heavy sessions. The change reaches users with the next `anthology` binary release and lock.
+
+## ADR-041: atl follows upstream rtk 1.3.0 and keeps the `getrandom` dependency
+
+- **Date:** 2026-12-06
+- **Task:** issue 391 (atl 1.3.0-anthology.1)
+- **Status:** Accepted
+
+**Context**
+
+Upstream rtk 1.3.0 gives every `atl` run a local, opaque invocation id (`src/core/invocation.rs`, read from `getrandom`) and writes it to the history and recall stores. Until 1.2.1 only the telemetry code used `getrandom`, so the trim cut the dependency as unused.
+
+**Decision**
+
+- The trim no longer cuts `getrandom` from `atl/Cargo.toml`, and `rtk_claude_only.rs` lists it. Upstream's design wins: the id is local, never sent anywhere, and the alternative (a patch that drops the id from the history schema) would fork the database layout upstream migrates.
+- The trim's `hook_decision_protocol_test.rs` edit now narrows the new shell hook version-floor test to the Claude hook, because the Cursor hook is deleted.
+- The fork's README and installation page stay as they are; upstream's rewrite of both is not merged.
+- The gate (`anthology_gate.rs`, `read_only_proof.rs`, `user_allow.rs`) is unchanged. Upstream's quote-aware env-prefix scanner and the terraform, tofu, ansible and nix rewrites reach it only through the rewrite, which still needs a proof or one of the user's allow rules; `anthology_gate_test.rs` pins both.
+
+**Consequences**
+
+One more crate in the atl build (`getrandom` was already in the lock through other crates). The change reaches users with the `atl--v1.3.0-anthology.1` release and a new `atl.lock`.

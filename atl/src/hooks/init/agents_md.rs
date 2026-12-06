@@ -168,14 +168,27 @@ pub(super) fn patch_agents_md(path: &Path, atl_md_ref: &str, ctx: InitContext) -
     }
 
     // ISSUE #892: Check for both relative and absolute @ATL.md references
-    if content.contains(ATL_MD_REF) || content.contains(atl_md_ref) {
+    if has_atl_reference(&content, &[ATL_MD_REF, atl_md_ref]) {
         if verbose > 0 {
             eprintln!("{} reference already present in AGENTS.md", atl_md_ref);
         }
         // ISSUE #892: Migrate old relative @ATL.md to absolute path if needed
-        if atl_md_ref != ATL_MD_REF && content.contains(ATL_MD_REF) && !content.contains(atl_md_ref)
+        if atl_md_ref != ATL_MD_REF
+            && has_atl_reference(&content, &[ATL_MD_REF])
+            && !has_atl_reference(&content, &[atl_md_ref])
         {
-            content = content.replace(ATL_MD_REF, atl_md_ref);
+            // Replace only the reference line; whole-file replace rewrote
+            // unrelated user prose that merely mentioned @ATL.md (#4650).
+            content = content
+                .split_inclusive('\n')
+                .map(|line| {
+                    if normalize_reference_line(line) == ATL_MD_REF {
+                        line.replacen(ATL_MD_REF, atl_md_ref, 1)
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<String>();
             if dry_run {
                 println!(
                     "[dry-run] would migrate {} to {} in {}",
@@ -232,10 +245,17 @@ pub(super) fn patch_agents_md(path: &Path, atl_md_ref: &str, ctx: InitContext) -
     Ok(true)
 }
 
+/// A reference occupies a whole line once U+FEFF characters at the start of
+/// the line (a BOM some Windows editors prepend) and then the surrounding
+/// whitespace are removed.
+pub(super) fn normalize_reference_line(line: &str) -> &str {
+    line.trim_start_matches('\u{FEFF}').trim()
+}
+
 pub(super) fn has_atl_reference(content: &str, refs: &[&str]) -> bool {
     content
         .lines()
-        .map(str::trim)
+        .map(normalize_reference_line)
         .any(|line| refs.contains(&line))
 }
 
@@ -259,10 +279,7 @@ pub(super) fn remove_atl_reference_from_agents(
 
     let new_content = content
         .lines()
-        .filter(|line| {
-            let trimmed = line.trim();
-            !refs.contains(&trimmed)
-        })
+        .filter(|line| !refs.contains(&normalize_reference_line(line)))
         .collect::<Vec<_>>()
         .join("\n");
     let cleaned = clean_double_blanks(&new_content);
@@ -464,5 +481,114 @@ mod tests {
         let content = fs::read_to_string(&agents_md).unwrap();
         assert!(!content.contains("old"));
         assert_eq!(content.matches("@ATL.md").count(), 1);
+    }
+
+    #[test]
+    fn test_reference_requires_a_whole_line_not_a_mention() {
+        let prose = "Please read @ATL.md before editing this file.\n";
+        assert!(!has_atl_reference(prose, &[ATL_MD_REF]));
+        assert!(has_atl_reference(
+            "Notes\n@ATL.md\nMore notes\n",
+            &[ATL_MD_REF]
+        ));
+    }
+
+    #[test]
+    fn test_bom_prefixed_reference_is_still_a_reference() {
+        assert!(has_atl_reference("\u{feff}@ATL.md\n", &[ATL_MD_REF]));
+        // BOM can precede indentation; normalize the BOM before trimming (#5206).
+        assert!(has_atl_reference("\u{feff}  @ATL.md  \n", &[ATL_MD_REF]));
+    }
+
+    #[test]
+    fn test_prose_only_mention_still_gets_a_reference_line() {
+        // A prose mention is not a reference: init must still add a whole line.
+        let temp = TempDir::new().unwrap();
+        let agents_md = temp.path().join("AGENTS.md");
+        fs::write(&agents_md, "Read @ATL.md for details.\n").unwrap();
+
+        let added = patch_agents_md(&agents_md, ATL_MD_REF, InitContext::default()).unwrap();
+
+        assert!(added);
+        let content = fs::read_to_string(&agents_md).unwrap();
+        assert!(content.lines().any(|line| line == ATL_MD_REF), "{content}");
+        assert!(
+            content.starts_with("Read @ATL.md for details."),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn test_migration_does_not_rewrite_user_prose() {
+        // #4650: the old whole-file replace rewrote "Read @ATL.md" in prose.
+        let temp = TempDir::new().unwrap();
+        let agents_md = temp.path().join("AGENTS.md");
+        let absolute = "/home/user/.config/atl/ATL.md";
+        fs::write(&agents_md, "Read @ATL.md for details.\n\n@ATL.md\n").unwrap();
+
+        let migrated = patch_agents_md(&agents_md, absolute, InitContext::default()).unwrap();
+
+        assert!(migrated);
+        let content = fs::read_to_string(&agents_md).unwrap();
+        assert!(
+            content.contains("Read @ATL.md for details."),
+            "user prose was rewritten: {content}"
+        );
+        assert!(content.contains(&format!("\n{absolute}\n")));
+    }
+
+    #[test]
+    fn test_migration_ignores_absolute_ref_mentioned_in_prose() {
+        let temp = TempDir::new().expect("create temp dir");
+        let agents_md = temp.path().join("AGENTS.md");
+        let absolute = "@/home/user/.codex/ATL.md";
+        fs::write(
+            &agents_md,
+            format!("rules\n@ATL.md\nWe used {absolute} before.\n"),
+        )
+        .expect("write AGENTS.md");
+
+        let migrated =
+            patch_agents_md(&agents_md, absolute, InitContext::default()).expect("patch AGENTS.md");
+
+        assert!(migrated);
+        assert_eq!(
+            fs::read_to_string(&agents_md).expect("read AGENTS.md"),
+            format!("rules\n{absolute}\nWe used {absolute} before.\n")
+        );
+    }
+
+    #[test]
+    fn test_migration_skipped_when_absolute_line_present() {
+        let temp = TempDir::new().expect("create temp dir");
+        let agents_md = temp.path().join("AGENTS.md");
+        let absolute = "@/home/user/.codex/ATL.md";
+        let content = format!("@ATL.md\n{absolute}\n");
+        fs::write(&agents_md, &content).expect("write AGENTS.md");
+
+        let migrated =
+            patch_agents_md(&agents_md, absolute, InitContext::default()).expect("patch AGENTS.md");
+
+        assert!(!migrated);
+        assert_eq!(
+            fs::read_to_string(&agents_md).expect("read AGENTS.md"),
+            content
+        );
+    }
+
+    #[test]
+    fn test_remove_reference_with_bom() {
+        let temp = TempDir::new().unwrap();
+        let agents_md = temp.path().join("AGENTS.md");
+        fs::write(&agents_md, format!("\u{feff}{ATL_MD_REF}\nOther rules\n")).unwrap();
+
+        let removed =
+            remove_atl_reference_from_agents(&agents_md, &[ATL_MD_REF], InitContext::default())
+                .unwrap();
+
+        assert!(removed);
+        // Existing remover joins `lines()` with "\n", so the final newline is
+        // not preserved; that behavior is out of scope for #4650.
+        assert_eq!(fs::read_to_string(&agents_md).unwrap(), "Other rules");
     }
 }

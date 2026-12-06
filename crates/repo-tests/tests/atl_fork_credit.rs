@@ -84,7 +84,7 @@ fn the_manifests_name_atl_and_point_at_this_repository() {
     let text = repo::read("atl/Cargo.toml");
     assert!(matches(r#"(?m)^name = "atl"$"#, &text));
     assert!(matches(
-        r#"(?m)^version = "1\.2\.1-anthology\.[0-9]+"$"#,
+        r#"(?m)^version = "1\.3\.0-anthology\.[0-9]+"$"#,
         &text
     ));
     assert!(matches(r#"(?m)^authors = \["RTK AI Labs"\]$"#, &text));

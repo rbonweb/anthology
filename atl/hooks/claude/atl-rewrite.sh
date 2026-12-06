@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # atl-hook-version: 4
 # ATL Claude Code hook — rewrites commands to use atl for token savings.
-# Requires: atl >= 0.23.0, jq
+# Requires: atl >= 0.25.0, jq
 #
 # This is a thin delegating hook: all rewrite logic lives in `atl rewrite`,
 # which is the single source of truth (src/discover/registry.rs).
@@ -23,7 +23,7 @@ if ! command -v atl &>/dev/null; then
   exit 0
 fi
 
-# Version guard: atl rewrite was added in 0.23.0.
+# Version guard: atl rewrite was added in 0.25.0.
 # Older binaries: warn once and exit cleanly (no silent failure).
 # Cache the version check to avoid spawning multiple processes on every hook call.
 CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}
@@ -34,9 +34,9 @@ if [ ! -f "$CACHE_FILE" ]; then
   ATL_VERSION=${ATL_VERSION%% *}
   if [ -n "$ATL_VERSION" ]; then
     IFS=. read -r MAJOR MINOR PATCH <<<"$ATL_VERSION"
-    # Require >= 0.23.0
-    if [ "$MAJOR" -eq 0 ] && [ "$MINOR" -lt 23 ]; then
-      echo "[atl] WARNING: atl $ATL_VERSION is too old (need >= 0.23.0). Upgrade: cargo install atl" >&2
+    # Require >= 0.25.0
+    if [ "$MAJOR" -eq 0 ] && [ "$MINOR" -lt 25 ]; then
+      echo "[atl] WARNING: atl $ATL_VERSION is too old (need >= 0.25.0). Upgrade: cargo install atl" >&2
       exit 0
     fi
   fi
@@ -56,7 +56,7 @@ fi
 # hook turns exit 0 into an explicit allow, so an inherited value (a shell rc,
 # .envrc, or CI env) must not reach it. Only the delegate that sets it may
 # rely on it.
-REWRITTEN=$(env -u ATL_REWRITE_HOST atl rewrite "$CMD" 2>/dev/null)
+REWRITTEN=$(env -u ATL_REWRITE_HOST atl rewrite -- "$CMD" 2>/dev/null)
 EXIT_CODE=$?
 
 case $EXIT_CODE in

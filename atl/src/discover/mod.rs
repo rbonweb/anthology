@@ -21,7 +21,7 @@ use report::{DiscoverReport, SupportedEntry, UnsupportedEntry};
 
 use crate::core::tracking::{HookDecisionRecord, Tracker};
 use crate::core::user_dirs;
-use crate::discover::registry::prefix_contains_atl_disabled;
+use crate::discover::registry::{is_atl_disabled_word, prefix_contains_atl_disabled};
 use crate::hooks::hook_check::{HookStatus, status as hook_status};
 use crate::hooks::permissions::{self, PermissionVerdict};
 
@@ -230,7 +230,7 @@ fn would_be_covered_without_bypass(
 }
 
 /// The segment `strip_disabled_prefix_for_analytics` split into `env_prefix` and
-/// `actual_cmd`, with its `ATL_DISABLED=` words removed and every other word kept
+/// `actual_cmd`, with its `ATL_DISABLED=` (or `ATL_DISABLED+=`) words removed and every other word kept
 /// verbatim, wrapper included. Words are split the way the rest of discover splits
 /// them (`lexer::words_and_spans`), so a quoted or expanded value
 /// (`ATL_DISABLED='1 2'`, `ATL_DISABLED=$CI`) goes as a whole.
@@ -240,7 +240,7 @@ fn without_atl_disabled(env_prefix: &str, actual_cmd: &str) -> String {
     for (i, &start) in starts.iter().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(env_prefix.len());
         let word = &env_prefix[start..end];
-        if !word.starts_with("ATL_DISABLED=") {
+        if !is_atl_disabled_word(word) {
             line.push_str(word);
         }
     }
@@ -782,6 +782,7 @@ mod tests {
     #[test]
     fn test_without_atl_disabled_keeps_every_other_word() {
         for (env_prefix, expected) in [
+            ("ATL_DISABLED+=1 ", "docker ps"),
             ("ATL_DISABLED=1 ", "docker ps"),
             ("sudo ATL_DISABLED=1 ", "sudo docker ps"),
             ("ATL_DISABLED=1 sudo -E ", "sudo -E docker ps"),
