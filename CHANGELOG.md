@@ -10,6 +10,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.7] - 2026-12-06
+
+- Fix: Anthology's agents no longer load whole skills at start. With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`, a Haiku agent such as `docs-writer` (which compacts against a 100K window, so at 40K tokens) used to fill its context before it began and compact again within three turns. The `implementer`, `debugger`, `architect` and `specialist` now load `test-driven-development`, `verification-before-completion`, `systematic-debugging` and `writing-plans` with the Skill tool when the job reaches them, instead of preloading them in frontmatter (a preload is loaded at start and again after every compaction). The `docs-writer` reads the humanizer only right before it commits, lines 1 to 170 first, and reads one UX skill first instead of three. The startup budgets drop: architect 45519 to 33865, implementer 43356 to 30176, debugger 42257 to 32834, specialist 32619 to 16510.
+- Fix: the Haiku agents `docs-writer`, `ops` and `scout` compact against a 200K window (`autoCompactWindow: 200000`, was 100K). With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50` they now compact at about 90K tokens instead of 40K, so `docs-writer` no longer runs out of room after a few turns and stops with "context full". The window stays under the 100K prompt size where Haiku's price rises five times.
+
 ### [0.6.6] - 2026-12-06
 
 - Add: the internal `anthology-helper` library, the building blocks for the helper engine (config, pairing rule, key folder checks, scope checks, local stores and the tool filter). The `anthology helper` commands below are built on it.
