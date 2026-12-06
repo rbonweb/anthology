@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anthology_core::Env;
 use anthology_pycompat::json::{Int, Map, Value};
@@ -93,15 +94,23 @@ pub fn clear_expired(env: &Env, now: i64) -> Result<(), String> {
 
 /// Removes a connection's failed mark. A connection with no mark is not an error.
 pub fn clear(env: &Env, id: &str) -> Result<(), String> {
-    store::update_json(&path(env), |root| {
-        let failed = root
-            .as_object_mut()
-            .and_then(|top| top.get_mut(FAILED))
-            .and_then(Value::as_object_mut);
-        if let Some(failed) = failed {
-            failed.remove(id);
-        }
-    })
+    store::update_json(&path(env), |root| remove_mark(root, id))
+}
+
+/// [`clear`] that waits at most `wait` for the store's lock, and gives an error when it stays
+/// busy. For a caller that must not be held up.
+pub fn clear_within(env: &Env, id: &str, wait: Duration) -> Result<(), String> {
+    store::update_json_within(&path(env), wait, |root| remove_mark(root, id))
+}
+
+fn remove_mark(root: &mut Value, id: &str) {
+    let failed = root
+        .as_object_mut()
+        .and_then(|top| top.get_mut(FAILED))
+        .and_then(Value::as_object_mut);
+    if let Some(failed) = failed {
+        failed.remove(id);
+    }
 }
 
 /// The failed connections: id to `(reason, ts)`.

@@ -170,7 +170,7 @@ fn a_key_file_with_a_loose_mode_is_flagged_in_the_listing() {
 }
 
 #[test]
-fn says_holds_the_eight_statements_word_for_word() {
+fn says_holds_the_nine_statements_word_for_word() {
     let f = with_key_file();
     let out = preview(&f.env, &args(&f), &repo(&f, false), &no_go);
     assert_eq!(
@@ -183,6 +183,7 @@ fn says_holds_the_eight_statements_word_for_word() {
             "The defaults were picked for Europe and US regions.",
             "The worker is Claude Code, so it can reach the MCP servers a job lists, and each job lists only what it needs.",
             "Anthropic does not support routing Claude Code to non-Claude models through a gateway; the go roles do that, and you decide.",
+            "Once the helper is on for a repo, each session start there sends your key and one tiny test call to OpenCode to check that the default role's model can be reached on Console: one call per enabled connection until one answers, at most once every 30 minutes, with up to 4 seconds of waiting when it asks.",
             "See the disclaimer in docs/helper.md.",
         ]
     );
@@ -369,6 +370,17 @@ fn go_with_a_connection_keeps_the_console_roles() {
     assert_eq!(saved.roles[&Role::Default].endpoint, Endpoint::Console);
     assert_eq!(saved.roles[&Role::Fallback].endpoint, Endpoint::Console);
     assert_eq!(saved.roles[&Role::Bulk].endpoint, Endpoint::Go);
+}
+
+#[test]
+fn apply_deletes_the_session_start_cache() {
+    let f = with_key_file();
+    let cache = config::helper_dir(&f.env).join("session-check.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, "{}").unwrap();
+    let out = apply(&f.env, &args(&f), &repo(&f, false), &never_written);
+    assert_eq!(get(&out, "ok").as_bool(), Some(true), "{}", text(&out));
+    assert!(!cache.exists(), "the next session start asks again");
 }
 
 #[test]

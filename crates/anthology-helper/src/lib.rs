@@ -17,6 +17,8 @@
 //! - [`record`]: the last finished jobs per model and mode (`record.json`).
 //! - [`spend`]: what each connection spent per month (`spend.json`), for reporting only.
 //! - [`status`]: which connections are marked failed (`connections-state.json`).
+//! - [`session_check`]: the session-start check of Console Haiku and its 30-minute cache
+//!   (`session-check.json`).
 #![deny(unsafe_code)]
 
 pub mod attempt;
@@ -40,6 +42,7 @@ pub mod result;
 pub mod run;
 pub mod scope;
 pub mod scripts;
+pub mod session_check;
 pub mod settings;
 pub mod setup;
 pub mod spend;

@@ -37,10 +37,15 @@ use anthology_runtime::session_start::{
     RunSpec, SessionDeps, SessionLimits,
 };
 use anthology_settings::{self as settings, Op, SettingsDeps, TAG_PLUGIN_READ};
+use anthology_testkit::http::{Route, TestServer};
 use anthology_testkit::mem::{Note, needs_git, write};
 use anthology_testkit::session::{
     BLOCKS, EXIT_0, SessionCase, copy_bin, guard_plugin, guide_path, real_plugin, write_mode,
 };
+
+/// The variable that points the helper's Console at a test server (debug builds only).
+const TEST_CONSOLE: &str = "ANTHOLOGY_HELPER_TEST_CONSOLE";
+const DEAD_CONSOLE: &str = "http://127.0.0.1:1/inference/anthropic";
 
 const DATA_LINE: &str = "anthology: Claude Code did not pass CLAUDE_PLUGIN_DATA to the hook; atl and the memory search index have no data folder (compatibility check)";
 const MODEL_LINE: &str = "anthology: CLAUDE_CODE_SUBAGENT_MODEL is set, so every agent runs on that model and the roster's model tiers do not apply; run /anthology:setup to see where it is set";
@@ -164,8 +169,10 @@ impl Fx {
         &self.c.plugin
     }
 
+    /// The session's environment. The helper's Console is a port nothing listens on, so no test
+    /// reaches the real one; a test that wants an answer points it at a server (`console_env`).
     fn env(&self) -> Env {
-        self.c.env.clone()
+        self.c.env.clone().with(TEST_CONSOLE, DEAD_CONSOLE)
     }
 
     /// The test's production-like seams: the fake atl and no binary bootstrap.
@@ -2916,6 +2923,233 @@ mod project_own {
         // it follows the map line, which follows the guide
         assert!(ctx.find(MAP_LINE).unwrap() < ctx.find(HELPER_LINE).unwrap());
         assert!(ctx.find("# Anthology routing guide").unwrap() < ctx.find(MAP_LINE).unwrap());
+    }
+
+    const MESSAGES: &str = "/inference/anthropic/v1/messages";
+
+    /// The session's environment with the helper's Console at `server`.
+    fn console_env(f: &Fx, server: &TestServer) -> Env {
+        f.env()
+            .with(TEST_CONSOLE, &server.url("/inference/anthropic"))
+    }
+
+    /// The helper line as the session shows it: the line, a space and one sentence.
+    fn helper_block(ctx: &str) -> String {
+        let at = ctx.find(HELPER_LINE).expect("the helper line");
+        ctx[at..].lines().next().expect("a line").to_string()
+    }
+
+    #[test]
+    fn the_helper_line_carries_the_console_haiku_sentence() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let out = f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]);
+        assert_eq!(
+            helper_block(&context(&out)),
+            format!("{HELPER_LINE} Console claude-haiku-5-5 is reachable (p1).")
+        );
+        assert_eq!(server.requests().len(), 1);
+        // The sentence is on the helper line, not a note to the user.
+        assert!(
+            !lines(&out)
+                .iter()
+                .any(|l| l.contains("Console claude-haiku-5-5")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_session_inside_30_minutes_makes_no_call() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        let first = helper_block(&context(&f.go_d(&f.deps(), Some(&repo), &env, &[])));
+        let second = helper_block(&context(&f.go_d(&f.deps(), Some(&repo), &env, &[])));
+        assert_eq!(first, second);
+        assert_eq!(server.requests().len(), 1);
+        let cache = anthology_helper::config::helper_dir(&f.env()).join("session-check.json");
+        let mode = fs::metadata(&cache)
+            .expect("the cache file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!fs::read_to_string(&cache).unwrap().contains("canary-1"));
+    }
+
+    #[test]
+    fn an_unreachable_console_says_so_with_the_class_and_the_way_around() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(
+            MESSAGES,
+            Route::with_status(
+                401,
+                br#"{"type":"error","error":{"type":"authentication_error","message":"canary-1 refused"}}"#,
+            ),
+        );
+        let ctx = context(&f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]));
+        assert_eq!(
+            helper_block(&ctx),
+            format!(
+                "{HELPER_LINE} Console claude-haiku-5-5 is not reachable (p1: auth): send helper jobs to Go with `--role bulk`, Sonnet last."
+            )
+        );
+        assert!(
+            !ctx.contains("canary-1"),
+            "the key or a reply text reached the context"
+        );
+    }
+
+    #[test]
+    fn a_check_that_hangs_ends_at_the_limit_and_the_session_goes_on() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        // The error body trickles in for far longer than the limit.
+        let server = TestServer::http();
+        server.route(
+            MESSAGES,
+            Route::with_status(500, b"xx").slow(1, Duration::from_secs(20)),
+        );
+        let started = Instant::now();
+        let out = f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(8), "{took:?}");
+        assert!(took >= Duration::from_secs(3), "the limit is 4 s: {took:?}");
+        assert_eq!(
+            helper_block(&context(&out)),
+            format!("{HELPER_LINE} Console claude-haiku-5-5 was not checked (timeout).")
+        );
+        // The rest of the context is all there.
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn no_sentence_and_no_call_when_the_helper_line_would_not_show() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        let quiet = |cwd: &Path| {
+            let ctx = context(&f.go_d(&f.deps(), Some(cwd), &env, &[]));
+            assert!(!ctx.contains("Console claude-haiku-5-5"), "{ctx}");
+            assert_eq!(server.requests().len(), 0, "a call was made");
+        };
+        let repo = approved_repo(&f);
+        // the switch is off, and the config is ready
+        ready_helper(&f);
+        quiet(&repo);
+        // the switch is on in a repo that is not approved
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        quiet(&other);
+        // the switch is on in an approved repo, and the key file is bad
+        off_file(&repo, r#"{"helper": true}"#);
+        let key = f.c.mem.home.join(".config/anthology-helper/opencode.env");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        quiet(&repo);
+        // and with the guide off
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        off_file(&repo, r#"{"helper": true, "routing_guide": false}"#);
+        quiet(&repo);
+    }
+
+    #[test]
+    fn a_late_session_keeps_the_line_and_skips_the_check() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        // 4 s of check no longer fits in the 50 s deadline.
+        let late = || session_start::DEADLINE - 3.0;
+        let mut d = f.deps();
+        d.elapsed = Some(&late);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert_eq!(helper_block(&ctx), HELPER_LINE);
+        assert_eq!(server.requests().len(), 0, "no call this late");
+        // Just inside the room left, the check runs.
+        let early = || session_start::DEADLINE - 5.0;
+        d.elapsed = Some(&early);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert!(helper_block(&ctx).ends_with("is reachable (p1)."), "{ctx}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn an_embedded_session_and_a_subagent_make_no_call() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        // A host that runs Claude Code for a program: no guide, so no line and no check.
+        let embedded = env
+            .clone()
+            .with("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+            .with("CLAUDE_CODE_SESSION_ATTENDED", "0");
+        let out = f.go_d(&f.deps(), Some(&repo), &embedded, &[]);
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        // A SessionStart inside a subagent (after its compact) gets the memory index only.
+        let out = f.go_d(
+            &f.deps(),
+            Some(&repo),
+            &env,
+            &[("source", "compact"), ("agent_id", "a0b1c2d3e4f5a6b7c")],
+        );
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        assert_eq!(server.requests().len(), 0);
     }
 
     #[test]
