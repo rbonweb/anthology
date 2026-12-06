@@ -1,0 +1,10 @@
+{
+  "name": "anthology-inbox",
+  "version": "0.1.0",
+  "description": "SPIKE: an inbox pane for Claude Code. Questions and to-dos for the owner stay listed until answered.",
+  "author": { "name": "rbonweb" },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/rbonweb/anthology",
+  "engines": { "claude-code": ">=2.1.337" },
+  "types": "./types/index.d.ts"
+}
