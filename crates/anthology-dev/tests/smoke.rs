@@ -77,20 +77,8 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
         &[],
         &["system-design", "architecture", "testing-strategy"],
     ),
-    (
-        "implementer",
-        "sonnet",
-        true,
-        &[],
-        &["karpathy-guidelines"],
-    ),
-    (
-        "debugger",
-        "sonnet",
-        true,
-        &[],
-        &["karpathy-guidelines"],
-    ),
+    ("implementer", "sonnet", true, &[], &["karpathy-guidelines"]),
+    ("debugger", "sonnet", true, &[], &["karpathy-guidelines"]),
     (
         "reviewer",
         "sonnet",
@@ -118,13 +106,7 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
     ("marketer", "sonnet", false, &[], &["product-marketing"]),
     ("blog-writer", "sonnet", false, &[], &["blog-write"]),
     ("ops", "haiku", false, &[], &[]),
-    (
-        "specialist",
-        "sonnet",
-        true,
-        &[],
-        &["karpathy-guidelines"],
-    ),
+    ("specialist", "sonnet", true, &[], &["karpathy-guidelines"]),
 ];
 
 // ---- helpers ------------------------------------------------------------------------------
