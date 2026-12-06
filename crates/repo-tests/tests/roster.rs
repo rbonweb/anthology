@@ -1558,14 +1558,15 @@ mod roster_test {
         }
     }
 
-    // The Haiku agents stay at medium effort or above and compact at 100K tokens, where the
-    // Haiku price rises five times (owner, 2026-12-05).
+    // The Haiku agents stay at medium effort or above and compact against a 200K window (about
+    // 90K tokens with the override at 50), under the 100K-token prompt size where the Haiku
+    // price rises five times (owner, 2026-12-05).
     #[test]
     fn test_haiku_agents_set_effort_and_compaction() {
         for name in ["ops", "scout", "docs-writer"] {
             let (meta, _) = agent(name).unwrap();
             assert_eq!(text_of(&meta["effort"]), Some("medium"), "{name}");
-            assert_eq!(meta["autoCompactWindow"].as_i64(), Some(100000), "{name}");
+            assert_eq!(meta["autoCompactWindow"].as_i64(), Some(200000), "{name}");
         }
     }
 

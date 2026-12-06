@@ -3,7 +3,7 @@ name: docs-writer
 description: "Use when documentation or user-facing text must be written or updated: READMEs, guides, API docs, runbooks, and UX copy for UI someone else builds (strings, errors, empty states, dashboard labels). Works in its own worktree and commits."
 model: haiku
 effort: medium
-autoCompactWindow: 100000
+autoCompactWindow: 200000
 disallowedTools: Agent
 isolation: worktree
 memory: project
