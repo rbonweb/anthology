@@ -48,6 +48,10 @@ set -- \
 # Scripts written for bash (not POSIX sh), checked as bash: the release script, the Rust test
 # runner (its shebang is bash and it uses ${var:0:12}) and its remote-host wrapper.
 bash_scripts="scripts/release.sh scripts/rust-test.sh scripts/remote-build.sh"
+# The board's GitHub workflow scripts, which the board command copies into a user's repo.
+for f in deployment-steps label-server-command server-command-issue release-comments reminders; do
+    bash_scripts="$bash_scripts plugins/anthology/board/github/scripts/$f.sh"
+done
 
 for f in "$@" $bash_scripts; do
     if [ ! -f "$root/$f" ]; then
