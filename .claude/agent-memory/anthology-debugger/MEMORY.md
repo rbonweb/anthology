@@ -32,8 +32,7 @@
 - [Editing the vendored superpowers plugin](project-vendored-superpowers-hook-edits.md) — How to change plugins/anthology-superpowers files so vendor check stays clean, and how to run targeted tests
 - [Evals on Linux: bubblewrap, and the subprocess scrub breaks worktrees](project-evals-linux-sandbox-deps.md) — Why Linux eval smokes failed: missing bubblewrap first, then CLAUDE_CODE_SUBPROCESS_EN…
 - [Guard G0 changes need a golden bless](project-guard-g0-changes-need-golden-bless.md) — How a deliberate stricter guard or parser change gets past the frozen goldens, and where G0 must be signaled
-- [Guard G0 on a bracket with backticks comes from subscript_runs, not the lexer](project-guard-subscript-g0.md) — Where a G0 for brackets plus backticks is decided and what must stay conservative wh…
-- 3 more — use `anthology-mem search`
+- 4 more — use `anthology-mem search`
 ## reference
 - [Find which check made a command G0: a temporary trail](reference-guard-g0-reason-trail.md) — A track_caller trail over the halt and unproven sites plus a JSON probe test, to classify G0 blocks
 - [Prove a guard fix on the real binary in bash and zsh, before and after](reference-guard-binary-before-after-e2e.md) — Build base and branch binaries, probe container recipe, verdict plus marker pe…
