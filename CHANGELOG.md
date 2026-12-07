@@ -10,6 +10,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.11] - 2026-12-07
+
+- Fix: worktree agents (implementer, debugger, docs-writer, ui-designer, specialist) write and edit only under their working folder with relative paths. A brief that names a file in the main checkout to write now means that path in the agent's worktree, and on "This agent is isolated in the worktree <path>" the agent repeats the call under the path it names. Before, a brief that said "log at /abs/path/dist/x.md" cost each agent a refused Write or Edit.
+- Fix: the large-builds skill tells the lead not to name an absolute path in its own checkout for an agent to write, and to repeat Docker runs that exit 137 or 125 only after reading `docker info` and lowering the parallelism, never unchanged.
+
 ### [0.6.10] - 2026-12-07
 
 - Fix: `anthology board github apply` prints a `gh pr create` hint whose `--base` is the repo's default branch (read with `gh repo view --json defaultBranchRef`), not the branch you ran it on. It falls back to that branch, with a warning, only when `gh` cannot read the default.
