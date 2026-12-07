@@ -648,3 +648,26 @@ fn control_characters_in_an_answer_cannot_break_the_line() {
         "{text:?}"
     );
 }
+
+/// An answered question whose `text:` block has `between` as the line between two text lines.
+fn answered_with_blank(between: &str) -> String {
+    format!(
+        "---\nid: 4\nkind: question\nstatus: answered\ncreated: 2026-12-07T10:00:00Z\nseen: false\n---\n# Which?\n\n## Options\n1. A\n2. B\n\n## Answer\nchoice: other\ntext: first\n  second\n{between}\n  third\nanswered: 2026-12-07T10:30:00Z\n"
+    )
+}
+
+#[test]
+fn a_blank_line_in_a_text_block_may_be_two_spaces() {
+    let item = Item::parse(&answered_with_blank("  "), Some(4)).unwrap();
+    let a = item.answer.unwrap();
+    assert_eq!(a.text.as_deref(), Some("first\nsecond\n\nthird"));
+    assert_eq!(a.answered, "2026-12-07T10:30:00Z");
+}
+
+#[test]
+fn a_blank_line_in_a_text_block_may_be_empty() {
+    let item = Item::parse(&answered_with_blank(""), Some(4)).unwrap();
+    let a = item.answer.unwrap();
+    assert_eq!(a.text.as_deref(), Some("first\nsecond\n\nthird"));
+    assert_eq!(a.answered, "2026-12-07T10:30:00Z");
+}
