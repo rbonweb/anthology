@@ -27,6 +27,7 @@ import { afterworkReport } from './afterwork.ts'
 import { alertsReport, alertsSpawn, registerAlerts } from './alerts.tsx'
 import { registerDelegation } from './delegation.ts'
 import { GUARD_FAILED, registerDispatchCheck, spawnGuard } from './dispatchcheck.ts'
+import { inboxPrompt } from './inbox.ts'
 import { registerMasking } from './masking.ts'
 import { nudgePrompt, nudgeReport } from './nudge.ts'
 import { registerPermissions } from './permissions.ts'
@@ -75,6 +76,8 @@ export const register: Register = on => {
     const drop = await isolated(() => quietCheck($, e), undefined)
     if (drop !== undefined) return { drop }
     const ask = await isolated(() => nudgePrompt($, e), undefined)
-    return next(ask === undefined ? e : { ...e, context: [...(e.context ?? []), ask] })
+    const answers = await isolated(() => inboxPrompt($, e), undefined)
+    const context = [...(e.context ?? []), ...(ask === undefined ? [] : [ask]), ...(answers === undefined ? [] : [answers])]
+    return next(context.length === (e.context ?? []).length ? e : { ...e, context })
   }).catch(($, e, next) => next(e))
 }

@@ -339,7 +339,8 @@ fn an_embedded_host_gets_no_plugin_disable_line() {
         embedded("echo ${x@P}").stderr,
         format!(
             "{G0}this command is too complex to check safely; simplify it or split it into \
-             smaller commands\n"
+             smaller commands. A long inline script: write it to a file, then run the file in \
+             a separate command\n"
         )
     );
     assert!(TOO_COMPLEX.starts_with(TOO_COMPLEX_EMBEDDED));
@@ -510,4 +511,45 @@ fn verdicts_are_unchanged() {
         decide_for(&raw, HOME, false, &limits, true),
         decide(&raw, HOME, false)
     );
+}
+
+/// The file hint every `(G0)` line carries, in a host and out of one.
+const FILE_HINT: &str =
+    "A long inline script: write it to a file, then run the file in a separate command";
+
+#[test]
+fn a_g0_line_tells_the_agent_to_put_a_long_script_in_a_file() {
+    assert!(TOO_COMPLEX.contains(FILE_HINT));
+    assert!(TOO_COMPLEX_EMBEDDED.ends_with(FILE_HINT));
+    // the wording that was there stays, in front of the new sentence
+    assert!(TOO_COMPLEX_EMBEDDED.starts_with(
+        "this command is too complex to check safely; simplify it or split it into smaller commands."
+    ));
+    // the new sentence changes no decision: every command here is refused (G0) as it was, and only
+    // a refusal carries the sentence
+    let multi_line = [
+        "docker exec app python3 -c \"\nimport os\nprint(os.environ['$HOME'])\n\"".to_string(),
+        "sh -c \"cd $DIR\nfor f in *; do echo $f; done\n\"".to_string(),
+        "env $(cat .env | xargs) $TOOL run".to_string(),
+        format!("docker run img{}", " fish -cX".repeat(4000)),
+    ];
+    for (command, expected) in CORPUS
+        .iter()
+        .map(|(c, v)| (c.to_string(), *v))
+        .chain(multi_line.iter().map(|c| (c.clone(), Verdict::TooComplex)))
+    {
+        let (tool, input) = bash(&command);
+        assert_eq!(
+            check_with(&tool, &input, HOME, &Limits::default()),
+            expected,
+            "{command:?}"
+        );
+        for line in [plain(&command).stderr, embedded(&command).stderr] {
+            assert_eq!(
+                line.contains(FILE_HINT),
+                expected == Verdict::TooComplex,
+                "{command:?}: {line}"
+            );
+        }
+    }
 }

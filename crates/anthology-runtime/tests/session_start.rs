@@ -6045,3 +6045,90 @@ mod real_shim {
         );
     }
 }
+
+/// The owner inbox at session start: the lead is told of answers it has not seen, once, and of
+/// the items still open, in an approved repo only.
+mod inbox_test {
+    use super::*;
+    use anthology_runtime::inbox::item::Kind;
+    use anthology_runtime::inbox::store::{Inbox, NewItem, Pick, Reply};
+
+    const T0: i64 = 1_796_637_600;
+    const ANSWER: &str = "Owner answered inbox item 1 (task \"Merge it\"): done";
+    const OPEN: &str = "Inbox: 1 open item(s) need the owner";
+
+    fn task(title: &str) -> NewItem {
+        NewItem {
+            kind: Kind::Task,
+            title: title.into(),
+            ..NewItem::default()
+        }
+    }
+
+    /// An inbox with item 1 answered and item 2 open.
+    fn filled(repo: &Path) -> Inbox {
+        let inbox = Inbox::at(repo);
+        inbox.add(&task("Merge it"), T0).unwrap();
+        inbox.add(&task("Wait for it"), T0).unwrap();
+        let done = Reply {
+            pick: Pick::Done(true),
+            note: None,
+        };
+        inbox.answer(1, &done, T0).unwrap();
+        inbox
+    }
+
+    #[test]
+    fn an_approved_repo_gets_the_answer_once_and_the_open_count_each_time() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        filled(&repo);
+        let first = context(&f.go_cwd(&repo));
+        assert_eq!(first.matches(ANSWER).count(), 1, "{first}");
+        assert_eq!(first.matches(OPEN).count(), 1, "{first}");
+        assert!(first.find(ANSWER).unwrap() < first.find(OPEN).unwrap());
+        let second = context(&f.go_cwd(&repo));
+        assert!(!second.contains("Owner answered"), "{second}");
+        assert_eq!(second.matches(OPEN).count(), 1, "{second}");
+    }
+
+    #[test]
+    fn a_repo_that_is_not_approved_gets_nothing_and_its_answers_stay_unseen() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        let inbox = filled(&repo);
+        let ctx = context(&f.go_cwd(&repo));
+        assert!(
+            !ctx.contains("Owner answered") && !ctx.contains("Inbox:"),
+            "{ctx}"
+        );
+        assert!(!inbox.list().items[0].item.seen);
+    }
+
+    #[test]
+    fn an_approved_repo_with_no_inbox_adds_no_line() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        assert!(!context(&f.go_cwd(&repo)).contains("Inbox:"));
+    }
+}
