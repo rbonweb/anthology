@@ -1,2 +1,0 @@
-- Fix: `anthology board github apply` prints a `gh pr create` hint whose `--base` is the repo's default branch (read with `gh repo view --json defaultBranchRef`), not the branch you ran it on. It falls back to that branch, with a warning, only when `gh` cannot read the default.
-- Fix: `anthology board github apply` builds the commit subject and the PR title from the kinds of file it wrote: `chore: add the Anthology board label list` when only the labels file is new, then `... labels and templates`, then `... labels, templates and workflows`. Changes the shipped binary.

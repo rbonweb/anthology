@@ -95,6 +95,17 @@ static CODE_LITERAL: std::sync::LazyLock<anthology_pycompat::re::Regex> =
 static BRACE_ALTERNATIVES: std::sync::LazyLock<anthology_pycompat::re::Regex> =
     std::sync::LazyLock::new(|| plain(r"\{([^{}]*,[^{}]*)\}", false));
 
+/// How [`Paths::words_hit_with`] reads a brace group in a word.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Braces {
+    /// A shell word: bash expands the groups, so a protected path hidden behind more expansions than
+    /// can be listed makes the check too large to read ([`Paths::capped`]).
+    Shell,
+    /// Code in a tool input or an interpreter's argument: not a shell word. A word too large to
+    /// expand is also read with each group as one `*` ([`brace_groups_as_globs`]), and nothing blocks.
+    Code,
+}
+
 /// What the path predicates share during one check: the home, the limits, the profile
 /// sequences, `home`'s own components and a cache of compiled glob patterns (Python's
 /// `fnmatch` caches them too).
@@ -531,6 +542,7 @@ impl<'a> Paths<'a> {
         let Ok(home_comps) = &self.home_comps else {
             return Err(Limit);
         };
+        let candidate = &*unescape_globs(candidate);
         if self.skip_long(candidate, cwd, sequences) {
             return Ok(false);
         }
@@ -564,17 +576,30 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
     ) -> Result<bool, Limit> {
-        self.words_hit_with(words, cwd, true, predicate)
+        self.words_hit_with(words, cwd, Braces::Shell, predicate)
     }
 
-    /// [`Paths::words_hit`]; `cap_blocks` says what a brace expansion too large to check means
-    /// (strict only). `true`: the check is [`Paths::capped`]. `false`: the word is also
-    /// read with each brace group as one `*` ([`brace_groups_as_globs`]), and nothing blocks.
+    /// [`Paths::words_hit`] for the arguments of an interpreter that were written with no unquoted brace
+    /// or comma (`Entry::literal_braces`), most often its inline code (`node -e "..."`): bash expands no
+    /// group in them, and the interpreter reads them as code, not as a path. Every group is still read
+    /// as an expansion, but one too large to expand is read with each group as one `*` and no longer
+    /// makes the check too large to read ([`Braces::Code`]).
+    pub(crate) fn code_words_hit<S: AsRef<str>>(
+        &self,
+        words: &[S],
+        cwd: Option<&str>,
+        predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
+    ) -> Result<bool, Limit> {
+        self.words_hit_with(words, cwd, Braces::Code, predicate)
+    }
+
+    /// [`Paths::words_hit`]; `braces` says how a brace group in a word is read (strict only), and
+    /// what a brace expansion too large to check means ([`Braces`]).
     fn words_hit_with<S: AsRef<str>>(
         &self,
         words: &[S],
         cwd: Option<&str>,
-        cap_blocks: bool,
+        braces: Braces,
         predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
     ) -> Result<bool, Limit> {
         any_of(words, |word| {
@@ -595,7 +620,7 @@ impl<'a> Paths<'a> {
                             .or_else(|| self.expand_by_component(&piece))
                         {
                             Some(full) => all.extend(full),
-                            None if cap_blocks => self.capped.set(true),
+                            None if braces == Braces::Shell => self.capped.set(true),
                             // not dropped: each group is one `*`, which matches what any
                             // alternative could be, so a protected path still shows
                             None => all.push(brace_groups_as_globs(&piece)),
@@ -697,7 +722,12 @@ impl<'a> Paths<'a> {
         } = self.scan_code(texts);
         let hit = if texts.iter().any(|t| text_may_name(t.as_ref())) {
             let words: Vec<&String> = candidates.iter().filter(|c| may_name(c)).collect();
-            self.words_hit_with(&words, cwd, cap_blocks, predicate)
+            let braces = if cap_blocks {
+                Braces::Shell
+            } else {
+                Braces::Code
+            };
+            self.words_hit_with(&words, cwd, braces, predicate)
         } else {
             Ok(false)
         };
@@ -739,6 +769,20 @@ impl<'a> Paths<'a> {
         };
         *self.code_scan.borrow_mut() = Some(scan.clone());
         scan
+    }
+}
+
+/// `\*` and `\?` read as the glob character itself, in the profile and key-folder checks. A path is read with
+/// every backslash as a separator (a Windows path), but a Windows name cannot hold `*` or `?`, so a
+/// backslash before one is an escape, as in the regex `/\*.*?\*/` that strips C comments: read as separators
+/// it names the glob `/*.*?/*`, which can match a profile folder. A backslash before any other character
+/// stays a separator. The known cost: a Windows glob such as `Google\*\User Data` is no longer read as a
+/// path through `Google` and a folder.
+fn unescape_globs(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\\*") || text.contains("\\?") {
+        std::borrow::Cow::Owned(text.replace("\\*", "*").replace("\\?", "?"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }
 
