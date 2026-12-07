@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod guard;
 pub mod helper;
 pub mod hook;
+pub mod inbox;
 pub mod mem;
 pub mod memory;
 pub mod perm;
@@ -78,6 +79,7 @@ commands:
   privacy hook
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
   helper run|connections|setup|report …
+  inbox add|list|answer|close|seen|hook
   --version
 ";
 
@@ -108,6 +110,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
         Some("guard") => guard::run(rest, stdin),
         Some("helper") => helper::run(rest, stdin),
         Some("hook") => hook::run(rest, stdin),
+        Some("inbox") => inbox::run(rest, stdin),
         Some("setup") => setup::run(rest, stdin),
         Some("doctor") => doctor::run(rest, stdin),
         Some("atl-install") => atl_install::run(rest, stdin),

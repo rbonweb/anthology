@@ -27,6 +27,7 @@ const COMMANDS: &[&[&str]] = &[
     &["slop", "rules"],
     &["check-repo"],
     &["helper", "run"],
+    &["inbox", "list"],
 ];
 
 /// An option no command accepts, so a ported command stops at its usage error instead of
