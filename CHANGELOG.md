@@ -879,6 +879,13 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.29] - 2026-12-07
+
+- Fix: a long script given to an interpreter in quotes (`node -e "..."`, `docker run IMAGE node -e "..."`, a heredoc fed to an interpreter) is no longer blocked as too complex because its `{a,b}` groups multiplied past what the guard can list. Bash expands no group in a quoted word and the interpreter reads it as code, so such a word is read with each group as one `*`. A quoted word of any other program (`echo '{a,b}'`) and an unquoted group still block, and a profile or key-folder path spelled in the script is still found.
+- Fix: a regular expression such as `r'/\*.*?\*/'` (it strips C comments) is no longer refused as a Chrome profile path (G3) once a `cd` is in the command. A backslash before `*` or `?` is an escape, not a path separator. Cost: a Windows glob such as `Google\*\User Data` is no longer read as a path through `Google` and a folder.
+- Add: the G0 line says what to change for five more shapes. A `case` arm after the first that starts with a glob (`*)`) is read as a command, so it names `if`/`elif`. A `[ ... ]` test around a substitution in a quoted script names `test ARGS`. A file the command writes and then runs names the Write tool and a separate call. A `read` beside a word shaped like `name[x]` names the stop. An unquoted `(` beside a glob no longer also claims the program comes from a variable.
+- Fix: the plugin now pins `anthology-bin` 0.2.23, which carries the guard fix for long quoted interpreter scripts (a `{a,b}` group inside a quoted script is no longer counted as a path set). Which commands the guardrails refuse does not change beyond that fix.
+
 ### [0.2.28] - 2026-12-07
 
 - Fix: the plugin now pins `anthology-bin` 0.2.22, which carries the `anthology board github apply` fixes (the `gh pr create` hint uses the repo's default branch as `--base`, and the commit subject and PR title name the files it wrote). Which commands the guardrails refuse does not change.
