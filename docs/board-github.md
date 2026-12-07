@@ -76,7 +76,7 @@ Release flow: `release:next-batch` (merged, waits for the next release) and `rel
 
 Priority: `prio:high` only. Everything else is normal.
 
-A closed issue is Done when it was closed as completed, and Cancelled when it was closed as not planned.
+A closed issue is Done when it was closed as completed, and Canceled when it was closed as not planned.
 
 ## Permissions
 
