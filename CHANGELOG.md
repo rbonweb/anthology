@@ -874,6 +874,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.28] - 2026-12-07
+
+- Fix: the plugin now pins `anthology-bin` 0.2.22, which carries the `anthology board github apply` fixes (the `gh pr create` hint uses the repo's default branch as `--base`, and the commit subject and PR title name the files it wrote). Which commands the guardrails refuse does not change.
+
 ### [0.2.27] - 2026-12-07
 
 - Fix: the "too complex to check safely" (G0) refusal now tells the agent to write a long inline script to a file and run the file, so it stops retrying the same script inline. Which commands are refused does not change. This changes the shipped binary.
