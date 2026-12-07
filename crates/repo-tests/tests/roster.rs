@@ -971,6 +971,30 @@ mod roster_test {
         );
     }
 
+    // A brief that named a file in the lead's checkout (an absolute path, for a log) sent worktree
+    // agents to a path Claude Code refuses to write: "This agent is isolated in the worktree"
+    // (live session scan, 2026-12-07: 15 refused Write/Edit calls from eight agents). Every
+    // worktree agent works from `pwd` with relative paths and, on that error, switches to the path
+    // the error names.
+    #[test]
+    fn test_worktree_agents_write_under_pwd_and_follow_the_isolation_error() {
+        each_agent(
+            |s| s.worktree,
+            |spec, p| {
+                let Some((_, body)) = load(spec.name, p) else {
+                    return;
+                };
+                for needle in [
+                    "Write and edit only under your working folder (`pwd`), with relative paths.",
+                    "A brief that names a file in the main checkout to write means that path inside your worktree",
+                    "On \"This agent is isolated in the worktree <path>\", repeat the call under the path it names.",
+                ] {
+                    expect_in(p, needle, &body, "body");
+                }
+            },
+        );
+    }
+
     // Every agent gets the same `## Shell` section: the shell rules (zsh, one plain command,
     // literal deletes, waiting, background jobs, durations, reports) live there once, so a rule
     // change is one edit and no agent drifts.
@@ -1316,6 +1340,28 @@ mod roster_test {
             "capped at 600 s",
             "project `npm install` is fine",
             "anthology-mem search",
+        ] {
+            assert!(skill.contains(needle), "{needle}");
+        }
+    }
+
+    // Live session scan, 2026-12-07: a brief that named a log file at an absolute path in the
+    // lead's checkout made worktree agents lose 15 Write/Edit calls, and Docker runs that exited
+    // 137 or 125 were retried unchanged. The routing guide is at its size cap, so both rules live
+    // in the skill.
+    #[test]
+    fn test_large_builds_skill_has_the_brief_path_and_docker_exit_code_rules() {
+        let skill = std::fs::read_to_string(repo::path(&format!(
+            "{PLUGIN}/skills/large-builds/SKILL.md"
+        )))
+        .expect("the large-builds skill");
+        // The skill wraps its lines, so compare with single spaces.
+        let skill = skill.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in [
+            "Never name a log or report file for the agent to write at an absolute path in the lead's checkout; name a repo-relative path and read it from the agent's worktree after its report.",
+            "This agent is isolated in the worktree",
+            "Exit 137 (the container was killed, usually out of memory) or 125 (the Docker daemon refused to run it): read `docker info` for the memory and CPU limits, lower the parallelism",
+            "Never retry the same command unchanged.",
         ] {
             assert!(skill.contains(needle), "{needle}");
         }

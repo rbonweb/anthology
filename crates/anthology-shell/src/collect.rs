@@ -1928,6 +1928,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) path_var_used: BTreeMap<String, PathValue>,
     /// Audit 2 (L): the `Segment::single` of the segment `add_one` is about to add.
     seg_single: Vec<bool>,
+    /// The `Segment::literal_braces` of the segment `add_one` is about to add.
+    seg_literal_braces: Vec<bool>,
     /// Audit 2 (L): a `(` after the plain reserved word `time` was read as a subshell (`LexInfo::time_group`);
     /// the analysis is too complex when a word of the command names `disable` or an alias (`time_demoted`).
     pub(crate) time_group: bool,
@@ -1984,6 +1986,7 @@ impl<'a> Ctx<'a> {
             path_vars: None,
             path_var_used: BTreeMap::new(),
             seg_single: Vec::new(),
+            seg_literal_braces: Vec::new(),
             time_group: false,
         }
     }
@@ -2353,6 +2356,7 @@ impl<'a> Ctx<'a> {
             self.arith = seg.arith;
             self.seg_unseen_subst = seg.unseen_subst;
             self.seg_single = seg.single;
+            self.seg_literal_braces = seg.literal_braces;
             self.braces = seg.braces;
             self.quoted_braces = seg.quoted_braces;
             self.holders = seg_holders;
@@ -3086,6 +3090,7 @@ impl<'a> Ctx<'a> {
         let arith = std::mem::take(&mut self.arith);
         self.unseen_substituted |= std::mem::take(&mut self.seg_unseen_subst);
         let single = std::mem::take(&mut self.seg_single);
+        let literal_braces = std::mem::take(&mut self.seg_literal_braces);
         let holders = std::mem::take(&mut self.holders);
         let had_holders = !holders.is_empty();
         let subst = std::mem::take(&mut self.subst);
@@ -3469,6 +3474,7 @@ impl<'a> Ctx<'a> {
                 group,
                 opaque: Vec::new(),
                 single: Vec::new(),
+                literal_braces: Vec::new(),
             });
         }
         let mut opaque: Vec<Opaque> = Vec::new();
@@ -3549,6 +3555,7 @@ impl<'a> Ctx<'a> {
             code,
             opaque,
             single,
+            literal_braces,
         });
         let e = self.entries.len() - 1;
         if positional_use {

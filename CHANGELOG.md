@@ -10,6 +10,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.11] - 2026-12-07
+
+- Fix: worktree agents (implementer, debugger, docs-writer, ui-designer, specialist) write and edit only under their working folder with relative paths. A brief that names a file in the main checkout to write now means that path in the agent's worktree, and on "This agent is isolated in the worktree <path>" the agent repeats the call under the path it names. Before, a brief that said "log at /abs/path/dist/x.md" cost each agent a refused Write or Edit.
+- Fix: the large-builds skill tells the lead not to name an absolute path in its own checkout for an agent to write, and to repeat Docker runs that exit 137 or 125 only after reading `docker info` and lowering the parallelism, never unchanged.
+
 ### [0.6.10] - 2026-12-07
 
 - Fix: `anthology board github apply` prints a `gh pr create` hint whose `--base` is the repo's default branch (read with `gh repo view --json defaultBranchRef`), not the branch you ran it on. It falls back to that branch, with a warning, only when `gh` cannot read the default.
@@ -873,6 +878,13 @@ a new version section.
 ## anthology-guardrails
 
 ### [Unreleased]
+
+### [0.2.29] - 2026-12-07
+
+- Fix: a long script given to an interpreter in quotes (`node -e "..."`, `docker run IMAGE node -e "..."`, a heredoc fed to an interpreter) is no longer blocked as too complex because its `{a,b}` groups multiplied past what the guard can list. Bash expands no group in a quoted word and the interpreter reads it as code, so such a word is read with each group as one `*`. A quoted word of any other program (`echo '{a,b}'`) and an unquoted group still block, and a profile or key-folder path spelled in the script is still found.
+- Fix: a regular expression such as `r'/\*.*?\*/'` (it strips C comments) is no longer refused as a Chrome profile path (G3) once a `cd` is in the command. A backslash before `*` or `?` is an escape, not a path separator. Cost: a Windows glob such as `Google\*\User Data` is no longer read as a path through `Google` and a folder.
+- Add: the G0 line says what to change for five more shapes. A `case` arm after the first that starts with a glob (`*)`) is read as a command, so it names `if`/`elif`. A `[ ... ]` test around a substitution in a quoted script names `test ARGS`. A file the command writes and then runs names the Write tool and a separate call. A `read` beside a word shaped like `name[x]` names the stop. An unquoted `(` beside a glob no longer also claims the program comes from a variable.
+- Fix: the plugin now pins `anthology-bin` 0.2.23, which carries the guard fix for long quoted interpreter scripts (a `{a,b}` group inside a quoted script is no longer counted as a path set). Which commands the guardrails refuse does not change beyond that fix.
 
 ### [0.2.28] - 2026-12-07
 

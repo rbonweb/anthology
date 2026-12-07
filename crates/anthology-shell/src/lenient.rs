@@ -146,6 +146,7 @@ pub(crate) fn lenient_segments(text: &str, sh: &mut Shared) -> Result<Vec<Segmen
                 defines: true,       // nor whether a `(` follows
                 unseen_subst,
                 single: Vec::new(), // quoting is unknown
+                literal_braces: Vec::new(),
             });
             let starts = script_starts_in(&tokens, &mut sh.work.extra).ok_or(TooComplex)?;
             for (start, first) in starts {
@@ -167,6 +168,7 @@ pub(crate) fn lenient_segments(text: &str, sh: &mut Shared) -> Result<Vec<Segmen
                     defines: true,
                     unseen_subst,
                     single: Vec::new(),
+                    literal_braces: Vec::new(),
                 });
             }
         }
