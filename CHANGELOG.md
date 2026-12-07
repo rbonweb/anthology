@@ -869,6 +869,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.27] - 2026-12-07
+
+- Fix: the "too complex to check safely" (G0) refusal now tells the agent to write a long inline script to a file and run the file, so it stops retrying the same script inline. Which commands are refused does not change. This changes the shipped binary.
+
 ### [0.2.26] - 2026-12-06
 
 - The guardrails plugin now pins anthology-bin 0.2.20; no change to the guard's behavior.

@@ -1,1 +1,0 @@
-- Fix: the "too complex to check safely" (G0) refusal now tells the agent to write a long inline script to a file and run the file, so it stops retrying the same script inline. Which commands are refused does not change. This changes the shipped binary.
