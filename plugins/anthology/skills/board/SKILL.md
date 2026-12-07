@@ -160,7 +160,7 @@ Rules:
 - A PR whose "Deployment steps" section is not "None" gets `needs:server-command`. The lead adds the label. When that PR merges, the lead opens an issue assigned to the owner, with the exact command to run and the check that shows it worked.
 - A reminder never closes an issue.
 - The card type is GitHub's native issue type. `issue_write` sets an issue's parent only when it creates the issue. To change the parent later, use `sub_issue_write`, which takes the issue id, not the number.
-- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo (preview first; apply works on a new branch and does not push). If a label is still missing, ask the owner once.
+- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo; pass `--plugin-root "${CLAUDE_PLUGIN_ROOT}"` with the plugin folder (preview first; apply works on a new branch and does not push). If a label is still missing, ask the owner once.
 - A user with several repos in one owner account may add one Projects v2 board as a cross-repo view. Labels stay the source of truth. Status options: Backlog, Todo, In Progress, In Review, Blocked, On Hold, Done. The inbox is a saved view filtered on the `needs:` labels. Setup needs `gh auth refresh -s project` once. Closing as not planned also lands in Done. `gh project item-list` shows 30 items unless `-L` is raised. gh older than 2.97 cannot set a field by name.
 
 ### Linear
