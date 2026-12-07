@@ -39,8 +39,6 @@ use super::Output;
 const USAGE: &str = "usage: anthology board github preview|apply [--cwd DIR] [--repo OWNER/REPO] [--workflow labels|server-command|release|reminders]... [--no-templates] [--plugin-root DIR]";
 
 const BRANCH: &str = "chore/anthology-board";
-const MESSAGE: &str = "chore: add the Anthology board labels, templates and workflows";
-const PR_BODY: &str = "Adds the Anthology board labels list, the pull request and issue templates and the workflows that were chosen. Made by anthology board github apply.";
 const WORKFLOWS: [&str; 4] = ["labels", "server-command", "release", "reminders"];
 const LABEL_LIMIT: usize = 200;
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -217,11 +215,20 @@ struct Label {
     description: String,
 }
 
+/// What a file is for: the commit subject and the PR title name the kinds that were written.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Labels,
+    Templates,
+    Workflows,
+}
+
 /// A file to put in the repo: its path relative to the repo root and its content.
 struct Asset {
     path: String,
     bytes: Vec<u8>,
     exec: bool,
+    kind: Kind,
 }
 
 struct Assets {
@@ -254,10 +261,20 @@ fn load_assets(args: &Args, env: &Env, exe: Option<&Path>) -> Result<Assets, Str
     let mut files = Vec::new();
     let labels_bytes = read_asset(&dir, "labels.json")?;
     let labels = parse_labels(&labels_bytes)?;
-    files.push(asset(".github/anthology-labels.json", labels_bytes, false));
+    files.push(asset(
+        ".github/anthology-labels.json",
+        labels_bytes,
+        false,
+        Kind::Labels,
+    ));
     if args.templates {
         let template = read_asset(&dir, "pull_request_template.md")?;
-        files.push(asset(".github/pull_request_template.md", template, false));
+        files.push(asset(
+            ".github/pull_request_template.md",
+            template,
+            false,
+            Kind::Templates,
+        ));
         let issue_templates = list_dir(&dir.join("ISSUE_TEMPLATE"), "md")?;
         if issue_templates.is_empty() {
             return Err(format!("{} holds no ISSUE_TEMPLATE/*.md", dir.display()));
@@ -268,6 +285,7 @@ fn load_assets(args: &Args, env: &Env, exe: Option<&Path>) -> Result<Assets, Str
                 &format!(".github/ISSUE_TEMPLATE/{name}"),
                 bytes,
                 false,
+                Kind::Templates,
             ));
         }
     }
@@ -284,6 +302,7 @@ fn load_assets(args: &Args, env: &Env, exe: Option<&Path>) -> Result<Assets, Str
             &format!(".github/workflows/anthology-board-{name}.yml"),
             bytes,
             false,
+            Kind::Workflows,
         ));
     }
     if !args.workflows.is_empty() {
@@ -293,17 +312,19 @@ fn load_assets(args: &Args, env: &Env, exe: Option<&Path>) -> Result<Assets, Str
                 &format!(".github/anthology/scripts/{name}"),
                 bytes,
                 true,
+                Kind::Workflows,
             ));
         }
     }
     Ok(Assets { dir, labels, files })
 }
 
-fn asset(path: &str, bytes: Vec<u8>, exec: bool) -> Asset {
+fn asset(path: &str, bytes: Vec<u8>, exec: bool, kind: Kind) -> Asset {
     Asset {
         path: path.to_string(),
         bytes,
         exec,
+        kind,
     }
 }
 
@@ -573,6 +594,24 @@ impl<'a> Gh<'a> {
         Ok(name.to_string())
     }
 
+    /// The repo's default branch, as GitHub says. `None` when `gh` cannot tell.
+    fn default_branch(&self, repo: &str) -> Option<String> {
+        let out = self
+            .run(&["repo", "view", repo, "--json", "defaultBranchRef"])
+            .ok()
+            .filter(|o| o.code == 0)?;
+        let doc = json::loads(&out.stdout).ok()?;
+        let name = doc
+            .as_object()?
+            .get("defaultBranchRef")?
+            .as_object()?
+            .get("name")?
+            .as_str()?;
+        let plain =
+            !name.is_empty() && !name.starts_with('-') && !name.chars().any(char::is_control);
+        plain.then(|| name.to_string())
+    }
+
     /// The label names the repo has now, and how many `gh` returned.
     fn label_names(&self, repo: &str) -> Result<Vec<String>, String> {
         let limit = LABEL_LIMIT.to_string();
@@ -785,6 +824,29 @@ fn preview(args: &Args, assets: &Assets, plan: &Plan<'_>) -> Value {
     ])
 }
 
+/// What the commit adds, named from the kinds of file written: "label list" when the labels file
+/// is all there is, else "labels", "templates" and "workflows" for the kinds that are present.
+fn what_was_added(files: &[&Asset]) -> String {
+    let has = |kind: Kind| files.iter().any(|f| f.kind == kind);
+    let mut parts = Vec::new();
+    if has(Kind::Labels) {
+        parts.push("labels");
+    }
+    if has(Kind::Templates) {
+        parts.push("templates");
+    }
+    if has(Kind::Workflows) {
+        parts.push("workflows");
+    }
+    let what = match parts.as_slice() {
+        ["labels"] => "label list".to_string(),
+        [one] => (*one).to_string(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+        [] => "files".to_string(),
+    };
+    format!("Anthology board {what}")
+}
+
 /// A shell word: plain text as it is, anything else in single quotes.
 fn quote(s: &str) -> String {
     let plain = !s.is_empty()
@@ -848,7 +910,18 @@ fn apply(args: &Args, env: &Env, plan: &Plan<'_>, gh: &Gh<'_>) -> Result<Value, 
         doc.push(("note", text("no file needed adding, so no branch was made")));
         return Ok(obj(doc));
     }
-    let sha = commit_files(env, root, &base, &plan.add).map_err(|e| vec![e])?;
+    let what = what_was_added(&plan.add);
+    let subject = format!("chore: add the {what}");
+    let pr_base = gh.default_branch(&plan.repo);
+    let mut warnings = plan.warnings.clone();
+    if pr_base.is_none() {
+        warnings.push(format!(
+            "gh could not tell the default branch of {}, so the pr_create command uses {base}, the branch the new branch was made from; check that --base is the branch you want",
+            plan.repo
+        ));
+    }
+    let pr_base = pr_base.unwrap_or_else(|| base.clone());
+    let sha = commit_files(env, root, &base, &plan.add, &subject).map_err(|e| vec![e])?;
     doc.push(("committed", Value::Bool(true)));
     doc.push(("branch", text(BRANCH)));
     doc.push(("commit", text(&sha)));
@@ -861,27 +934,34 @@ fn apply(args: &Args, env: &Env, plan: &Plan<'_>, gh: &Gh<'_>) -> Result<Value, 
         ]),
     ));
     doc.push(("workflows", workflow_names(args)));
-    doc.push(("warnings", list(&plan.warnings)));
+    doc.push(("warnings", list(&warnings)));
     doc.push(("push", text(&format!("git push -u origin {BRANCH}"))));
+    let body = format!("Adds the {what}. Made by anthology board github apply.");
     doc.push((
         "pr_create",
         text(&format!(
             "gh pr create --repo {} --base {} --head {BRANCH} --title {} --body {}",
             plan.repo,
-            quote(&base),
-            quote(MESSAGE),
-            quote(PR_BODY)
+            quote(&pr_base),
+            quote(&subject),
+            quote(&body)
         )),
     ));
     Ok(obj(doc))
 }
 
 /// Branch, write, commit; on any failure the branch and the files are taken back out.
-fn commit_files(env: &Env, root: &Path, base: &str, files: &[&Asset]) -> Result<String, String> {
+fn commit_files(
+    env: &Env,
+    root: &Path,
+    base: &str,
+    files: &[&Asset],
+    subject: &str,
+) -> Result<String, String> {
     git_ok(env, root, &["checkout", "-q", "-b", BRANCH])?;
     let mut written: Vec<PathBuf> = Vec::new();
     let result = write_all(env, root, files, &mut written)
-        .and_then(|()| git_ok(env, root, &["commit", "-q", "-m", MESSAGE]))
+        .and_then(|()| git_ok(env, root, &["commit", "-q", "-m", subject]))
         .and_then(|_| git_ok(env, root, &["rev-parse", "HEAD"]));
     if result.is_err() {
         let _ = git_run(env, root, &["reset", "-q"]);
@@ -945,7 +1025,12 @@ case "$1 $2" in
     echo "Logged in with token ghp_SECRET123" >&2
     exit "$(cat "$d/auth")"
     ;;
-"repo view") cat "$d/repo" ;;
+"repo view")
+    case "$*" in
+    *defaultBranchRef*) cat "$d/default" ;;
+    *) cat "$d/repo" ;;
+    esac
+    ;;
 "label list") cat "$d/labels" ;;
 "label create")
     if [ "$3" = "$(cat "$d/create_fail" 2>/dev/null)" ]; then
@@ -1034,6 +1119,10 @@ esac
             write(&fake.join("auth"), "0");
             write(&fake.join("repo"), r#"{"nameWithOwner":"acme/widgets"}"#);
             write(&fake.join("labels"), "[]");
+            write(
+                &fake.join("default"),
+                r#"{"defaultBranchRef":{"name":"main"}}"#,
+            );
             let assets = plugin.join("board/github");
             write(&assets.join("labels.json"), LABELS);
             write(&assets.join("pull_request_template.md"), "## Summary\n");
@@ -1111,7 +1200,15 @@ esac
         }
     }
 
-    const MESSAGE: &str = "chore: add the Anthology board labels, templates and workflows";
+    const MESSAGE: &str = "chore: add the Anthology board labels and templates";
+    const MESSAGE_LABELS_ONLY: &str = "chore: add the Anthology board label list";
+    const MESSAGE_ALL: &str = "chore: add the Anthology board labels, templates and workflows";
+
+    /// The hint's `--title` must be the commit subject, quoted for a shell.
+    fn assert_pr_title(doc: &Value, subject: &str) {
+        let pr = get(doc, &["pr_create"]).as_str().expect("pr");
+        assert!(pr.contains(&format!(" --title '{subject}' ")), "{pr}");
+    }
 
     #[test]
     fn preview_lists_what_it_would_do_and_changes_nothing() {
@@ -1194,7 +1291,85 @@ esac
             ),
             "{pr}"
         );
+        assert_pr_title(&doc, MESSAGE);
         assert!(!c.log().contains("push"));
+    }
+
+    #[test]
+    fn labels_only_names_the_label_list_in_the_commit_and_the_pr_title() {
+        let c = Case::new();
+        let (code, doc) = c.run(&["github", "apply", "--no-templates"]);
+        assert_eq!(code, 0, "{doc:?}");
+        assert_eq!(c.git(&["log", "-1", "--format=%s"]), MESSAGE_LABELS_ONLY);
+        assert_pr_title(&doc, MESSAGE_LABELS_ONLY);
+    }
+
+    #[test]
+    fn labels_and_templates_name_both() {
+        let c = Case::new();
+        let (code, doc) = c.run(&["github", "apply"]);
+        assert_eq!(code, 0, "{doc:?}");
+        assert_eq!(c.git(&["log", "-1", "--format=%s"]), MESSAGE);
+        assert_pr_title(&doc, MESSAGE);
+    }
+
+    #[test]
+    fn labels_templates_and_workflows_name_all_three() {
+        let c = Case::new();
+        let (code, doc) = c.run(&["github", "apply", "--workflow", "release"]);
+        assert_eq!(code, 0, "{doc:?}");
+        assert_eq!(c.git(&["log", "-1", "--format=%s"]), MESSAGE_ALL);
+        assert_pr_title(&doc, MESSAGE_ALL);
+    }
+
+    #[test]
+    fn the_subject_names_only_the_kinds_that_were_written() {
+        let c = Case::new();
+        write(&c.repo().join(".github/anthology-labels.json"), LABELS);
+        c.git(&["add", "."]);
+        c.git(&["commit", "-q", "-m", "labels file"]);
+        let (code, doc) = c.run(&["github", "apply"]);
+        assert_eq!(code, 0, "{doc:?}");
+        let want = "chore: add the Anthology board templates";
+        assert_eq!(c.git(&["log", "-1", "--format=%s"]), want);
+        assert_pr_title(&doc, want);
+    }
+
+    #[test]
+    fn the_pr_base_is_the_default_branch_not_the_branch_apply_ran_on() {
+        let c = Case::new();
+        c.git(&["checkout", "-q", "-b", "ops/board-labels-run"]);
+        c.fake("default", r#"{"defaultBranchRef":{"name":"trunk"}}"#);
+        let (code, doc) = c.run(&["github", "apply"]);
+        assert_eq!(code, 0, "{doc:?}");
+        let pr = get(&doc, &["pr_create"]).as_str().expect("pr");
+        assert!(
+            pr.starts_with(
+                "gh pr create --repo acme/widgets --base trunk --head chore/anthology-board "
+            ),
+            "{pr}"
+        );
+        assert!(!pr.contains("ops/board-labels-run"), "{pr}");
+        assert!(
+            c.log()
+                .contains("repo view acme/widgets --json defaultBranchRef"),
+            "{}",
+            c.log()
+        );
+        assert!(strings(get(&doc, &["warnings"])).is_empty(), "{doc:?}");
+    }
+
+    #[test]
+    fn an_unreadable_default_branch_falls_back_to_the_start_branch_with_a_warning() {
+        let c = Case::new();
+        c.git(&["checkout", "-q", "-b", "ops/board-labels-run"]);
+        fs::remove_file(c.dir.path().join("fake/default")).expect("rm");
+        let (code, doc) = c.run(&["github", "apply"]);
+        assert_eq!(code, 0, "{doc:?}");
+        let pr = get(&doc, &["pr_create"]).as_str().expect("pr");
+        assert!(pr.contains(" --base ops/board-labels-run "), "{pr}");
+        let warnings = strings(get(&doc, &["warnings"])).join("\n");
+        assert!(warnings.contains("default branch"), "{warnings}");
     }
 
     #[test]
@@ -1411,7 +1586,7 @@ esac
         let c = Case::new();
         let (code, doc) = c.run(&["github", "apply", "--repo", "other/thing"]);
         assert_eq!(code, 0, "{doc:?}");
-        assert!(!c.log().contains("repo view"), "{}", c.log());
+        assert!(!c.log().contains("nameWithOwner"), "{}", c.log());
         assert!(
             c.creates()
                 .iter()

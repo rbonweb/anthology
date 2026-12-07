@@ -29,8 +29,18 @@ anthology board github apply [--cwd DIR] [--repo OWNER/REPO] [--workflow NAME]..
 
 1. Refuses, before it changes anything, if the working tree has uncommitted changes, if HEAD is detached, if the repo has no commit yet, or if the branch `chore/anthology-board` already exists.
 2. Creates the missing labels with `gh label create`. It never uses `--force` and never edits or deletes a label that exists.
-3. Creates the branch `chore/anthology-board` from your current HEAD, writes the files and makes one commit, `chore: add the Anthology board labels, templates and workflows`. Your current branch, including the default branch, is not written to. If the commit fails (for example a hook of yours refuses it), the branch and the files are taken out again.
-4. Does not push. It prints the exact `git push` and `gh pr create` commands for you to run, so you review the branch first.
+3. Creates the branch `chore/anthology-board` from your current HEAD, writes the files and makes one commit. Your current branch, including the default branch, is not written to. If the commit fails (for example a hook of yours refuses it), the branch and the files are taken out again.
+4. Does not push. It prints the exact `git push` and `gh pr create` commands for you to run (the `push` and `pr_create` fields of its answer), so you review the branch first.
+
+The commit subject, and the title in the `gh pr create` command, name only the kinds of file that were written in this run:
+
+- the labels file only: `chore: add the Anthology board label list`;
+- with the templates: `chore: add the Anthology board labels and templates`;
+- with workflows as well: `chore: add the Anthology board labels, templates and workflows`.
+
+A kind with no new file is left out of the subject. For example, if the labels file is already in the repo and only the templates are added, the subject is `chore: add the Anthology board templates`.
+
+The `gh pr create` command uses the repo's default branch as `--base`, which it asks of GitHub with `gh repo view --json defaultBranchRef`. It does not use the branch you ran `apply` on. Only if `gh` cannot say what the default branch is does it fall back to the branch the new branch was created from, and it adds a warning that says so.
 
 A file that already exists and differs from Anthology's version is left alone and listed as skipped. A link in the way (for example `.github/ISSUE_TEMPLATE` being a symbolic link) is never followed. Running `apply` again is safe: labels that exist are kept and files that match are not rewritten.
 
