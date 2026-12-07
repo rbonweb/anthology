@@ -25,6 +25,24 @@ export interface Problem {
   message: string;
 }
 
+/**
+ * The git top-level of a folder: the nearest folder at or above it that holds `.git` (a folder,
+ * or a file in a linked worktree). A folder outside any repository is its own root.
+ */
+export function repoRoot(start: string): string {
+  for (let dir = start; ; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) return start;
+    dir = up;
+  }
+}
+
+/** `<git top-level of the folder>/.anthology/inbox` */
+export function inboxDir(workspaceFolder: string): string {
+  return path.join(repoRoot(workspaceFolder), ".anthology", "inbox");
+}
+
 function hashOf(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }

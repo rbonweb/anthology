@@ -12,22 +12,20 @@ export interface AnswerInput {
 /** An answer the owner can fix and send again. The message is plain words for the owner. */
 export class AnswerError extends Error {}
 
-// CR, LF, vertical tab, form feed, NEL, line separator (U+2028) and paragraph separator (U+2029).
+// CRLF, or one of CR, LF, vertical tab, form feed, NEL, line separator (U+2028), paragraph
+// separator (U+2029).
 const LINE_BREAKS = new RegExp(
-  "\\s*[\\r\\n\\v\\f\\x85" + String.fromCharCode(0x2028, 0x2029) + "]+\\s*",
+  "\\r\\n|[\\r\\n\\v\\f\\x85" + String.fromCharCode(0x2028, 0x2029) + "]",
   "g",
 );
 
-/**
- * The file format keeps one line per key, so line breaks in the text become single spaces. A pasted
- * line break can then never start a heading or a key of its own.
- */
-function fold(text: string | undefined): string {
-  return (text ?? "").replace(LINE_BREAKS, " ").trim();
+/** All line breaks become "\n". Blank space at both ends is dropped. */
+function normalize(text: string | undefined): string {
+  return (text ?? "").replace(LINE_BREAKS, "\n").trim();
 }
 
 export function buildAnswer(item: Item, input: AnswerInput, now: Date): Answer {
-  const text = fold(input.text);
+  const text = normalize(input.text);
   const answered = now.toISOString();
   const make = (a: Answer): Answer => (text === "" ? { ...a, answered } : { ...a, text, answered });
   switch (item.kind) {
@@ -61,7 +59,12 @@ export function buildAnswer(item: Item, input: AnswerInput, now: Date): Answer {
 function blockLines(a: Answer, eol: string): string[] {
   const out = ["## Answer"];
   if (a.choice !== undefined) out.push(`choice: ${a.choice}`);
-  if (a.text !== undefined) out.push(`text: ${a.text}`);
+  if (a.text !== undefined) {
+    // The first line follows the key; every later line is indented by two spaces, so it can never
+    // be read as a heading or as a key of its own.
+    const [first, ...rest] = a.text.split("\n");
+    out.push(`text: ${first}`, ...rest.map((l) => `  ${l}`));
+  }
   if (a.done !== undefined) out.push(`done: ${a.done}`);
   if (a.answered !== undefined) out.push(`answered: ${a.answered}`);
   return out.map((l) => l + eol);

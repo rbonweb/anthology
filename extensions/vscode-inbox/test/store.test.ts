@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { loadFolder, loadItem, writeAnswer } from "../src/core/store";
+import { inboxDir, loadFolder, loadItem, repoRoot, writeAnswer } from "../src/core/store";
 
 const question = `---
 id: 12
@@ -22,6 +22,31 @@ recommended: 2
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "inbox-test-"));
 }
+
+test("the inbox folder is under the git top-level of the workspace folder", () => {
+  const root = fs.realpathSync(tmp());
+  fs.mkdirSync(path.join(root, ".git"));
+  const sub = path.join(root, "packages", "app");
+  fs.mkdirSync(sub, { recursive: true });
+  assert.equal(repoRoot(root), root);
+  assert.equal(repoRoot(sub), root);
+  assert.equal(inboxDir(sub), path.join(root, ".anthology", "inbox"));
+});
+
+test("a linked worktree (.git is a file) is its own top-level", () => {
+  const root = fs.realpathSync(tmp());
+  fs.mkdirSync(path.join(root, ".git"));
+  const wt = path.join(root, "wt");
+  fs.mkdirSync(path.join(wt, "src"), { recursive: true });
+  fs.writeFileSync(path.join(wt, ".git"), "gitdir: ../.git/worktrees/wt\n");
+  assert.equal(repoRoot(path.join(wt, "src")), wt);
+});
+
+test("a folder outside any git repository is its own root", () => {
+  const dir = fs.realpathSync(tmp());
+  assert.equal(repoRoot(dir), dir);
+  assert.equal(inboxDir(dir), path.join(dir, ".anthology", "inbox"));
+});
 
 test("loadFolder lists items, skips other files and reports unreadable ones", () => {
   const dir = tmp();

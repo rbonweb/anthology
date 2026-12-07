@@ -95,13 +95,41 @@ test("a blocker takes access-granted, skip, or pasted text", () => {
   assert.throws(() => buildAnswer(item, { choice: "1" }, NOW), AnswerError);
 });
 
-test("new lines in the text are folded so the answer stays one line per key", () => {
+test("multi-line text: first line after text:, the others indented by two spaces", () => {
   const item = parseItem(question, "0012-q.md");
-  const a = buildAnswer(item, { choice: "other", text: "line one\r\n\r\nline two\n## Answer\nchoice: 1" }, NOW);
-  assert.equal(a.text, "line one line two ## Answer choice: 1");
+  const a = buildAnswer(item, { choice: "other", text: "line one\r\n\r\nline two\n## Answer\nchoice: 1\n" }, NOW);
+  assert.equal(a.text, "line one\n\nline two\n## Answer\nchoice: 1");
   const out = applyAnswer(question, a);
+  assert.ok(
+    out.endsWith(
+      "## Answer\nchoice: other\ntext: line one\n  \n  line two\n  ## Answer\n  choice: 1\nanswered: 2026-12-06T13:00:00.000Z\n",
+    ),
+  );
+  // The indented lines can never become a heading or a key of their own.
   assert.equal(out.match(/^## Answer$/gm)?.length, 1);
-  assert.equal(parseItem(out, "0012-q.md").answer?.choice, "other");
+  const back = parseItem(out, "0012-q.md").answer;
+  assert.equal(back?.choice, "other");
+  assert.equal(back?.text, "line one\n\nline two\n## Answer\nchoice: 1");
+  assert.equal(back?.answered, "2026-12-06T13:00:00.000Z");
+});
+
+test("multi-line text in a CRLF file uses CRLF and reads back with plain newlines", () => {
+  const crlf = question.replace(/\n/g, "\r\n");
+  const a = buildAnswer(parseItem(crlf, "0012-q.md"), { choice: "other", text: "a\nb" }, NOW);
+  const out = applyAnswer(crlf, a);
+  assert.ok(out.includes("text: a\r\n  b\r\nanswered:"));
+  assert.ok(!/[^\r]\n/.test(out));
+  assert.equal(parseItem(out, "0012-q.md").answer?.text, "a\nb");
+});
+
+test("hostile multi-line text with fences, HTML and keys reads back the same", () => {
+  const item = parseItem(question, "0012-q.md");
+  const text = "<script>x</script>\n```\n## Notes\nanswered: never\n  indented\n```";
+  const out = applyAnswer(question, buildAnswer(item, { choice: "other", text }, NOW));
+  const back = parseItem(out, "0012-q.md");
+  assert.equal(back.answer?.text, text);
+  assert.equal(back.answer?.answered, NOW.toISOString());
+  assert.equal(back.status, "answered");
 });
 
 test("hostile text with HTML and backticks is written as plain text and read back the same", () => {

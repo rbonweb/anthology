@@ -2,7 +2,7 @@
 // src/core: it only wires folders, watchers and notifications.
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { Loaded, Problem, loadFolder } from "./core/store";
+import { Loaded, Problem, inboxDir, loadFolder } from "./core/store";
 
 export interface FolderState {
   folder: vscode.WorkspaceFolder;
@@ -40,15 +40,11 @@ export class InboxModel implements vscode.Disposable {
     }
     for (const [key, folder] of current) {
       if (this.states.has(key)) continue;
-      this.states.set(key, {
-        folder,
-        dir: path.join(folder.uri.fsPath, ".anthology", "inbox"),
-        items: [],
-        problems: [],
-        loadedOnce: false,
-      });
+      // The inbox sits in the git top-level of the folder, which can be above the folder itself.
+      const dir = inboxDir(folder.uri.fsPath);
+      this.states.set(key, { folder, dir, items: [], problems: [], loadedOnce: false });
       const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(folder, ".anthology/inbox/*.md"),
+        new vscode.RelativePattern(vscode.Uri.file(path.dirname(path.dirname(dir))), ".anthology/inbox/*.md"),
       );
       const again = () => this.schedule(key);
       this.watchers.set(

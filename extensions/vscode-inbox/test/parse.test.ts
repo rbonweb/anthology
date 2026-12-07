@@ -166,6 +166,41 @@ answered: 2026-12-06T13:00:00Z
   assert.equal(parseItem(raw, "0003-t.md").answer?.done, false);
 });
 
+const multiLine = `---
+id: 12
+kind: question
+status: answered
+created: 2026-12-06T10:00:00Z
+---
+# Q
+
+## Answer
+choice: other
+text: first line
+  second line
+    indented more
+
+  after a blank line
+answered: 2026-12-06T13:00:00Z
+`;
+
+test("joins a text value that runs over several indented lines", () => {
+  const a = parseItem(multiLine, "0012-q.md").answer;
+  assert.equal(a?.text, "first line\nsecond line\n  indented more\n\nafter a blank line");
+  assert.equal(a?.answered, "2026-12-06T13:00:00Z");
+  assert.equal(a?.choice, "other");
+});
+
+test("joins a multi-line text value in a CRLF file", () => {
+  const a = parseItem(multiLine.replace(/\n/g, "\r\n"), "0012-q.md").answer;
+  assert.equal(a?.text, "first line\nsecond line\n  indented more\n\nafter a blank line");
+});
+
+test("a text value may start on the line after the key", () => {
+  const raw = multiLine.replace("text: first line\n  second line", "text:\n  second line");
+  assert.equal(parseItem(raw, "0012-q.md").answer?.text, "second line\n  indented more\n\nafter a blank line");
+});
+
 test("reads CRLF files", () => {
   const raw = question.replace(/\n/g, "\r\n");
   const item = parseItem(raw, "0012-button-color.md");

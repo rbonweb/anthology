@@ -207,15 +207,40 @@ function commandOf(body: string[]): string | undefined {
   return inner.join("\n");
 }
 
+/**
+ * A `text:` value may run over several lines: every line after the first is indented by two
+ * spaces. The indent is removed and the lines are joined with a newline. An empty line in the
+ * middle counts as part of the text when an indented line follows it.
+ */
 function answerOf(body: string[]): Answer {
   const a: Answer = {};
-  for (const l of body) {
-    const m = /^[ \t]*(choice|text|done|answered)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(l);
+  for (let i = 0; i < body.length; i++) {
+    const m = /^(choice|text|done|answered)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(body[i]);
     if (!m) continue;
     if (m[1] === "choice") a.choice = m[2];
-    else if (m[1] === "text") a.text = m[2];
     else if (m[1] === "answered") a.answered = m[2];
-    else a.done = toBool(m[2]);
+    else if (m[1] === "done") a.done = toBool(m[2]);
+    else {
+      const parts = m[2] === "" ? [] : [m[2]];
+      while (i + 1 < body.length) {
+        const next = body[i + 1];
+        if (next.startsWith("  ")) {
+          parts.push(next.slice(2));
+          i++;
+        } else if (next.trim() === "") {
+          let k = i + 1;
+          while (k < body.length && body[k].trim() === "") k++;
+          if (k < body.length && body[k].startsWith("  ")) {
+            while (i + 1 < k) {
+              parts.push("");
+              i++;
+            }
+          } else break;
+        } else break;
+      }
+      while (parts.length > 0 && parts[parts.length - 1].trim() === "") parts.pop();
+      a.text = parts.join("\n");
+    }
   }
   return a;
 }

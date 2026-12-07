@@ -38,7 +38,7 @@ The tests cover reading and writing items and building the panel page. They do n
 
 ## The file format
 
-The folder is `<project>/.anthology/inbox/`. One file per item, named `NNNN-slug.md`.
+The folder is `.anthology/inbox/` in the git top-level of your workspace folder (the nearest folder at or above it that has a `.git`; a folder outside any repository uses itself). One file per item, named `NNNN-slug.md`.
 
 ```markdown
 ---
@@ -94,7 +94,7 @@ answered: 2026-12-06T13:00:00.000Z
 - Questions write `choice: N` (the option number) or `choice: other` with `text:`.
 - Tasks write `done: true` or `done: false`, and `text:` if you wrote a note.
 - Blockers write `choice: access-granted`, `choice: skip`, or `choice: other` with the pasted solution in `text:`.
-- Each key is one line, so line breaks in what you type become single spaces.
+- A `text:` value may run over several lines: the first line follows the `text:` key, and every later line is indented by two spaces (an empty line in the middle is written as two spaces). When reading, the indent is removed and the lines are joined with a line break. Because of the indent, pasted text can never become a heading or a key of its own.
 - The write is atomic: a temporary file in the same folder, then a rename. If the file changed on disk after the panel read it, nothing is written. The panel reloads the file and tells you, and you answer again.
 - Files with Windows line endings (CRLF) keep them.
 

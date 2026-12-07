@@ -23,11 +23,15 @@ export function activate(context: vscode.ExtensionContext): void {
     view,
     model.onDidChange(updateBadge),
     vscode.workspace.onDidChangeWorkspaceFolders(() => model.syncFolders()),
+    // A watcher can miss changes outside the open folder, so read again when the window is used.
+    vscode.window.onDidChangeWindowState((s) => {
+      if (s.focused) model.refreshAll();
+    }),
     vscode.commands.registerCommand("anthologyInbox.refresh", () => model.refreshAll()),
     vscode.commands.registerCommand("anthologyInbox.openFolder", async () => {
       const folders = model.folders();
       if (folders.length === 0) {
-        void vscode.window.showInformationMessage("Open a folder first. The inbox lives in .anthology/inbox inside it.");
+        void vscode.window.showInformationMessage("Open a folder first. The inbox lives in .anthology/inbox in its git top-level.");
         return;
       }
       let pick = folders[0];
