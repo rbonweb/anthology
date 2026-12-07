@@ -1051,6 +1051,11 @@ fn repo_extras(
                 None => HELPER_LINE.to_string(),
             });
         }
+        // The owner's answers the lead has not seen, and how many items still wait.
+        let inbox = crate::inbox::notice(&crate::inbox::Inbox::at(repo), true);
+        if !inbox.is_empty() {
+            blocks.push(inbox);
+        }
     }
     blocks.join("\n\n")
 }
