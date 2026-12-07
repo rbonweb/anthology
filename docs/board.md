@@ -59,18 +59,21 @@ GitHub Issues is the first tracker the skill covers, and the one this page docum
 
 | Group | Labels |
 |---|---|
-| Owner's turn | `needs: owner-decision`, `needs: owner-review`, `needs: owner-action`, `needs: restart`, `needs: server-command` |
-| State | `state: planned`, `state: in-progress`, `state: in-review`, `state: blocked`, `state: on-hold` |
-| Release | `release: next-batch`, `release: needs-bin` |
-| Priority | `prio: high`. Normal priority has no label. |
+| Owner's turn | `needs:owner-decision`, `needs:owner-review`, `needs:owner-action`, `needs:restart`, `needs:server-command` |
+| State | `state:planned`, `state:in-progress`, `state:in-review`, `state:blocked`, `state:on-hold` |
+| Release | `release:next-batch`, `release:needs-bin` |
+| Priority | `prio:high`. Normal priority has no label. |
 
-The rules that go with them:
+The labels have no space after the colon. The rules that go with them:
 
-- The lead keeps one `state:` label on each open issue and moves it when the status changes. Plans and Todo use `state: planned`. Waiting on You uses the `needs: owner-*` label that fits the question, or `needs: server-command`.
+- The lead keeps one `state:` label on each open issue. It changes the label in the same turn as the status change, with one command: `gh issue edit <n> --remove-label OLD --add-label NEW`. If an issue has two `state:` labels, it fixes that first. Plans and Todo use `state:planned`. Waiting on You uses the `needs:owner-*` label that fits the question, or `needs:server-command`.
+- Every issue with a `needs:owner-*` label is assigned to you, or has you as requested reviewer.
+- Every comment the lead writes starts or ends with a one-line note that an AI wrote it, plus the marker `<!-- anthology-board -->`.
 - A closed issue is Done when it is closed as completed. It is Canceled when it is closed as not planned. A duplicate is closed as not planned, with a comment that links the original.
-- A PR whose "Deployment steps" section is not "None" gets `needs: server-command`. The lead adds the label.
-- The `anthology board github` command, which will set up these labels, is planned and not available yet. Until it exists, a missing label is a question for you, asked once, as with a missing status.
-- If your board is a GitHub Project instead, its Status field holds the statuses, and no labels are used for state.
+- A PR whose "Deployment steps" section is not "None" gets `needs:server-command`. The lead adds the label. When that PR merges, the lead opens an issue assigned to you, with the exact command to run and the check that shows it worked.
+- A reminder never closes an issue.
+- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo. Run `preview` first. `apply` works on a new branch and does not push. If a label is still missing, the lead asks you once, as with a missing status.
+- If you have several repos in one owner account, you may add one Projects v2 board as a cross-repo view. Labels stay the source of truth. The Status options are Backlog, Todo, In Progress, In Review, Blocked, On Hold and Done. The inbox is a saved view filtered on the `needs:` labels. Setup needs `gh auth refresh -s project` once. Closing as not planned also lands in Done. `gh project item-list` shows 30 items unless you raise `-L`. gh older than 2.97 cannot set a field by name.
 
 ## Without a tracker
 

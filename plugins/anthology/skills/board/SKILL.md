@@ -143,22 +143,25 @@ Call the tracker's tool list once; names and parameters change.
 
 ### GitHub Issues
 
-GitHub Issues is the first tracker this skill covers. Labels carry the state of a card, and a closed issue carries its outcome. Use these label names exactly:
+GitHub Issues is the first tracker this skill covers. Labels carry the state of a card, and a closed issue carries its outcome. Use these label names exactly, with no space after the colon:
 
-- Owner's turn: `needs: owner-decision`, `needs: owner-review`, `needs: owner-action`, `needs: restart`, `needs: server-command`.
-- State: `state: planned`, `state: in-progress`, `state: in-review`, `state: blocked`, `state: on-hold`.
-- Release: `release: next-batch`, `release: needs-bin`.
-- Priority: `prio: high`. Normal priority has no label.
+- Owner's turn: `needs:owner-decision`, `needs:owner-review`, `needs:owner-action`, `needs:restart`, `needs:server-command`.
+- State: `state:planned`, `state:in-progress`, `state:in-review`, `state:blocked`, `state:on-hold`.
+- Release: `release:next-batch`, `release:needs-bin`.
+- Priority: `prio:high`. Normal priority has no label.
 
 Rules:
 
-- Keep one `state:` label on each open issue, and move it in the same turn as the status change.
-- Plans and Todo use `state: planned`. In Progress, In Review, Blocked and On Hold use the `state:` label with the matching name. Waiting on You uses the `needs: owner-*` label that fits the question, or `needs: server-command`.
+- Keep one `state:` label on each open issue. Change it in the same turn as the status change, with one command: `gh issue edit <n> --remove-label OLD --add-label NEW`. If an issue has two `state:` labels, fix it first by keeping the one that matches its status.
+- Plans and Todo use `state:planned`. In Progress, In Review, Blocked and On Hold use the `state:` label with the matching name. Waiting on You uses the `needs:owner-*` label that fits the question, or `needs:server-command`.
+- Every issue with a `needs:owner-*` label is assigned to the owner, or has the owner as requested reviewer.
+- Every comment the lead writes starts or ends with a one-line note that an AI wrote it, plus the marker `<!-- anthology-board -->`.
 - Closed as completed is Done. Closed as not planned is Canceled. Cancel a duplicate by closing it as not planned, with a comment that links the original.
-- A PR whose "Deployment steps" section is not "None" gets `needs: server-command`. The lead adds the label.
+- A PR whose "Deployment steps" section is not "None" gets `needs:server-command`. The lead adds the label. When that PR merges, the lead opens an issue assigned to the owner, with the exact command to run and the check that shows it worked.
+- A reminder never closes an issue.
 - The card type is GitHub's native issue type. `issue_write` sets an issue's parent only when it creates the issue. To change the parent later, use `sub_issue_write`, which takes the issue id, not the number.
-- The `anthology board github` command, which will set up these labels, is planned and not available yet. Until it exists, a missing label is a question for the owner, asked once.
-- A GitHub Project keeps its statuses in its Status field. When the owner's board is a Project, move cards there and use no labels for state.
+- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo (preview first; apply works on a new branch and does not push). If a label is still missing, ask the owner once.
+- A user with several repos in one owner account may add one Projects v2 board as a cross-repo view. Labels stay the source of truth. Status options: Backlog, Todo, In Progress, In Review, Blocked, On Hold, Done. The inbox is a saved view filtered on the `needs:` labels. Setup needs `gh auth refresh -s project` once. Closing as not planned also lands in Done. `gh project item-list` shows 30 items unless `-L` is raised. gh older than 2.97 cannot set a field by name.
 
 ### Linear
 
