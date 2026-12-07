@@ -107,9 +107,13 @@ Read this before the first task of a large or long build (many tasks, several ag
 - After a guardrails release, restart the lead session. Why: a session keeps
   the plugin version it loaded, so a stale guard keeps running.
 - Brief with repo-relative paths. Send review packages to the agent's
-  worktree or to `/tmp`, not into the lead's checkout. Why: an absolute path
-  into another checkout points a worktree agent at the wrong tree, and
-  access to it can be refused.
+  worktree or to `/tmp`, not into the lead's checkout. Never name a log or
+  report file for the agent to write at an absolute path in the lead's
+  checkout; name a repo-relative path and read it from the agent's worktree
+  after its report. Why: an absolute path into another checkout points a
+  worktree agent at the wrong tree, and Claude Code refuses the write ("This
+  agent is isolated in the worktree"): eight agents in one session lost 15
+  calls to it after a brief said "Log at /abs/path/dist/x.md".
 - When the session starts outside a repo, keep the shell in the target repo
   for every command. Why: setup and the repo's own rules apply only to a
   shell inside the repo.
@@ -151,6 +155,11 @@ Read this before the first task of a large or long build (many tasks, several ag
 - Give every cleanup rule a performance check (cache hits, build time before
   and after). Why: one cleanup rule threw away the build cache and builds took
   18-47 minutes.
+- Exit 137 (the container was killed, usually out of memory) or 125 (the
+  Docker daemon refused to run it): read `docker info` for the memory and CPU
+  limits, lower the parallelism (fewer containers, jobs or workers at once),
+  then run again. Never retry the same command unchanged. Why: on a loaded
+  Docker host a blind retry repeats the kill and burns the turn.
 
 ## Memory stays small
 
