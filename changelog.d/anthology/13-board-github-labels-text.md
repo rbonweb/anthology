@@ -1,0 +1,1 @@
+- Docs: the board skill and `docs/board.md` name the GitHub labels in their final no-space form (`needs:owner-decision`, `state:in-progress`), add the labeling habits, and describe the optional Projects v2 board.
