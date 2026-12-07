@@ -1,1 +1,0 @@
-- Add: GitHub labels, a pull request template and question, request and bug issue templates for tracking work on GitHub.

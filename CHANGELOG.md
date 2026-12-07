@@ -10,6 +10,15 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.9] - 2026-12-07
+
+- Change: the large-builds skill says to check each dispatch for helper-eligible Haiku-tier work first, keeps docs-writer, scout and ops at Haiku, and keeps live-host, cloud and SSH tests with Sonnet.
+- Add: GitHub labels, a pull request template and question, request and bug issue templates for tracking work on GitHub.
+- Add: four opt-in GitHub workflows for the board, with the scripts they run, in `plugins/anthology/board/github/`: `labels.yml` (adds or removes `needs:server-command` from the PR's "Deployment steps" section), `server-command.yml` (opens a "Run after merge" issue when such a PR merges), `release.yml` (comments "Released in `<tag>`" and removes `release:next-batch`) and `reminders.yml` (a daily comment on `needs:owner-*` and `needs:server-command` items older than 3 days; it never closes or relabels anything). The PR title, body and branch name reach the scripts only through `env:`.
+- Docs: the board skill and `docs/board.md` name the GitHub labels in their final no-space form (`needs:owner-decision`, `state:in-progress`), add the labeling habits, and describe the optional Projects v2 board.
+- Add: `anthology board github preview|apply` installs the Anthology board labels, the pull request and issue templates and, only when you pick them with `--workflow`, the board workflows into a GitHub repo. `preview` changes nothing. `apply` creates the missing labels with `gh label create` (an existing label is never touched), then commits the files on a new `chore/anthology-board` branch and prints the `git push` and `gh pr create` commands. It never writes on your current branch and never pushes. See `docs/board-github.md`.
+- Add: `anthology inbox add|list|answer|close|seen|hook`, an owner inbox of plain Markdown files in `<repo>/.anthology/inbox/` (git-ignored, local). It holds questions, to-dos and blockers until the owner answers. The lead hears each new answer once, at session start and at each prompt, and sees how many items are still open at session start. This changes the shipped `anthology` binary and the mods module. See `docs/inbox.md`.
+
 ### [0.6.8] - 2026-12-06
 
 - Remove: one task tracker from the board skill and `docs/board.md`, because Anthology no longer supports it. The rules for GitHub Issues, Linear, Jira and the plain-file board stay as they were.
