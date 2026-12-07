@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anthology_pycompat::json::{self, Value};
-use anthology_shell::{Limits, Opaque, PathVars, UNSEEN_VALUE_STOP};
+use anthology_shell::{Limits, Opaque, PathVars, READ_VALUE_STOP, UNSEEN_VALUE_STOP};
 
 use crate::check::{TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, TOO_COMPLEX_ID, Verdict, check_named};
 use crate::path_vars::HostPathVars;
@@ -228,21 +228,32 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -
     if command.is_some_and(lone_backtick_in_double_quotes) {
         add(LONE_BACKTICK_HINT);
     }
-    if command.is_some_and(unquoted_glob_paren) {
+    let glob_paren = command.is_some_and(unquoted_glob_paren);
+    if glob_paren {
         add(GLOB_PAREN_HINT);
     }
     if stop.is_none() && command.is_some_and(subscript_substitution) {
         add(SUBSCRIPT_HINT);
+        if command.is_some_and(bracket_test_substitution) {
+            add(TEST_BRACKET_HINT);
+        }
     }
     // audit 2 (L): a `(` after `time` that stayed too complex: say why, not "the program comes from a variable"
     let time = command.is_some_and(time_paren);
     if time {
         add(TIME_HINT);
     }
+    // a `case` arm that starts with a glob (`*)`) is read as a program that is a glob
+    let case_arm = command.is_some_and(case_arm_glob);
+    if case_arm {
+        add(CASE_ARM_HINT);
+    }
     match cause {
-        Some(Opaque::DynamicCommandWord) if time => {}
+        // the cause is another one, named above: a `(` after `time`, a glob group, a `case` arm
+        Some(Opaque::DynamicCommandWord) if time || glob_paren || case_arm => {}
         Some(Opaque::DynamicCommandWord) => add(PROGRAM_HINT),
         Some(Opaque::Eval | Opaque::ShellScriptFromExpansion) => add(QUOTED_SCRIPT_HINT),
+        Some(Opaque::Source) if command.is_some_and(writes_then_runs) => add(WRITTEN_SCRIPT_HINT),
         Some(Opaque::Source) => add(SOURCE_HINT),
         Some(Opaque::StdinShellUnreadable) => add(STDIN_SHELL_HINT),
         _ => {}
@@ -259,12 +270,22 @@ pub fn stop_hint(stop: &str) -> String {
     if stop == UNSEEN_VALUE_STOP {
         return format!(". Stopped at {stop}{UNSEEN_VALUE_HINT}");
     }
+    if stop == READ_VALUE_STOP {
+        return format!(". Stopped at {stop}{READ_VALUE_HINT}");
+    }
     format!(
         ". Stopped at {stop}: it can carry text from a command's arguments or output into a place the \
          shell evaluates, where a `[...]` subscript runs a command. Run it in its own call, or give it a \
          literal value"
     )
 }
+
+/// Session audit: what follows [`READ_VALUE_STOP`] on the `(G0)` line. A line the command reads is a value the
+/// guard cannot see, and an argument shaped like a subscript (a regex such as `\w[\w-]*` in a `perl` or `echo`
+/// argument) is one the shell may evaluate, so the two cannot share a call.
+pub const READ_VALUE_HINT: &str = ": put the `read` loop and the text with brackets in different calls, \
+     or give the bracket text to grep, rg, jq or aws (their arguments are never read as names), or put \
+     the script in a file and run the file";
 
 /// Audit C re-review 3: what follows [`UNSEEN_VALUE_STOP`] on the `(G0)` line, a rewrite that keeps the
 /// value out of the place the shell evaluates.
@@ -393,6 +414,99 @@ pub const GLOB_PAREN_HINT: &str = ". An unquoted `(` inside or among a command's
 pub const SUBSCRIPT_HINT: &str = ". A `[` with a backtick or `$(` before its `]` can be an array \
      subscript, which runs that command: run the command first in its own call, or keep such text to a \
      single-quoted argument of grep, rg, jq or aws";
+
+/// Session audit: added after [`SUBSCRIPT_HINT`] when the `[` is a test written `[ ARGS ]` around a
+/// substitution, most often the wait loop of a quoted script (`bash -c 'until [ "$(cmd)" -ge 3 ]; do ...'`).
+/// `test ARGS` is the same test with no bracket, and the guard reads it plainly.
+pub const TEST_BRACKET_HINT: &str = ". For a test, write `test ARGS` in place of `[ ARGS ]`: \
+     `until test \"$(cmd)\" -ge 3; do sleep 5; done` has no bracket to read as a subscript";
+
+/// `command` holds a test written `[ ... ]` (a `[` followed by a blank, at the start of a word or a quoted
+/// script) with a `$(` or a backtick before its ` ]`. A hint only: it changes no verdict.
+fn bracket_test_substitution(command: &str) -> bool {
+    let b = command.as_bytes();
+    command.match_indices("[ ").any(|(k, _)| {
+        let word_start = k == 0
+            || matches!(
+                b[k - 1],
+                b' ' | b'\t' | b'\n' | b'\'' | b'"' | b';' | b'&' | b'|' | b'('
+            );
+        let tail = &command[k + 2..];
+        let end = tail.find(" ]").unwrap_or(0);
+        word_start && end > 0 && (tail[..end].contains("$(") || tail[..end].contains('`'))
+    })
+}
+
+/// Session audit: added to the `(G0)` line when a `case` arm after the first starts with a glob or a
+/// variable (`;; *)`, `;; *x*)`, `;; $v)`). The analysis does not read a `case`: an arm after `;;` is a word
+/// at the start of a command, so a glob there is a program that is a glob.
+pub const CASE_ARM_HINT: &str = ". A `case` arm after `;;` that starts with a glob or a variable \
+     (`*)`, `*x*)`) is read as a command to run, not as a pattern: write the arms as `if [ \"$x\" = a ]; \
+     then ...; elif ...; fi`, or put the script in a file and run the file in a separate command";
+
+/// `command` holds, outside quotes, a `;;` whose next word starts with `*`, `?`, `[` or `$`. A hint only.
+fn case_arm_glob(command: &str) -> bool {
+    let b = command.as_bytes();
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 2,
+            b'\'' => {
+                k = (k + 1..b.len())
+                    .find(|&j| b[j] == b'\'')
+                    .map_or(b.len(), |j| j + 1);
+            }
+            b'"' => {
+                k += 1;
+                while k < b.len() && b[k] != b'"' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                k += 1;
+            }
+            b';' if b.get(k + 1) == Some(&b';') => {
+                let next = b[k + 2..]
+                    .iter()
+                    .find(|c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r'));
+                if next.is_some_and(|c| matches!(c, b'*' | b'?' | b'[' | b'$')) {
+                    return true;
+                }
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    false
+}
+
+/// Session audit: added in place of [`SOURCE_HINT`] when the command writes a file and then runs it (`cat >
+/// f.sh <<'EOF' ... EOF` then `bash f.sh`): the guard reads a script from the call it is in, not from a
+/// file written in the same call.
+pub const WRITTEN_SCRIPT_HINT: &str = ". The command writes a file and then runs it: write the \
+     file in one call (the Write tool), then run it alone in the next call";
+
+/// `command` redirects output to a name (`> f`, `>> f`, `tee f`) that a later word of the command repeats
+/// (`bash f`, `. f`, `node f`). A hint only, given where the cause is already a script the guard cannot
+/// read.
+fn writes_then_runs(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.iter().enumerate().any(|(k, w)| {
+        let target = match *w {
+            ">" | ">>" | "tee" => words.get(k + 1).copied(),
+            _ => w
+                .strip_prefix(">>")
+                .or_else(|| w.strip_prefix('>'))
+                .filter(|t| !t.is_empty() && !t.starts_with('&')),
+        };
+        target.is_some_and(|t| {
+            let t = t.trim_matches(['\'', '"', ';', '&', '|']);
+            !t.is_empty()
+                && words
+                    .iter()
+                    .skip(k + 2)
+                    .any(|other| other.trim_matches(['\'', '"', ';', '&', '|']) == t)
+        })
+    })
+}
 
 /// `command` holds, outside quotes and not after a backslash, a `(` that is not the start of `$(`, `<(`,
 /// `>(`, `=(` or `((`, not an empty `()`, and that either follows a `/` (a path component in parentheses,
