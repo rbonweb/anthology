@@ -1,0 +1,105 @@
+{
+  "name": "anthology-inbox",
+  "displayName": "Anthology Inbox",
+  "description": "Shows what needs you, from the plain Markdown files in .anthology/inbox, and writes your answer back into the file.",
+  "version": "0.1.0",
+  "publisher": "anthology",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rbonweb/anthology.git",
+    "directory": "extensions/vscode-inbox"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/src/extension.js",
+  "activationEvents": [
+    "workspaceContains:.anthology/inbox/*.md"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "anthologyInbox",
+          "title": "Inbox",
+          "icon": "media/inbox.svg"
+        }
+      ]
+    },
+    "views": {
+      "anthologyInbox": [
+        {
+          "id": "anthologyInbox.items",
+          "name": "Inbox"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "anthologyInbox.items",
+        "contents": "Nothing needs you right now. When something does, it shows up here.\n[Refresh](command:anthologyInbox.refresh)\n[Open the inbox folder](command:anthologyInbox.openFolder)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "anthologyInbox.refresh",
+        "title": "Inbox: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "anthologyInbox.openFolder",
+        "title": "Inbox: Open folder"
+      },
+      {
+        "command": "anthologyInbox.openItem",
+        "title": "Inbox: Open item"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "anthologyInbox.openItem",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "anthologyInbox.refresh",
+          "when": "view == anthologyInbox.items",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Anthology Inbox",
+      "properties": {
+        "anthologyInbox.notifyOnNewItem": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a message when a new item that needs you arrives."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test \"out/test/**/*.test.js\"",
+    "package": "tsc -p . && mkdir -p dist && vsce package --no-dependencies --skip-license --out dist/anthology-inbox.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "~5.9.3"
+  }
+}
