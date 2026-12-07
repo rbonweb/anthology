@@ -197,6 +197,19 @@ Read this before the first task of a large or long build (many tasks, several ag
   checkable. Its price rises five times above 100K tokens of prompt (57% of
   its messages crossed it), and on long multi-step work it is far behind
   (Terminal-Bench 39% against 71%).
+- Before each dispatch, ask whether the job is clear-spec Haiku-tier work: bulk
+  writing with tests, lookups, big digests, summaries of logs or test output,
+  first drafts of docs or PR bodies from a diff. When the helper is on, run it
+  as a background `anthology helper run` command (`--mode read` for big
+  digests) and check its result; otherwise use a Haiku agent. Why: in one live
+  run of about 12,000 model calls, none went to the helper, so work it could
+  have done ran on the Claude login.
+- Do not raise `docs-writer`, `scout` or `ops` above Haiku unless the brief
+  gives a one-line reason. Why: six `docs-writer` dispatches in one live run
+  were raised to Sonnet and made 227 Sonnet calls.
+- Tests that need a live host, a cloud account or SSH stay with Sonnet agents;
+  helper tests run in a container with no credentials and cannot reach them.
+  Why: the helper cannot do that work, and forcing it fails the job.
 - Escalate to Sonnet when: a check fails twice,
   turns pass 15, or 1.5x a budget the brief states, context nears 100K, the
   agent could not verify its work, or the task needs a design decision. Pass

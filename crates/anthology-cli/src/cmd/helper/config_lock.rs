@@ -39,6 +39,17 @@ mod tests {
         let second = OpenOptions::new().write(true).open(&name).expect("open");
         assert!(second.try_lock().is_err(), "a second holder must wait");
         drop(held);
-        assert!(second.try_lock().is_ok(), "released with the guard");
+        // A flock lives as long as any copy of the open file. Another test thread that forks a
+        // child (a fake tool, git) in the instant the lock is held gives that child a copy until
+        // its exec, which on macOS can take tens of milliseconds. Dropping the guard releases the
+        // lock for good, so wait a bounded time for such a copy to go; a lock that is never
+        // released still fails here, and the message names what the last try said.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut last = second.try_lock();
+        while last.is_err() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            last = second.try_lock();
+        }
+        assert!(last.is_ok(), "released with the guard: {last:?}");
     }
 }

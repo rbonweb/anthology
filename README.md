@@ -89,7 +89,8 @@ See [Removing](docs/setup.md#removing) for what it keeps and what to delete by h
 - [ATL](docs/atl.md): condensed command output, local history and the `Bash(atl *)` risk.
 - [Memory](docs/memory.md): approved repos, re-clones, team merges, CODEOWNERS, `anthology-mem`, export and import.
 - [The `anthology` binary](docs/binary.md): where it comes from, how it is verified and what to do when it cannot be installed.
-- [Track work on GitHub](docs/board-github.md): `anthology board github preview|apply` adds the board labels and issue templates to your repo, plus optional workflows,, on a branch you review.
+- [Track work on GitHub](docs/board-github.md): `anthology board github preview|apply` adds the board labels and issue templates to your repo, plus optional workflows, on a branch you review.
+- [The owner inbox](docs/inbox.md): questions, to-dos and blockers that wait for you in one list, the `anthology inbox` command, the file format and what stays local.
 
 Want notifications? Anthology sends none; use [Coucou](https://github.com/Louis-CFM/coucou).
 

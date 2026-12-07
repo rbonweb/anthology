@@ -1,0 +1,1 @@
+- Change: the large-builds skill says to check each dispatch for helper-eligible Haiku-tier work first, keeps docs-writer, scout and ops at Haiku, and keeps live-host, cloud and SSH tests with Sonnet.
