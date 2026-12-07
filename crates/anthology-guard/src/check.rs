@@ -58,13 +58,15 @@ pub const TOO_COMPLEX_ID: &str = "G0";
 
 /// The message of a [`Verdict::TooComplex`] block (FW-H's `TOO_COMPLEX`, verbatim).
 pub const TOO_COMPLEX: &str = "this command is too complex to check safely; simplify it or split \
-     it into smaller commands (to run it as written, the user can turn the guard off with \
+     it into smaller commands. A long inline script: write it to a file, then run the file in a \
+     separate command (to run it as written, the user can turn the guard off with \
      `/plugin disable anthology-guardrails@anthology`)";
 
 /// [`TOO_COMPLEX`] without its `/plugin disable` parenthetical, for a host that has no `/plugin`
 /// ([`crate::host::embedded`]). [`TOO_COMPLEX`] starts with this text.
 pub const TOO_COMPLEX_EMBEDDED: &str = "this command is too complex to check safely; simplify it or \
-     split it into smaller commands";
+     split it into smaller commands. A long inline script: write it to a file, then run the file \
+     in a separate command";
 
 /// The patterns a check compiles once per backtrack limit.
 struct Regexes {

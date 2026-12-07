@@ -369,7 +369,8 @@ fn an_sdk_host_gets_a_too_complex_line_without_the_plugin_command() {
             assert!(
                 err.starts_with(
                     "Blocked by anthology-guardrails (G0): this command is too complex to check \
-                     safely; simplify it or split it into smaller commands"
+                     safely; simplify it or split it into smaller commands. A long inline \
+                     script: write it to a file, then run the file in a separate command"
                 ),
                 "{err}"
             );
