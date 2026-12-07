@@ -1,0 +1,44 @@
+# Anthology board workflow: label a PR that needs a server command.
+#
+# Reads the "Deployment steps" section of the PR body. Anything other than "None" adds the label
+# needs:server-command; "None" (any case), an empty section or no section removes it.
+#
+# Installed by `anthology board github` as .github/workflows/anthology-board-labels.yml; the
+# script it runs is installed as .github/anthology/scripts/label-server-command.sh (with
+# deployment-steps.sh next to it).
+#
+# Security: this runs on pull_request_target, which has write access and secrets. The PR title,
+# body and branch name are untrusted. This workflow
+#   - never checks out or runs the PR's code: the checkout below is the base branch;
+#   - passes the PR body to the script only through env:, never through ${{ }} inside run:;
+#   - reads the body as plain text in the script.
+name: anthology-board-labels
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: anthology-board-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # No ref: on pull_request_target the default is the base branch, never the PR head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/anthology/scripts
+          persist-credentials: false
+      - name: Set the needs:server-command label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash .github/anthology/scripts/label-server-command.sh
