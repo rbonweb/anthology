@@ -21,7 +21,9 @@ mod rule_table_test {
     use anthology_pycompat::json::{Map, Value};
     use anthology_testkit::rows::{FromPyJson, Row, rows};
 
-    use super::gd::{HOME, bash, bash_case, bound, gh_token, obj, rule_of, verdict_id};
+    use super::gd::{
+        HOME, assert_grows_slowly, bash, bash_case, gh_token, obj, rule_of, verdict_id,
+    };
 
     const FILE: &str = "test_guard_rules";
 
@@ -74,43 +76,6 @@ mod rule_table_test {
         let rows: Vec<Row> = rows(FILE, &id(method));
         let got: Vec<&str> = rows.iter().map(|r| r.str(key)).collect();
         assert_eq!(got, names, "{method}: the rows name other cases");
-    }
-
-    /// How many times the timing bounds are stretched: `ANTHOLOGY_PERF_FACTOR`, a whole number of
-    /// at least 1, and 1 when it is unset or anything else. The dedicated CI runner sets it,
-    /// because its CPUs are slower than GitHub's; GitHub-hosted runs and local runs keep 1.
-    fn perf_factor(raw: Option<&str>) -> u32 {
-        raw.and_then(|v| v.trim().parse::<u32>().ok())
-            .filter(|n| *n >= 1)
-            .unwrap_or(1)
-    }
-
-    /// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a
-    /// regression, and then multiplied by `ANTHOLOGY_PERF_FACTOR`.
-    fn assert_quick(what: &str, bound: Duration, f: impl FnOnce()) {
-        // the x86_64 macOS CI runner is about 4x slower than the others (9 to 11 s on a case that
-        // takes 2 s elsewhere), so it gets 3x the bound; a real blow-up is far past even that
-        let slow_runner = if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            3
-        } else {
-            1
-        };
-        let factor = perf_factor(std::env::var("ANTHOLOGY_PERF_FACTOR").ok().as_deref());
-        let bound = bound.max(Duration::from_secs(8)) * slow_runner * factor;
-        let start = Instant::now();
-        f();
-        let took = start.elapsed();
-        assert!(took < bound, "{what}: {took:?} (bound {bound:?})");
-    }
-
-    #[test]
-    fn perf_factor_is_one_unless_the_variable_holds_a_whole_number_of_at_least_one() {
-        assert_eq!(perf_factor(None), 1);
-        assert_eq!(perf_factor(Some("2")), 2);
-        assert_eq!(perf_factor(Some(" 3 ")), 3);
-        for junk in ["", "0", "-1", "1.5", "x", "99999999999999999999"] {
-            assert_eq!(perf_factor(Some(junk)), 1, "{junk:?}");
-        }
     }
 
     // ------------------------------------------------------------------ blocked
@@ -302,6 +267,11 @@ mod rule_table_test {
                 (
                     "G6",
                     "memory is committed to the repo; never store secrets there"
+                ),
+                // Rust-only: the shipped Python guard has no G7
+                (
+                    "G7",
+                    "the helper key folder ~/.config/anthology-helper is off-limits; anthology helper reads it itself"
                 ),
             ]
         );
@@ -688,32 +658,36 @@ mod rule_table_test {
 
     #[test]
     fn test_commented_array_stays_cheap() {
-        let command = format!(
-            "arr=(\n{})\nnpx playwright install",
-            "  x # it's (\n".repeat(10000)
+        assert_grows_slowly(
+            "commented array",
+            2500,
+            |lines| {
+                format!(
+                    "arr=(\n{})\nnpx playwright install",
+                    "  x # it's (\n".repeat(lines)
+                )
+            },
+            |command| assert_eq!(rule_of(&bash_case(command)).as_deref(), Some("G1")),
         );
-        assert_quick("commented array", bound(500), || {
-            assert_eq!(rule_of(&bash_case(&command)).as_deref(), Some("G1"));
-        });
     }
 
     #[test]
     fn test_unterminated_heredocs_stay_cheap() {
-        let cases = [
-            (
-                "nested substitution",
-                format!("{}{}", "\"$(".repeat(12), "cat <<X\n".repeat(2000)),
-            ),
-            ("lexer", "cat <<X\n".repeat(2000)),
-            (
-                "nested array",
-                format!("{}{}", "a=(".repeat(12), "cat <<X\n".repeat(2000)),
-            ),
+        // the command with this many unterminated heredocs
+        type Make = fn(usize) -> String;
+        let cases: [(&str, Make); 3] = [
+            ("nested substitution", |heredocs| {
+                format!("{}{}", "\"$(".repeat(12), "cat <<X\n".repeat(heredocs))
+            }),
+            ("lexer", |heredocs| "cat <<X\n".repeat(heredocs)),
+            ("nested array", |heredocs| {
+                format!("{}{}", "a=(".repeat(12), "cat <<X\n".repeat(heredocs))
+            }),
         ];
         let names: Vec<&str> = cases.iter().map(|(n, _)| *n).collect();
         named_rows("test_unterminated_heredocs_stay_cheap", "case", &names);
-        for (name, command) in &cases {
-            assert_quick(name, bound(200), || {
+        for (name, make) in cases {
+            assert_grows_slowly(name, 500, make, |command| {
                 let (tool, input) = bash(command);
                 let _ = check(&tool, &input, HOME);
             });
@@ -820,36 +794,46 @@ mod rule_table_test {
 
     #[test]
     fn test_inline_code_scan_stays_cheap() {
-        let line =
-            |k: usize| format!("x = os.path.join('src', 'pkg/mod_{k}.py'); print('done', x)\n");
-        let program: String = (0..4000).map(line).collect();
-        assert!(program.len() > 200_000);
-        let heredoc = format!(
-            "python3 - <<'EOF'\n{}EOF",
-            (0..10_000).map(line).collect::<String>()
-        );
-        let cases = [
-            ("-c program", format!("python3 -c \"{program}\""), None),
+        fn program(lines: usize) -> String {
+            (0..lines)
+                .map(|k| format!("x = os.path.join('src', 'pkg/mod_{k}.py'); print('done', x)\n"))
+                .collect()
+        }
+        assert!(program(4000).len() > 200_000);
+        let path = "open('~/.config/chromium/x')";
+        // the command with this many lines of code, and the rule it must hit
+        type Make = Box<dyn Fn(usize) -> String>;
+        let cases: [(&str, usize, Make, Option<&str>); 4] = [
+            (
+                "-c program",
+                1000,
+                Box::new(move |lines| format!("python3 -c \"{}\"", program(lines))),
+                None,
+            ),
             (
                 "-c program + path",
-                format!("python3 -c \"{program}open('~/.config/chromium/Default/Cookies')\""),
+                1000,
+                Box::new(move |lines| format!("python3 -c \"{}{path}\"", program(lines))),
                 Some("G3"),
             ),
-            ("heredoc", heredoc.clone(), None),
+            (
+                "heredoc",
+                2500,
+                Box::new(move |lines| format!("python3 - <<'EOF'\n{}EOF", program(lines))),
+                None,
+            ),
             (
                 "heredoc + path",
-                format!(
-                    "{}open('~/.config/chromium/x')\nEOF",
-                    &heredoc[..heredoc.len() - 3]
-                ),
+                2500,
+                Box::new(move |lines| format!("python3 - <<'EOF'\n{}{path}\nEOF", program(lines))),
                 Some("G3"),
             ),
         ];
-        let names: Vec<&str> = cases.iter().map(|(n, _, _)| *n).collect();
+        let names: Vec<&str> = cases.iter().map(|(n, _, _, _)| *n).collect();
         named_rows("test_inline_code_scan_stays_cheap", "case", &names);
-        for (name, command, expected) in &cases {
-            assert_quick(name, bound(1000), || {
-                assert_eq!(rule_of(&bash_case(command)).as_deref(), *expected, "{name}");
+        for (name, n, make, expected) in cases {
+            assert_grows_slowly(name, n, make, |command| {
+                assert_eq!(rule_of(&bash_case(command)).as_deref(), expected, "{name}");
             });
         }
     }
@@ -895,41 +879,53 @@ mod rule_table_test {
 
     #[test]
     fn test_code_candidate_prefilter_stays_cheap() {
-        let literals: String = (0..60_000)
-            .map(|k| format!("v{k} = 'lit{k}/a/b/c'\n"))
-            .collect();
-        let words = (0..200_000)
-            .map(|k| format!("w{k}/x/y/z/q/r/s"))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let literals = |count: usize| -> String {
+            (0..count)
+                .map(|k| format!("v{k} = 'lit{k}/a/b/c'\n"))
+                .collect()
+        };
+        let words = |count: usize| -> String {
+            (0..count)
+                .map(|k| format!("w{k}/x/y/z/q/r/s"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let url = ["file:%2F", "home%2Ftester%2F.config%2Fchromium"].concat();
-        let cases = [
+        let path = "open('~/.config/chromium/x')";
+        // the command with this many literals or words, the size at which it is timed (the
+        // timing reads 4 times this) and the rule it must hit
+        type Make = Box<dyn Fn(usize) -> String>;
+        let cases: [(&str, usize, Make, Option<&str>); 4] = [
             (
                 "60k unique literals",
-                format!("python3 - <<'EOF'\n{literals}EOF"),
+                15_000,
+                Box::new(move |count| format!("python3 - <<'EOF'\n{}EOF", literals(count))),
                 None,
             ),
             (
                 "60k unique literals + path",
-                format!("python3 - <<'EOF'\n{literals}open('~/.config/chromium/x')\nEOF"),
+                15_000,
+                Box::new(move |count| format!("python3 - <<'EOF'\n{}{path}\nEOF", literals(count))),
                 Some("G3"),
             ),
             (
                 "200k path-like words",
-                format!("python3 -c '{words}'"),
+                50_000,
+                Box::new(move |count| format!("python3 -c '{}'", words(count))),
                 None,
             ),
             (
                 "200k path-like words + url",
-                format!("python3 -c '{words} {url}'"),
+                50_000,
+                Box::new(move |count| format!("python3 -c '{} {url}'", words(count))),
                 Some("G3"),
             ),
         ];
-        let names: Vec<&str> = cases.iter().map(|(n, _, _)| *n).collect();
+        let names: Vec<&str> = cases.iter().map(|(n, _, _, _)| *n).collect();
         named_rows("test_code_candidate_prefilter_stays_cheap", "case", &names);
-        for (name, command, expected) in &cases {
-            assert_quick(name, bound(1000), || {
-                assert_eq!(rule_of(&bash_case(command)).as_deref(), *expected, "{name}");
+        for (name, n, make, expected) in cases {
+            assert_grows_slowly(name, n, make, |command| {
+                assert_eq!(rule_of(&bash_case(command)).as_deref(), expected, "{name}");
             });
         }
     }

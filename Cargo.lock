@@ -19,10 +19,11 @@ dependencies = [
 
 [[package]]
 name = "anthology-cli"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-guard",
+ "anthology-helper",
  "anthology-memory",
  "anthology-pycompat",
  "anthology-runtime",
@@ -36,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-core"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-pycompat",
  "libc",
@@ -47,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-dev"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-guard",
@@ -68,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-guard"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-pycompat",
  "anthology-shell",
@@ -79,8 +80,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "anthology-helper"
+version = "0.2.22"
+dependencies = [
+ "anthology-core",
+ "anthology-memory",
+ "anthology-pycompat",
+ "anthology-testkit",
+ "libc",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "anthology-memory"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-guard",
@@ -99,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-pycompat"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "fancy-regex",
  "proptest",
@@ -108,10 +123,11 @@ dependencies = [
 
 [[package]]
 name = "anthology-runtime"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-guard",
+ "anthology-helper",
  "anthology-memory",
  "anthology-pycompat",
  "anthology-settings",
@@ -128,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-scan"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "aho-corasick",
  "anthology-memory",
@@ -141,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-settings"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-guard",
@@ -163,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-slop"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "regex",
  "tempfile",
@@ -171,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "anthology-testkit"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-pycompat",
@@ -330,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "difftest"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-dev",
@@ -746,7 +762,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repo-tests"
-version = "0.2.15"
+version = "0.2.22"
 dependencies = [
  "anthology-core",
  "anthology-dev",
@@ -948,9 +964,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -1269,9 +1285,9 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "yaml-rust2"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51116dbba776d98164abefb78751ac42ef64549b3865869be4bc9f020c8e3291"
+checksum = "4a8af4469040402b7fe43c26575bab9a3069f0717c4a2931ecf4fb8728ee4cec"
 dependencies = [
  "arraydeque",
  "hashlink",

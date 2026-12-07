@@ -46,7 +46,7 @@ fn the_plan_runtime_line_is_rust() {
 }
 
 /// Areas where a Python mention is history or someone else's text: (path or folder prefix, why).
-const ALLOWED_AREAS: [(&str, &str); 14] = [
+const ALLOWED_AREAS: [(&str, &str); 15] = [
     (
         ".claude/agent-memory/",
         "agent memory notes are history, not shipped docs",
@@ -66,6 +66,10 @@ const ALLOWED_AREAS: [(&str, &str); 14] = [
     ("plugins/anthology-superpowers/", "vendored upstream"),
     ("plugins/anthology/knowledge/", "vendored upstream"),
     ("fuzz/corpus/", "fuzz inputs: shell commands users run"),
+    (
+        "extensions/vscode-inbox/package-lock.json",
+        "generated lock file naming a third-party license (Python-2.0)",
+    ),
     ("DECISIONS.md", "the ADRs are history"),
     ("CHANGELOG.md", "history"),
     (

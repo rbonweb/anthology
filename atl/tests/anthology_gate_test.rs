@@ -1865,7 +1865,7 @@ fn the_cd_and_count_shapes_are_inert_in_a_bare_sandbox() {
 /// command, the `cd` target included), or exit 1 and no decision. It
 /// refuses a request naming `rm`, `git push`, `kubectl`, `curl` or another program that
 /// writes or runs what it is given (`touch`, `ssh`, `docker`, `npx`, `aws`, `sh`, `cargo`,
-/// `find -delete`...) unless
+/// `terraform`, `tofu`, `ansible`, `nix`, `find -delete`...) unless
 /// `FAKE_PROVE_ALL` is set; `FAKE_LOG` names a file each request is appended to.
 const FAKE_CLASSIFIER: &str = r#"#!/bin/sh
 [ "$1" = perm ] && [ "$2" = classify ] || exit 2
@@ -1873,7 +1873,7 @@ input=$(cat)
 [ -z "${FAKE_LOG:-}" ] || printf '%s\n' "$input" >> "$FAKE_LOG"
 if [ -z "${FAKE_PROVE_ALL:-}" ]; then
   case $input in
-    *' rm '*|*'git push'*|*kubectl*|*curl*|*' touch '*|*' tee '*|*' ssh '*|*' docker '*|*' npx '*|*' npm '*|*' psql '*|*' aws '*|*' sh '*|*' bash '*|*' cargo '*|*-delete*|*-exec*)
+    *' rm '*|*'git push'*|*kubectl*|*curl*|*terraform*|*ansible*|*tofu*|*' nix '*|*' touch '*|*' tee '*|*' ssh '*|*' docker '*|*' npx '*|*' npm '*|*' psql '*|*' aws '*|*' sh '*|*' bash '*|*' cargo '*|*-delete*|*-exec*)
       echo 'anthology perm: no decision: not read-only' >&2
       exit 1 ;;
   esac
@@ -3127,4 +3127,162 @@ fn an_allow_rule_in_the_project_the_user_or_managed_settings_still_counts() {
         hook_in(&sb, "atl run touch /tmp/x", None, false, &[]),
         Said::Nothing
     );
+}
+
+// --- upstream 1.3.0: the quote-aware env-prefix scanner and the infra filters ---
+//
+// The rewrite scanner now treats a lowercase assignment (`foo=bar git status`) as an
+// env prefix, and understands quoted values, so the gate sees more lines as a plain
+// prefix plus a command. None of that may change who decides: a rule still holds past
+// the assignment, and a rewrite still needs a proof or the user's own allow rule.
+
+/// A deny rule holds behind lowercase assignments, quoted or not, and behind several.
+#[test]
+fn a_deny_rule_holds_behind_lowercase_env_assignments() {
+    let sb = Sandbox::atl_allowed_with_rules();
+    for cmd in [
+        "foo=bar git push",
+        "foo=bar atl git push",
+        "foo=bar bar=baz git push origin main",
+        "foo=\"a b\" git push",
+        "foo='a b' curl x",
+        "Foo_1=x atl run git push",
+    ] {
+        assert_eq!(sb.hook(cmd), Said::Deny, "{cmd}");
+    }
+}
+
+/// A lowercase assignment in front of a read-only command is gated exactly like an
+/// uppercase one, whatever the sandbox and the proof: the hook never gives the line an
+/// allow of its own, and with no proof it makes no rewrite.
+#[test]
+fn a_lowercase_env_assignment_is_gated_like_an_uppercase_one() {
+    let mut sandboxes = widening_sandboxes(&[]);
+    sandboxes.push(Sandbox::new(Rules {
+        deny: &["git push:*"],
+        allow: &["atl *"],
+        ..Rules::default()
+    }));
+    for sb in sandboxes {
+        for (lower, upper) in [
+            ("foo=bar git status", "FOO=bar git status"),
+            ("foo=\"a b\" git status", "FOO=\"a b\" git status"),
+            ("foo='a b' git status", "FOO='a b' git status"),
+            ("foo=bar bar=baz git status", "FOO=bar BAR=baz git status"),
+        ] {
+            for classifier in [false, true] {
+                let said = hook_in(&sb, lower, None, classifier, &[]);
+                assert!(
+                    !matches!(said, Said::Allow(_)),
+                    "{lower} (classifier {classifier}) got an allow: {said:?}"
+                );
+                // The uppercase line says the same, with its names in uppercase.
+                let expected = match hook_in(&sb, upper, None, classifier, &[]) {
+                    Said::Rewrite(cmd) => {
+                        Said::Rewrite(cmd.replace("FOO=", "foo=").replace("BAR=", "bar="))
+                    }
+                    other => other,
+                };
+                assert_eq!(said, expected, "{lower} (classifier {classifier})");
+                if !classifier {
+                    // No proof, no rewrite: the host judges what was typed.
+                    assert_eq!(said, Said::Nothing, "{lower} without the proof");
+                }
+            }
+        }
+    }
+}
+
+/// An assignment in front of a command Claude Code would prompt for does not get it a
+/// rewrite, and quoted text that only looks like an assignment or a command is data.
+#[test]
+fn env_assignments_and_quoted_data_never_widen_a_rewrite() {
+    for sb in widening_sandboxes(&[]) {
+        for cmd in [
+            "foo=bar git push --force origin main",
+            "foo=\"a b\" git push",
+            "foo=bar find . -delete",
+            "foo=bar npm run build",
+            // Text inside quotes is an argument, not a prefix or a command.
+            "echo \"foo=bar git push\"",
+            "echo 'a=b git push'",
+            "git commit -m \"x=1 git push\"",
+            "foo=\"git push\" echo hi",
+        ] {
+            for classifier in [false, true] {
+                assert_eq!(
+                    hook_in(&sb, cmd, None, classifier, &[]),
+                    Said::Nothing,
+                    "{cmd} (classifier {classifier})"
+                );
+            }
+        }
+    }
+}
+
+/// The infra rewrites upstream 1.3.0 added (terraform, tofu, ansible, nix) are not
+/// read-only as far as the proof goes, so they never get `Bash(atl *)` to approve
+/// them: no rewrite, with or without a classifier, and with a lowercase assignment.
+#[test]
+fn the_infra_rewrites_never_widen_permissions() {
+    for sb in widening_sandboxes(&[]) {
+        for cmd in [
+            "terraform plan",
+            "terraform plan -out=tfplan",
+            "terraform apply -auto-approve",
+            "tofu plan",
+            "tofu init",
+            "tofu fmt",
+            "tofu validate",
+            "tofu apply -auto-approve",
+            "ansible-playbook site.yml",
+            "ansible-playbook site.yml --check",
+            "nix search nixpkgs hello",
+            "nix build .#pkg",
+            "foo=bar terraform plan",
+            "foo=bar ansible-playbook site.yml",
+        ] {
+            for classifier in [false, true] {
+                for mode in [None, Some("default")] {
+                    assert_eq!(
+                        hook_in(&sb, cmd, mode, classifier, &[]),
+                        Said::Nothing,
+                        "{cmd} (classifier {classifier}, {mode:?})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The user's own rules still decide for the infra commands: a deny holds (also behind
+/// an assignment and an `atl` prefix) and an ask is not turned into an allow.
+#[test]
+fn deny_and_ask_rules_hold_for_the_infra_commands() {
+    let sb = Sandbox::new(Rules {
+        deny: &["terraform apply:*", "ansible-playbook:*", "tofu apply:*"],
+        ask: &["tofu init:*", "nix build:*"],
+        allow: &["atl *"],
+        ..Rules::default()
+    });
+    for cmd in [
+        "terraform apply",
+        "foo=bar terraform apply",
+        "atl terraform apply",
+        "ansible-playbook site.yml",
+        "foo=bar ansible-playbook site.yml",
+        "atl run ansible-playbook site.yml",
+        "tofu apply -auto-approve",
+    ] {
+        assert_eq!(sb.hook(cmd), Said::Deny, "{cmd}");
+    }
+    for cmd in ["tofu init", "foo=bar tofu init", "nix build .#pkg"] {
+        for classifier in [false, true] {
+            let said = hook_in(&sb, cmd, None, classifier, &[]);
+            assert!(
+                matches!(said, Said::Ask(_)),
+                "{cmd} (classifier {classifier}) must ask: {said:?}"
+            );
+        }
+    }
 }

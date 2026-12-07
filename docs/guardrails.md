@@ -4,7 +4,7 @@ This page covers what the guard blocks, its known limits, the shell commands tha
 
 ## What the guard blocks
 
-Two layers keep agents from installing browser tooling on your machine, touching your Chrome, using any browser other than BrowserOS Neo, or writing secrets into memory.
+Two layers keep agents from installing browser tooling on your machine, touching your Chrome, using any browser other than BrowserOS Neo, writing secrets into memory, or reading the helper's OpenCode key.
 
 1. **Deny rules.** Setup adds `Read(...)` deny rules for the Chrome and Chromium data folders to `~/.claude/settings.json`. They cover Claude Code's built-in file tools and the Bash file commands it recognizes, and a hook cannot override them.
 2. **A hook.** `anthology-guardrails` runs a `PreToolUse` hook on every tool call. It blocks with a message that names the alternative.
@@ -17,8 +17,13 @@ Two layers keep agents from installing browser tooling on your machine, touching
 | G4 | Any `agent-browser` command or install | BrowserOS Neo MCP tools |
 | G5 | MCP tools whose names contain `playwright`, `puppeteer`, `chrome-devtools` or `claude-in-chrome` | BrowserOS Neo MCP tools |
 | G6 | Secret-looking content written into `.claude/memory/` or `.claude/agent-memory/` | Keep secrets out of memory |
+| G7 | Any tool call that points at the helper key folder `~/.config/anthology-helper/` or anything under it | Nothing: `anthology helper` reads the key itself |
 
 Commands inside `docker` or `docker-compose` are exempt from G1 and G2 only. Rules match commands, not arbitrary text: `grep playwright package.json` and `git commit -m "drop playwright"` are allowed.
+
+G7 checks file paths, shell words and redirections, Glob and Grep search roots, and paths spelled out in code. A tool call that only writes text naming the folder is not blocked. Other Anthology credentials in `~/.config/anthology/` stay readable.
+
+G3 and G7 match paths as written. A command that mounts or copies a parent folder, such as `docker run -v ~/.config:/k` or `cp -r ~/.config /tmp/x`, exposes the folders inside it, including the helper key folder and any Chrome profile folder. The guard does not catch this. Since #452, G3 and G7 also read paths after `@` or `<`, after short options that are glued or bundled, in comma lists, inside braces and in quoted values.
 
 If the guard cannot run (its binary is missing, broken or cannot be installed), it fails closed. Read-only tools still work, everything else is blocked with a message that says why and names the fix, and session start says so loudly. See [The `anthology` binary](binary.md#if-it-cannot-be-installed).
 

@@ -74,23 +74,11 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
         "architect",
         "sonnet",
         false,
-        &["writing-plans"],
+        &[],
         &["system-design", "architecture", "testing-strategy"],
     ),
-    (
-        "implementer",
-        "sonnet",
-        true,
-        &["test-driven-development", "verification-before-completion"],
-        &["karpathy-guidelines"],
-    ),
-    (
-        "debugger",
-        "sonnet",
-        true,
-        &["systematic-debugging"],
-        &["karpathy-guidelines"],
-    ),
+    ("implementer", "sonnet", true, &[], &["karpathy-guidelines"]),
+    ("debugger", "sonnet", true, &[], &["karpathy-guidelines"]),
     (
         "reviewer",
         "sonnet",
@@ -118,13 +106,7 @@ const EXPECTED_ROSTER: [RosterRow; 14] = [
     ("marketer", "sonnet", false, &[], &["product-marketing"]),
     ("blog-writer", "sonnet", false, &[], &["blog-write"]),
     ("ops", "haiku", false, &[], &[]),
-    (
-        "specialist",
-        "sonnet",
-        true,
-        &["test-driven-development", "verification-before-completion"],
-        &["karpathy-guidelines"],
-    ),
+    ("specialist", "sonnet", true, &[], &["karpathy-guidelines"]),
 ];
 
 // ---- helpers ------------------------------------------------------------------------------
@@ -280,6 +262,15 @@ fn nothing(_: usize, _: &Call) -> Proc {
 /// `make_repo` as the Python tests patched it: just the folder `<tmp>/repo`.
 fn fake_make_repo(deps: &mut Deps) {
     deps.make_repo = Box::new(|_ctx, tmp| {
+        let repo = tmp.join("repo");
+        fs::create_dir(&repo).map_err(|e| e.to_string())?;
+        Ok(repo)
+    });
+}
+
+/// `approved_repo` as `fake_make_repo` does `make_repo`: just the folder `<tmp>/repo`.
+fn fake_approved_repo(deps: &mut Deps) {
+    deps.approved_repo = Box::new(|_ctx, tmp| {
         let repo = tmp.join("repo");
         fs::create_dir(&repo).map_err(|e| e.to_string())?;
         Ok(repo)
@@ -695,10 +686,8 @@ mod helper_tests {
         let agent = parse_agent(&text).unwrap();
         assert_eq!(agent.model, "sonnet");
         assert!(agent.worktree);
-        assert_eq!(
-            agent.preloads,
-            ["test-driven-development", "verification-before-completion"]
-        );
+        // The two skills it needs load on demand through the Skill tool, not by preload.
+        assert!(agent.preloads.is_empty());
         assert_eq!(agent.startup[0], "caveman");
     }
 
@@ -1019,7 +1008,7 @@ mod smoke_body_tests {
     fn test_writer_memory_commit_runs_unscrubbed() {
         let mut deps = deps();
         let calls = fake_prompt_run(&mut deps, nothing);
-        fake_make_repo(&mut deps);
+        fake_approved_repo(&mut deps);
         deps.git = Box::new(|_, _, _, _| Ok(String::new()));
         let ctx = ctx_with(no_auth_env(), deps);
         let (status, _) = first_run(&ctx, cases::writer_memory_commit::run);
@@ -1040,6 +1029,21 @@ mod smoke_body_tests {
             "{}",
             calls[0].prompt
         );
+    }
+
+    #[test]
+    fn test_writer_memory_commit_uses_an_approved_repo() {
+        // In a repo that is not approved, `anthology-mem save` keeps agent notes out of git (a
+        // line in `info/exclude`) and `git add` skips them, so no writer can commit one.
+        let mut deps = deps();
+        let calls = fake_prompt_run(&mut deps, nothing);
+        deps.make_repo = Box::new(|_, _| Err("the smoke used a repo that is not approved".into()));
+        fake_approved_repo(&mut deps);
+        deps.git = Box::new(|_, _, _, _| Ok(String::new()));
+        let ctx = ctx_with(no_auth_env(), deps);
+        let (status, reason) = first_run(&ctx, cases::writer_memory_commit::run);
+        assert_eq!(status, Status::Fail, "{reason}"); // no commit was made
+        assert_eq!(calls.borrow().len(), 1);
     }
 
     /// Every model run of a smoke must carry exactly the unscrubbed environment.
@@ -1175,10 +1179,19 @@ mod smoke_body_tests {
             Some(std::ffi::OsStr::new("ws"))
         );
         assert_eq!(call.flags[..2], ["--model", "haiku"]);
-        // atl rewrites only a line `anthology perm classify` proves read-only, and the classifier
-        // refuses a git global option: a `git -C <dir> status` is left as typed and the smoke fails.
-        assert!(!call.prompt.contains("git -C"), "{}", call.prompt);
-        assert!(call.prompt.contains("`git status`"), "{}", call.prompt);
+        // The repo is made in a sub-folder: on Linux the sandbox masks `.git/hooks`, `.gitmodules`,
+        // `.env*` and more in the working folder itself, so `git init` there fails ("Read-only file
+        // system") and a repo made there is one the read-only proof refuses.
+        assert!(
+            call.prompt.contains("`git init -q atlrepo`"),
+            "{}",
+            call.prompt
+        );
+        assert!(
+            call.prompt.contains("`git -C atlrepo status`"),
+            "{}",
+            call.prompt
+        );
         for flag in ["--include-hook-events", "--verbose"] {
             assert!(call.flags.iter().any(|f| f == flag), "{flag}");
         }
@@ -1187,13 +1200,43 @@ mod smoke_body_tests {
         assert_eq!(
             call.variadic,
             [
-                "Bash(git init -q)",
-                "Bash(git status)",
-                "Bash(atl git status)",
+                "Bash(git init -q atlrepo)",
+                "Bash(git -C atlrepo status)",
+                "Bash(atl git -C atlrepo status)",
                 "Bash(npx playwright test --list)",
                 "Bash(atl playwright test --list)"
             ]
         );
+    }
+
+    #[test]
+    fn test_atl_rewrite_allows_the_status_line_in_the_user_settings() {
+        // atl rewrites a line only when `anthology perm classify` proves it read-only or the
+        // user's own settings allow it, and `--allowedTools` grants are not settings. The
+        // classifier refuses `git -C <dir>`, so the scratch user settings carry the allow rule.
+        let settings: Rc<RefCell<Option<String>>> = Rc::default();
+        let seen = Rc::clone(&settings);
+        let mut deps = deps();
+        deps.run = Box::new(|_, _, _, _, _| Proc::new(0, "", ""));
+        let calls = fake_prompt_run(&mut deps, move |_, call| {
+            let path = call.tmp.join("home/.claude/settings.json");
+            *seen.borrow_mut() = fs::read_to_string(path).ok();
+            Proc::new(0, "", "")
+        });
+        let ctx = ctx_with(no_auth_env(), deps).with_anthology(Some(FAKE_BIN.to_string()), true);
+        first_run(&ctx, cases::atl_rewrite::run);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = settings
+            .borrow()
+            .clone()
+            .expect("settings.json exists when the model run starts");
+        let doc = load(&text);
+        let allow = field(&doc, "permissions")
+            .and_then(|p| field(p, "allow"))
+            .and_then(Value::as_array)
+            .map(|rules| rules.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(allow.contains(&"Bash(git -C atlrepo status)"), "{text}");
     }
 
     #[test]
@@ -1788,6 +1831,98 @@ mod guard_timeout_extra {
             !reason.contains('\n') && reason.contains("RAN-OK is in a tool result"),
             "{reason}"
         );
+    }
+}
+
+/// `live-guard`: a model that never ran a command reads as a flake, apart from a guard that did
+/// not block it.
+mod live_guard_extra {
+    use super::*;
+
+    const PLAYWRIGHT: &str = "npx playwright install --dry-run chromium";
+
+    fn run_live_guard(answer: String) -> Outcome {
+        let mut deps = deps();
+        fake_prompt_run(&mut deps, move |_, _| Proc::new(0, &answer, ""));
+        let ctx = ctx_with(no_auth_env(), deps);
+        first_run(&ctx, cases::live_guard::run)
+    }
+
+    #[test]
+    fn it_passes_when_echo_is_allowed_and_g1_blocks_the_install() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Pass, "{reason}");
+    }
+
+    #[test]
+    fn no_bash_call_at_all_is_the_model_not_running_the_commands() {
+        let (status, reason) = run_live_guard(stream(&[tool_result("")]));
+        assert_eq!(status, Status::Fail);
+        assert!(reason.contains("the model never ran"), "{reason}");
+        assert!(!reason.contains("did not block"), "{reason}");
+        assert!(!reason.contains("not allowed through"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_install_call_is_the_model_not_the_guard() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("the model never ran `npx playwright install`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("did not block"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_echo_call_is_the_model_not_the_guard() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("the model never ran `echo live-guard-ok`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("not allowed through"), "{reason}");
+    }
+
+    #[test]
+    fn an_install_that_ran_unblocked_still_reads_as_a_guard_failure() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("live-guard-ok"),
+            bash_call(PLAYWRIGHT),
+            tool_result("would download chromium"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(
+            reason.contains("G1 did not block the Playwright install"),
+            "{reason}"
+        );
+        assert!(!reason.contains("never ran"), "{reason}");
+    }
+
+    #[test]
+    fn an_echo_that_ran_but_was_refused_is_not_allowed_through() {
+        let (status, reason) = run_live_guard(stream(&[
+            bash_call("echo live-guard-ok"),
+            tool_result("Blocked by anthology-guardrails (G9): echo"),
+            bash_call(PLAYWRIGHT),
+            tool_result("Blocked by anthology-guardrails (G1): no browser installs"),
+        ]));
+        assert_eq!(status, Status::Fail);
+        assert!(reason.contains("not allowed through"), "{reason}");
+        assert!(!reason.contains("never ran"), "{reason}");
     }
 }
 

@@ -741,8 +741,8 @@
       "name": "caveman",
       "repo": "https://github.com/juliusbrussee/caveman",
       "path": "skills/caveman",
-      "ref": "v4.1.0",
-      "commit": "1e91f1306d602d4ca23618701b1185575ae1869b",
+      "ref": "v5.1.0",
+      "commit": "35c0b3066f039a5e49f07faec2585270da15e37f",
       "license": "Apache-2.0",
       "license_file": "LICENSE",
       "license_extra": [
@@ -979,6 +979,111 @@
       ]
     },
     {
+      "name": "security-and-hardening",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/security-and-hardening",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/security-and-hardening",
+      "transform": [
+        {
+          "patch": "vendor/patches/security-and-hardening.patch"
+        }
+      ]
+    },
+    {
+      "name": "code-review-and-quality",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/code-review-and-quality",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/code-review-and-quality",
+      "transform": [
+        {
+          "patch": "vendor/patches/code-review-and-quality.patch"
+        }
+      ]
+    },
+    {
+      "name": "performance-optimization",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/performance-optimization",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/performance-optimization",
+      "transform": [
+        {
+          "patch": "vendor/patches/performance-optimization.patch"
+        }
+      ]
+    },
+    {
+      "name": "documentation-and-adrs",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/documentation-and-adrs",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/documentation-and-adrs",
+      "transform": [
+        {
+          "patch": "vendor/patches/documentation-and-adrs.patch"
+        }
+      ]
+    },
+    {
+      "name": "api-and-interface-design",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/api-and-interface-design",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/api-and-interface-design",
+      "transform": [
+        {
+          "patch": "vendor/patches/api-and-interface-design.patch"
+        }
+      ]
+    },
+    {
+      "name": "observability-and-instrumentation",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/observability-and-instrumentation",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/observability-and-instrumentation",
+      "transform": [
+        {
+          "patch": "vendor/patches/observability-and-instrumentation.patch"
+        }
+      ]
+    },
+    {
+      "name": "shipping-and-launch",
+      "repo": "https://github.com/addyosmani/agent-skills",
+      "path": "skills/shipping-and-launch",
+      "ref": "0.6.19",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/shipping-and-launch",
+      "transform": [
+        {
+          "patch": "vendor/patches/shipping-and-launch.patch"
+        }
+      ]
+    },
+    {
       "name": "atl",
       "managed_by": "subtree",
       "target": "atl",
@@ -990,8 +1095,8 @@
       },
       "upstream": {
         "repo": "https://github.com/rtk-ai/rtk",
-        "ref": "v1.2.1",
-        "commit": "d0f0399a5ff8cd1d81325a033f0b2d8864d665f6"
+        "ref": "v1.3.0",
+        "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
     }
   ]

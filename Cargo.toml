@@ -8,7 +8,7 @@ members = ["crates/*"]
 exclude = ["atl", "fuzz"]
 
 [workspace.package]
-version = "0.2.15"
+version = "0.2.22"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -28,6 +28,7 @@ anthology-testkit = { path = "crates/anthology-testkit" }
 anthology-dev = { path = "crates/anthology-dev" }
 anthology-slop = { path = "crates/anthology-slop" }
 anthology-scan = { path = "crates/anthology-scan" }
+anthology-helper = { path = "crates/anthology-helper" }
 
 # Design §11.2.
 regex = "=1.13.2"
@@ -39,7 +40,7 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # Reading only in the shipped crates; export writes its own headers (m-20).
 tar = { version = "=0.4.46", default-features = false }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 # rustls with ring, plus the OS trust store (platform-verifier). No `json` (m-11), no `gzip`.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 libc = "=0.2.191"
@@ -49,7 +50,7 @@ lexopt = "=0.3.2"
 # may also use them as normal dependencies.
 # Without the default `bit-set` feature: it would add a second bit-set line beside fancy-regex's.
 proptest = { version = "=1.12.0", default-features = false, features = ["std", "fork", "timeout"] }
-yaml-rust2 = { version = "=0.13.1", default-features = false }
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 tempfile = "=3.27.0"
 # The RT2 TLS test server (testkit::http). ring, not aws-lc-rs: no C toolchain beyond cc.
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

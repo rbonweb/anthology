@@ -37,10 +37,15 @@ use anthology_runtime::session_start::{
     RunSpec, SessionDeps, SessionLimits,
 };
 use anthology_settings::{self as settings, Op, SettingsDeps, TAG_PLUGIN_READ};
+use anthology_testkit::http::{Route, TestServer};
 use anthology_testkit::mem::{Note, needs_git, write};
 use anthology_testkit::session::{
     BLOCKS, EXIT_0, SessionCase, copy_bin, guard_plugin, guide_path, real_plugin, write_mode,
 };
+
+/// The variable that points the helper's Console at a test server (debug builds only).
+const TEST_CONSOLE: &str = "ANTHOLOGY_HELPER_TEST_CONSOLE";
+const DEAD_CONSOLE: &str = "http://127.0.0.1:1/inference/anthropic";
 
 const DATA_LINE: &str = "anthology: Claude Code did not pass CLAUDE_PLUGIN_DATA to the hook; atl and the memory search index have no data folder (compatibility check)";
 const MODEL_LINE: &str = "anthology: CLAUDE_CODE_SUBAGENT_MODEL is set, so every agent runs on that model and the roster's model tiers do not apply; run /anthology:setup to see where it is set";
@@ -164,8 +169,10 @@ impl Fx {
         &self.c.plugin
     }
 
+    /// The session's environment. The helper's Console is a port nothing listens on, so no test
+    /// reaches the real one; a test that wants an answer points it at a server (`console_env`).
     fn env(&self) -> Env {
-        self.c.env.clone()
+        self.c.env.clone().with(TEST_CONSOLE, DEAD_CONSOLE)
     }
 
     /// The test's production-like seams: the fake atl and no binary bootstrap.
@@ -287,6 +294,32 @@ fn has_msg(out: &Value) -> bool {
 
 fn guide() -> String {
     fs::read_to_string(guide_path()).expect("the guide")
+}
+
+/// The helper line (spec, section 4).
+const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run --mode write|read --spec FILE --scope PATH,... [--test CMD --test-image IMG] [--mcp SERVER] [--input FILE] [--urgent]` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result; a read job's answer is the file at its `out` path. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, dispatch Sonnet now when `on_quota` is `sonnet` or `resets_at` is null, else wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path when there is one.";
+
+/// A helper config that passes the gate, and the key file it names (mode 600 in a 700 folder).
+fn ready_helper(f: &Fx) {
+    let cfg = anthology_helper::config::defaults(
+        "opencode.env",
+        "OPENCODE_API_KEY",
+        vec![anthology_helper::config::Connection {
+            id: "p1".into(),
+            label: "account p1".into(),
+            enabled: true,
+        }],
+        false,
+    );
+    anthology_helper::config::save(&f.env(), &cfg).expect("helper config");
+    let dir = f.c.mem.home.join(".config/anthology-helper");
+    fs::create_dir_all(&dir).expect("key folder");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("key folder mode");
+    write(
+        &dir.join("opencode.env"),
+        "OPENCODE_API_KEY=canary-1\n",
+        Some(0o600),
+    );
 }
 
 fn files(dir: &Path, skip: &[&Path]) -> Vec<PathBuf> {
@@ -2280,6 +2313,8 @@ mod skills_folder_test {
             "atl bypass <cmd>",
             "--expect-sha256",
             "claude plugin uninstall",
+            "Never read, print or ask for a key value",
+            "Never run them",
         ] {
             assert!(text.contains(want), "{want}");
         }
@@ -2811,6 +2846,542 @@ mod project_own {
         assert!(lines(&out).iter().any(|l| l == OFF_DELEGATION), "{out:?}");
         // the guide stays: only the mod is off
         assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    const IGNORED_HELPER: &str = "anthology: .claude/anthology.json turns the helper on, but this repo is not approved in /anthology:setup, so it is ignored";
+
+    #[test]
+    fn the_helper_switch_on_in_an_unapproved_repo_is_told_about() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        let out = f.go_cwd(&other);
+        assert!(lines(&out).iter().any(|l| l == IGNORED_HELPER), "{out:?}");
+        // the guide stays: the helper switch turns nothing off
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn the_helper_switch_on_in_an_approved_repo_adds_no_note() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        let out = f.go_cwd(&repo);
+        assert!(
+            !lines(&out).iter().any(|l| l.contains("the helper on")),
+            "{out:?}"
+        );
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn a_helper_value_that_is_not_true_is_off() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        for text in [
+            r#"{"helper": false}"#,
+            r#"{"helper": "yes"}"#,
+            r#"{"helper": 1}"#,
+        ] {
+            off_file(&other, text);
+            let out = f.go_cwd(&other);
+            assert!(
+                !lines(&out).iter().any(|l| l.contains("the helper on")),
+                "{text}: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_helper_line_shows_in_an_approved_repo_with_a_ready_config() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&repo));
+        assert_eq!(ctx.matches(HELPER_LINE).count(), 1, "{ctx}");
+        // it follows the map line, which follows the guide
+        assert!(ctx.find(MAP_LINE).unwrap() < ctx.find(HELPER_LINE).unwrap());
+        assert!(ctx.find("# Anthology routing guide").unwrap() < ctx.find(MAP_LINE).unwrap());
+    }
+
+    const MESSAGES: &str = "/inference/anthropic/v1/messages";
+
+    /// The session's environment with the helper's Console at `server`.
+    fn console_env(f: &Fx, server: &TestServer) -> Env {
+        f.env()
+            .with(TEST_CONSOLE, &server.url("/inference/anthropic"))
+    }
+
+    /// The helper line as the session shows it: the line, a space and one sentence.
+    fn helper_block(ctx: &str) -> String {
+        let at = ctx.find(HELPER_LINE).expect("the helper line");
+        ctx[at..].lines().next().expect("a line").to_string()
+    }
+
+    #[test]
+    fn the_helper_line_carries_the_console_haiku_sentence() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let out = f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]);
+        assert_eq!(
+            helper_block(&context(&out)),
+            format!("{HELPER_LINE} Console claude-haiku-5-5 is reachable (p1).")
+        );
+        assert_eq!(server.requests().len(), 1);
+        // The sentence is on the helper line, not a note to the user.
+        assert!(
+            !lines(&out)
+                .iter()
+                .any(|l| l.contains("Console claude-haiku-5-5")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_session_inside_30_minutes_makes_no_call() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        let first = helper_block(&context(&f.go_d(&f.deps(), Some(&repo), &env, &[])));
+        let second = helper_block(&context(&f.go_d(&f.deps(), Some(&repo), &env, &[])));
+        assert_eq!(first, second);
+        assert_eq!(server.requests().len(), 1);
+        let cache = anthology_helper::config::helper_dir(&f.env()).join("session-check.json");
+        let mode = fs::metadata(&cache)
+            .expect("the cache file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!fs::read_to_string(&cache).unwrap().contains("canary-1"));
+    }
+
+    #[test]
+    fn an_unreachable_console_says_so_with_the_class_and_the_way_around() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(
+            MESSAGES,
+            Route::with_status(
+                401,
+                br#"{"type":"error","error":{"type":"authentication_error","message":"canary-1 refused"}}"#,
+            ),
+        );
+        let ctx = context(&f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]));
+        assert_eq!(
+            helper_block(&ctx),
+            format!(
+                "{HELPER_LINE} Console claude-haiku-5-5 is not reachable (p1: auth): send helper jobs to Go with `--role bulk`, Sonnet last."
+            )
+        );
+        assert!(
+            !ctx.contains("canary-1"),
+            "the key or a reply text reached the context"
+        );
+    }
+
+    #[test]
+    fn a_check_that_hangs_ends_at_the_limit_and_the_session_goes_on() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        // The error body trickles in for far longer than the limit.
+        let server = TestServer::http();
+        server.route(
+            MESSAGES,
+            Route::with_status(500, b"xx").slow(1, Duration::from_secs(20)),
+        );
+        let started = Instant::now();
+        let out = f.go_d(&f.deps(), Some(&repo), &console_env(&f, &server), &[]);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(8), "{took:?}");
+        assert!(took >= Duration::from_secs(3), "the limit is 4 s: {took:?}");
+        assert_eq!(
+            helper_block(&context(&out)),
+            format!("{HELPER_LINE} Console claude-haiku-5-5 was not checked (timeout).")
+        );
+        // The rest of the context is all there.
+        assert!(context(&out).contains("# Anthology routing guide"));
+    }
+
+    #[test]
+    fn no_sentence_and_no_call_when_the_helper_line_would_not_show() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        let quiet = |cwd: &Path| {
+            let ctx = context(&f.go_d(&f.deps(), Some(cwd), &env, &[]));
+            assert!(!ctx.contains("Console claude-haiku-5-5"), "{ctx}");
+            assert_eq!(server.requests().len(), 0, "a call was made");
+        };
+        let repo = approved_repo(&f);
+        // the switch is off, and the config is ready
+        ready_helper(&f);
+        quiet(&repo);
+        // the switch is on in a repo that is not approved
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        quiet(&other);
+        // the switch is on in an approved repo, and the key file is bad
+        off_file(&repo, r#"{"helper": true}"#);
+        let key = f.c.mem.home.join(".config/anthology-helper/opencode.env");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        quiet(&repo);
+        // and with the guide off
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        off_file(&repo, r#"{"helper": true, "routing_guide": false}"#);
+        quiet(&repo);
+    }
+
+    #[test]
+    fn a_late_session_keeps_the_line_and_skips_the_check() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        // 4 s of check no longer fits in the 50 s deadline.
+        let late = || session_start::DEADLINE - 3.0;
+        let mut d = f.deps();
+        d.elapsed = Some(&late);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert_eq!(helper_block(&ctx), HELPER_LINE);
+        assert_eq!(server.requests().len(), 0, "no call this late");
+        // Just inside the room left, the check runs.
+        let early = || session_start::DEADLINE - 5.0;
+        d.elapsed = Some(&early);
+        let ctx = context(&f.go_d(&d, Some(&repo), &console_env(&f, &server), &[]));
+        assert!(helper_block(&ctx).ends_with("is reachable (p1)."), "{ctx}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn an_embedded_session_and_a_subagent_make_no_call() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let server = TestServer::http();
+        server.route(MESSAGES, Route::ok(b"{}"));
+        let env = console_env(&f, &server);
+        // A host that runs Claude Code for a program: no guide, so no line and no check.
+        let embedded = env
+            .clone()
+            .with("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+            .with("CLAUDE_CODE_SESSION_ATTENDED", "0");
+        let out = f.go_d(&f.deps(), Some(&repo), &embedded, &[]);
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        // A SessionStart inside a subagent (after its compact) gets the memory index only.
+        let out = f.go_d(
+            &f.deps(),
+            Some(&repo),
+            &env,
+            &[("source", "compact"), ("agent_id", "a0b1c2d3e4f5a6b7c")],
+        );
+        assert!(
+            !context(&out).contains("Console claude-haiku-5-5"),
+            "{out:?}"
+        );
+        assert_eq!(server.requests().len(), 0);
+    }
+
+    const OPTION_ENV: &str = "CLAUDE_PLUGIN_OPTION_CONSOLE_PROVIDER_IDS";
+
+    fn helper_ids(f: &Fx) -> Vec<String> {
+        anthology_helper::config::load(&f.env())
+            .expect("load")
+            .expect("a config")
+            .connections
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    fn option_notes(out: &Value) -> Vec<String> {
+        lines(out)
+            .into_iter()
+            .filter(|l| l.contains("console_provider_ids"))
+            .collect()
+    }
+
+    #[test]
+    fn the_plugin_option_ids_are_synced_into_the_helper_config_at_session_start() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let env = f.env().with(OPTION_ENV, "opt-1, opt-2");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        assert_eq!(helper_ids(&f), ["opt-1", "opt-2"]);
+        assert!(option_notes(&out).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_bad_plugin_option_id_is_one_note_and_no_sync() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let before = fs::read(anthology_helper::config::config_path(&f.env())).unwrap();
+        let env = f.env().with(OPTION_ENV, "opt-1,has space");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        let notes = option_notes(&out);
+        assert_eq!(notes.len(), 1, "{out:?}");
+        assert!(notes[0].contains("has space"), "{notes:?}");
+        assert!(notes[0].contains("plugin settings"), "{notes:?}");
+        assert!(notes[0].contains("Configure options"), "{notes:?}");
+        assert_eq!(
+            fs::read(anthology_helper::config::config_path(&f.env())).unwrap(),
+            before
+        );
+        assert_eq!(helper_ids(&f), ["p1"]);
+    }
+
+    #[test]
+    fn a_busy_helper_config_is_a_short_skip_and_never_holds_session_start() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let held = anthology_helper::config::lock(&f.env())
+            .expect("lock")
+            .expect("a lock file");
+        let start = std::time::Instant::now();
+        let env = f.env().with(OPTION_ENV, "opt-1,opt-2");
+        let out = f.go_d(&f.deps(), None, &env, &[]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let said = lines(&out).join("\n");
+        assert!(said.contains("another helper command"), "{said}");
+        assert!(!said.contains("Configure options"), "{said}");
+        assert_eq!(helper_ids(&f), ["p1"]);
+        drop(held);
+    }
+
+    #[test]
+    fn a_config_problem_is_not_blamed_on_the_plugin_option() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        write(
+            &anthology_helper::config::config_path(&f.env()),
+            "{ not json",
+            Some(0o600),
+        );
+        let env = f.env().with(OPTION_ENV, "opt-1");
+        let said = lines(&f.go_d(&f.deps(), None, &env, &[])).join("\n");
+        assert!(said.contains("config.json"), "{said}");
+        assert!(!said.contains("Configure options"), "{said}");
+    }
+
+    #[test]
+    fn without_the_plugin_option_session_start_touches_no_helper_file() {
+        let f = Fx::new();
+        f.mark_setup(None);
+        let out = f.go();
+        assert!(option_notes(&out).is_empty());
+        assert!(
+            !anthology_helper::config::helper_dir(&f.env()).exists(),
+            "a helper folder appeared"
+        );
+        ready_helper(&f);
+        let path = anthology_helper::config::config_path(&f.env());
+        let before = fs::read(&path).unwrap();
+        f.go();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(
+            !anthology_helper::config::helper_dir(&f.env())
+                .join("plugin-ids.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn session_start_with_the_option_rewrites_nothing_the_second_time_and_spares_the_settings() {
+        use std::os::unix::fs::MetadataExt;
+        let f = Fx::new();
+        f.mark_setup(None);
+        ready_helper(&f);
+        let settings = f.config().join("settings.json");
+        write(&settings, "{\"pluginConfigs\": {}}\n", None);
+        let env = f.env().with(OPTION_ENV, "opt-1,opt-2");
+        f.go_d(&f.deps(), None, &env, &[]);
+        let path = anthology_helper::config::config_path(&f.env());
+        let first = fs::metadata(&path).unwrap();
+        f.go_d(&f.deps(), None, &env, &[]);
+        let second = fs::metadata(&path).unwrap();
+        assert_eq!(
+            (first.ino(), first.mtime_nsec()),
+            (second.ino(), second.mtime_nsec())
+        );
+        assert_eq!(
+            fs::read_to_string(&settings).unwrap(),
+            "{\"pluginConfigs\": {}}\n"
+        );
+    }
+
+    #[test]
+    fn no_line_without_a_config_or_with_a_bad_key_file() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        // A bad config or key adds no line and no system message about the helper or the key: it
+        // is silent. (This fixture shows one unrelated note, the memory directory, once.)
+        let silent = || {
+            let out = f.go_cwd(&repo);
+            assert!(!context(&out).contains(HELPER_LINE));
+            let said = lines(&out).join("\n").to_lowercase();
+            assert!(!said.contains("helper") && !said.contains("key"), "{said}");
+        };
+        // no config at all
+        silent();
+        ready_helper(&f);
+        assert!(context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+        let key = f.c.mem.home.join(".config/anthology-helper/opencode.env");
+        // a key file that others can read
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        silent();
+        // a key file without the variable
+        write(&key, "OTHER_VAR=canary-1\n", Some(0o600));
+        silent();
+        // no key file
+        fs::remove_file(&key).unwrap();
+        silent();
+    }
+
+    #[test]
+    fn no_line_in_an_unapproved_repo() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let other =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        off_file(&other, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&other));
+        assert!(!ctx.contains(HELPER_LINE), "{ctx}");
+        // and an approved repo whose file does not turn it on gets none either
+        let repo = approved_repo(&f);
+        assert!(!context(&f.go_cwd(&repo)).contains(HELPER_LINE));
+    }
+
+    #[test]
+    fn no_line_when_the_guide_is_off() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true, "routing_guide": false}"#);
+        ready_helper(&f);
+        let ctx = context(&f.go_cwd(&repo));
+        assert!(ctx.contains(FLOOR_HEAD), "{ctx}");
+        assert!(!ctx.contains(HELPER_LINE), "{ctx}");
+    }
+
+    #[test]
+    fn the_helper_line_keeps_the_9000_budget() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo = approved_repo(&f);
+        off_file(&repo, r#"{"helper": true}"#);
+        ready_helper(&f);
+        let long = "x".repeat(300);
+        for i in 0..20 {
+            agent(
+                &repo,
+                &format!("a{i:02}.md"),
+                &format!("agent-{i:02}"),
+                &long,
+            );
+        }
+        let big: String = (0..400)
+            .map(|i| format!("- note line {i:04} with some padding text here\n"))
+            .collect();
+        let text = format!("## Personal memory (x)\n\n{big}");
+        let mem = move |_: &Path, _: &Env| Ok((text.clone(), Vec::new()));
+        let mut d = f.deps();
+        d.memory_run = &mem;
+        let ctx = context(&f.go_d(&d, Some(&repo), &f.env(), &[]));
+        assert!(ctx.chars().count() <= 9000, "{}", ctx.chars().count());
+        assert!(ctx.contains(HELPER_LINE));
+        assert_eq!(entries(&ctx).len(), 12);
+        assert!(ctx.find(HELPER_LINE).unwrap() < ctx.find("## Personal memory").unwrap());
+        assert!(ctx.contains("anthology-mem search"));
     }
 
     #[test]
@@ -4578,6 +5149,30 @@ mod host_mode {
     }
 
     #[test]
+    fn an_sdk_host_gets_no_helper_line() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        write(
+            &repo.join(".claude/anthology.json"),
+            r#"{"helper": true}"#,
+            None,
+        );
+        ready_helper(&f);
+        // an attended session shows the line, so the empty context below is the host's doing
+        assert!(context(&f.go_d(&f.deps(), Some(&repo), &f.env(), &[])).contains(HELPER_LINE));
+        let env = sdk(&f);
+        let out = f.go_d(&f.deps(), Some(&repo), &env, &[]);
+        assert_eq!(context(&out), "", "{out:?}");
+    }
+
+    #[test]
     fn host_mode_full_restores_the_guide() {
         let f = Fx::new();
         f.mark_setup(None);
@@ -5448,5 +6043,92 @@ mod real_shim {
                 "anthology: the guardrails self-test did NOT block a known-bad command (exit 0); the guardrails may be OFF"
             )
         );
+    }
+}
+
+/// The owner inbox at session start: the lead is told of answers it has not seen, once, and of
+/// the items still open, in an approved repo only.
+mod inbox_test {
+    use super::*;
+    use anthology_runtime::inbox::item::Kind;
+    use anthology_runtime::inbox::store::{Inbox, NewItem, Pick, Reply};
+
+    const T0: i64 = 1_796_637_600;
+    const ANSWER: &str = "Owner answered inbox item 1 (task \"Merge it\"): done";
+    const OPEN: &str = "Inbox: 1 open item(s) need the owner";
+
+    fn task(title: &str) -> NewItem {
+        NewItem {
+            kind: Kind::Task,
+            title: title.into(),
+            ..NewItem::default()
+        }
+    }
+
+    /// An inbox with item 1 answered and item 2 open.
+    fn filled(repo: &Path) -> Inbox {
+        let inbox = Inbox::at(repo);
+        inbox.add(&task("Merge it"), T0).unwrap();
+        inbox.add(&task("Wait for it"), T0).unwrap();
+        let done = Reply {
+            pick: Pick::Done(true),
+            note: None,
+        };
+        inbox.answer(1, &done, T0).unwrap();
+        inbox
+    }
+
+    #[test]
+    fn an_approved_repo_gets_the_answer_once_and_the_open_count_each_time() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        filled(&repo);
+        let first = context(&f.go_cwd(&repo));
+        assert_eq!(first.matches(ANSWER).count(), 1, "{first}");
+        assert_eq!(first.matches(OPEN).count(), 1, "{first}");
+        assert!(first.find(ANSWER).unwrap() < first.find(OPEN).unwrap());
+        let second = context(&f.go_cwd(&repo));
+        assert!(!second.contains("Owner answered"), "{second}");
+        assert_eq!(second.matches(OPEN).count(), 1, "{second}");
+    }
+
+    #[test]
+    fn a_repo_that_is_not_approved_gets_nothing_and_its_answers_stay_unseen() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("other", Some("https://example.invalid/acme/other.git"));
+        let inbox = filled(&repo);
+        let ctx = context(&f.go_cwd(&repo));
+        assert!(
+            !ctx.contains("Owner answered") && !ctx.contains("Inbox:"),
+            "{ctx}"
+        );
+        assert!(!inbox.list().items[0].item.seen);
+    }
+
+    #[test]
+    fn an_approved_repo_with_no_inbox_adds_no_line() {
+        if !needs_git() {
+            return;
+        }
+        let f = Fx::new();
+        f.mark_setup(None);
+        let repo =
+            f.c.mem
+                .make_repo("app", Some("https://example.invalid/acme/app.git"));
+        anthology_memory::approve::approve(&repo, &f.env(), &RealGit).expect("approve");
+        assert!(!context(&f.go_cwd(&repo)).contains("Inbox:"));
     }
 }

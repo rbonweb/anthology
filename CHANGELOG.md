@@ -10,6 +10,52 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.10] - 2026-12-07
+
+- Fix: `anthology board github apply` prints a `gh pr create` hint whose `--base` is the repo's default branch (read with `gh repo view --json defaultBranchRef`), not the branch you ran it on. It falls back to that branch, with a warning, only when `gh` cannot read the default.
+- Fix: `anthology board github apply` builds the commit subject and the PR title from the kinds of file it wrote: `chore: add the Anthology board label list` when only the labels file is new, then `... labels and templates`, then `... labels, templates and workflows`. Changes the shipped binary.
+
+### [0.6.9] - 2026-12-07
+
+- Change: the large-builds skill says to check each dispatch for helper-eligible Haiku-tier work first, keeps docs-writer, scout and ops at Haiku, and keeps live-host, cloud and SSH tests with Sonnet.
+- Add: GitHub labels, a pull request template and question, request and bug issue templates for tracking work on GitHub.
+- Add: four opt-in GitHub workflows for the board, with the scripts they run, in `plugins/anthology/board/github/`: `labels.yml` (adds or removes `needs:server-command` from the PR's "Deployment steps" section), `server-command.yml` (opens a "Run after merge" issue when such a PR merges), `release.yml` (comments "Released in `<tag>`" and removes `release:next-batch`) and `reminders.yml` (a daily comment on `needs:owner-*` and `needs:server-command` items older than 3 days; it never closes or relabels anything). The PR title, body and branch name reach the scripts only through `env:`.
+- Docs: the board skill and `docs/board.md` name the GitHub labels in their final no-space form (`needs:owner-decision`, `state:in-progress`), add the labeling habits, and describe the optional Projects v2 board.
+- Add: `anthology board github preview|apply` installs the Anthology board labels, the pull request and issue templates and, only when you pick them with `--workflow`, the board workflows into a GitHub repo. `preview` changes nothing. `apply` creates the missing labels with `gh label create` (an existing label is never touched), then commits the files on a new `chore/anthology-board` branch and prints the `git push` and `gh pr create` commands. It never writes on your current branch and never pushes. See `docs/board-github.md`.
+- Add: `anthology inbox add|list|answer|close|seen|hook`, an owner inbox of plain Markdown files in `<repo>/.anthology/inbox/` (git-ignored, local). It holds questions, to-dos and blockers until the owner answers. The lead hears each new answer once, at session start and at each prompt, and sees how many items are still open at session start. This changes the shipped `anthology` binary and the mods module. See `docs/inbox.md`.
+
+### [0.6.8] - 2026-12-06
+
+- Remove: one task tracker from the board skill and `docs/board.md`, because Anthology no longer supports it. The rules for GitHub Issues, Linear, Jira and the plain-file board stay as they were.
+- Add: a GitHub Issues section to the board skill and `docs/board.md`. It names the labels the lead uses for owner questions, states and releases, and the rule that a PR with server steps gets `needs: server-command`. The `anthology board github` command that sets up these labels is planned and not available yet.
+- Add: the `large-builds` skill asks the owner in customer terms, with two outcomes, a recommendation and the cost if wrong, and no code or file names. Technical reasoning goes in the ledger.
+- Update: ATL moves to upstream rtk 1.3.0 (ATL 1.3.0-anthology.1). The rewrite now handles lowercase env assignments such as `foo=bar git status` and quoted values, and adds filters for `terraform`, `tofu` (OpenTofu), `ansible-playbook` and `nix`. ATL still never widens permissions: a rewrite of one of these lines is made only when `anthology perm classify` proves it read-only or one of your own allow rules covers it, and your deny and ask rules hold behind an env assignment. Upstream's new local history database migration runs on first use, and the hook protocol and exit codes are unchanged.
+- Update: the vendored `caveman` knowledge moves from v4.1.0 to v5.1.0. The skill text is unchanged; the shipped `NOTICE` gains the upstream line for the trim-2 engine's third-party code. Agent startup size does not change.
+
+### [0.6.7] - 2026-12-06
+
+- Fix: Anthology's agents no longer load whole skills at start. With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`, a Haiku agent such as `docs-writer` (which compacts against a 100K window, so at 40K tokens) used to fill its context before it began and compact again within three turns. The `implementer`, `debugger`, `architect` and `specialist` now load `test-driven-development`, `verification-before-completion`, `systematic-debugging` and `writing-plans` with the Skill tool when the job reaches them, instead of preloading them in frontmatter (a preload is loaded at start and again after every compaction). The `docs-writer` reads the humanizer only right before it commits, lines 1 to 170 first, and reads one UX skill first instead of three. The startup budgets drop: architect 45519 to 33865, implementer 43356 to 30176, debugger 42257 to 32834, specialist 32619 to 16510.
+- Fix: the Haiku agents `docs-writer`, `ops` and `scout` compact against a 200K window (`autoCompactWindow: 200000`, was 100K). With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50` they now compact at about 90K tokens instead of 40K, so `docs-writer` no longer runs out of room after a few turns and stops with "context full". The window stays under the 100K prompt size where Haiku's price rises five times.
+
+### [0.6.6] - 2026-12-06
+
+- Add: the internal `anthology-helper` library, the building blocks for the helper engine (config, pairing rule, key folder checks, scope checks, local stores and the tool filter). The `anthology helper` commands below are built on it.
+- Add: `anthology helper run`, the helper engine's job runner. It is opt-in: a repo turns it on with `"helper": true` in `.claude/anthology.json`, and it needs a helper config and key file, which the helper step of `/anthology:setup` creates. The worker runs headless Claude Code on your machine, on your enabled OpenCode Console connections in failover order or on an OpenCode Go plan. Only test commands run in Docker. A quota or credit error moves the job to the next connection, and a read job's answer is written to the `out` path in the result.
+- Add: when the helper line shows, session start checks whether the `default` role's model can be reached on Console and adds one sentence to the line. There are three outcomes. Reachable. Not reachable, only for a refusal that your key or account caused (`auth`, `access`, `credit` or `quota`), with the way around (`--role bulk`, Sonnet last). Not checked, for no reply (`network`), the hard 4-second limit (`timeout`) or any other reply (`reply <code>`), with no advice. It makes one tiny call per enabled Console connection in order, stops at the first that answers, and keeps the result in `<ah>/helper/session-check.json` for 30 minutes (2 minutes when it was not checked). A change of connections, model or key makes the next session ask again, and `connections check` and `setup apply` delete the file. Nothing is sent when the line does not show.
+- Add: the `helper` switch in `.claude/anthology.json`, which lets Anthology hand some work to a model on your own provider account. It counts only in an approved repo.
+- Add: `anthology helper run|connections|setup|report`, the commands that run helper jobs, check provider connections, preview and apply the helper setup, and report on helper use.
+- Add: a helper step in `/anthology:setup`. It shows the key file, connections, roles and quota choice, checks them with `--check`, and applies only after one confirmation. It never reads or prints a key value, and it is skipped when the installed anthology-guardrails is 0.2.24 or older.
+- Add: `/anthology:setup remove` now also deletes the helper's data folder (`helper_data` in the preview and the result). Your key file is never touched.
+- Add: a session-start line that says when the helper is on.
+- Add: a docs page for the helper engine.
+- Change: the `anthology:board` skill now matches Kanbanica 0.14.0. The lead checks who wrote a comment with the `isMe`, `isOwner` and `sameOwner` flags in `get_task` (an owner answer needs `isOwner`), and uses the native tools for epics (`epicId`), tags, custom fields, card templates, PR and card links (`add_external_link`, `link_tasks`, `mark_duplicate`), `start_work` and `stop_work`, and the duplicate search (`list_tasks`) instead of the old fallbacks.
+- Add: the plugin option `console_provider_ids`, the helper's Console provider ids separated by commas, in failover order. Set it in Claude Code's plugin settings: `/plugin`, the Installed tab, Anthology, Configure options (or `/plugin configure anthology@anthology`). The field is optional, but Claude Code's docs say a plugin's options are asked for when the plugin is enabled, so you may see the dialog once after the update; leave the field empty to skip it. When it is set, it is the source of the helper's connection ids and their order: the session-start hook checks each id and copies the list into the helper's own `config.json`, and a bad id gives one note and no change. When it is empty, the connections in the helper's config work as before. A change takes effect at the next session start. The helper only reads the value and never writes Claude Code's `settings.json`.
+- Add: while the option holds ids, `anthology helper connections add`, `remove`, `move` and `discover --add`, and `helper setup --connection`, refuse and point to the plugin settings. `list`, `enable`, `disable` and `check` still work. `helper setup preview` shows the ids and where they came from (`connections_source`), and the `/anthology:setup` helper step asks you to set the option instead of typing ids in the chat.
+- Fix: `helper setup apply --check` no longer holds the helper's config lock while it makes its check calls, and session start waits at most two seconds for that lock, so a slow check cannot hold up a new session.
+- Add: seven engineering skills vendored from agent-skills by Addy Osmani (MIT): `security-and-hardening`, `code-review-and-quality`, `performance-optimization`, `documentation-and-adrs`, `api-and-interface-design`, `observability-and-instrumentation` and `shipping-and-launch`. Each folder carries the upstream license and an `ATTRIBUTION.md` with the source and pinned commit.
+- Add: the reviewer, architect, implementer, debugger and docs-writer read the matching skill on a conditional Startup line, only when the job calls for it. The startup budgets of the architect, implementer, debugger and reviewer grow by the largest skill they may read.
+- Add: one trigger eval per skill (`evals/trigger-<skill>/`) that checks the agent reads the skill for a matching job and leaves an unrelated skill alone.
+
 ### [0.6.5] - 2026-12-05
 
 - Fix: `/anthology:skills attach` stops with exit 3 when two copies of the pack are installed at the same scope and project. It names the copies and gives the `claude plugin uninstall` command for the one you do not want. It removes neither copy. A failed `claude plugin list` after an install is reported as a check that could not run, and the install is removed. A copy that differs is no longer offered a confirm note, because confirming again does not help.
@@ -827,6 +873,22 @@ a new version section.
 ## anthology-guardrails
 
 ### [Unreleased]
+
+### [0.2.28] - 2026-12-07
+
+- Fix: the plugin now pins `anthology-bin` 0.2.22, which carries the `anthology board github apply` fixes (the `gh pr create` hint uses the repo's default branch as `--base`, and the commit subject and PR title name the files it wrote). Which commands the guardrails refuse does not change.
+
+### [0.2.27] - 2026-12-07
+
+- Fix: the "too complex to check safely" (G0) refusal now tells the agent to write a long inline script to a file and run the file, so it stops retrying the same script inline. Which commands are refused does not change. This changes the shipped binary.
+
+### [0.2.26] - 2026-12-06
+
+- The guardrails plugin now pins anthology-bin 0.2.20; no change to the guard's behavior.
+
+### [0.2.25] - 2026-12-06
+
+- Add: the guard refuses any read of ~/.config/anthology-helper/, where the helper's OpenCode key lives (rule G7).
 
 ### [0.2.24] - 2026-12-05
 

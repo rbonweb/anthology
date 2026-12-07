@@ -22,13 +22,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use anthology_pycompat::json::Value;
 use anthology_pycompat::str as pystr;
 use anthology_pycompat::{fnmatch, path as pypath, quote};
 use anthology_shell::{Limits, expand_with, normalize_with};
 
-use crate::data::{PREFIX_VARIANTS, PROFILE_ROOTS};
+use crate::data::{KEY_ROOTS, PREFIX_VARIANTS, PROFILE_ROOTS};
 use crate::rules::{Limit, any_of, either};
 
 /// `_MAX_WALK_DEPTH`: nested dict/list values read in a tool input.
@@ -101,6 +102,8 @@ pub(crate) struct Paths<'a> {
     pub(crate) home: &'a str,
     limits: &'a Limits,
     profile: Vec<(Vec<String>, bool)>,
+    /// The helper key folder (G7): [`KEY_ROOTS`], each component matched whole.
+    key: Vec<(Vec<String>, bool)>,
     memory: Vec<(Vec<String>, bool)>,
     /// `[c for c in _normalize(home, home, None).split("/") if c] if home else []`.
     home_comps: Result<Vec<String>, Limit>,
@@ -112,6 +115,20 @@ pub(crate) struct Paths<'a> {
     /// Strict, under a relative or empty home: [`STANDIN_HOME`] joined with the home, and its
     /// components (`home_comps` for it).
     standin: Option<(String, Result<Vec<String>, Limit>)>,
+    /// The code texts last scanned for candidates, and what the scan found: G3 and G7 read the
+    /// same code one after the other, and the scan is most of the cost of a large script.
+    code_scan: RefCell<Option<CodeScan>>,
+    /// Test only: how many times a set of code texts was scanned for candidates.
+    #[cfg(test)]
+    pub(crate) candidate_scans: Cell<usize>,
+}
+
+/// The candidates of a set of code texts: the set, and whether a text was too large to scan.
+#[derive(Clone)]
+struct CodeScan {
+    texts: Vec<String>,
+    candidates: Rc<HashSet<String>>,
+    limited: bool,
 }
 
 impl<'a> Paths<'a> {
@@ -123,6 +140,14 @@ impl<'a> Paths<'a> {
             .map(|root| {
                 let comps = pystr::lower(root).split('/').map(str::to_string).collect();
                 (comps, root.starts_with(".config/"))
+            })
+            .collect();
+        // the same shape as `profile`, never a prefix: `anthology-helperx` is another folder
+        let key = KEY_ROOTS
+            .iter()
+            .map(|root| {
+                let comps = pystr::lower(root).split('/').map(str::to_string).collect();
+                (comps, false)
             })
             .collect();
         let comps_of = |home: &str| {
@@ -157,12 +182,16 @@ impl<'a> Paths<'a> {
             home,
             limits,
             profile,
+            key,
             memory,
             home_comps,
             globs: RefCell::new(HashMap::new()),
             strict,
             capped: Cell::new(false),
             standin,
+            code_scan: RefCell::new(None),
+            #[cfg(test)]
+            candidate_scans: Cell::new(0),
         }
     }
 
@@ -367,6 +396,7 @@ impl<'a> Paths<'a> {
                 || self
                     .profile
                     .iter()
+                    .chain(&self.key)
                     .chain(&self.memory)
                     .any(|(sequence, prefix)| {
                         let last = sequence.len() - 1;
@@ -406,6 +436,7 @@ impl<'a> Paths<'a> {
         let mut needles: Vec<String> = self
             .profile
             .iter()
+            .chain(&self.key)
             .chain(&self.memory)
             .flat_map(|(sequence, _)| sequence.iter().map(|c| pystr::lower(c)))
             .collect();
@@ -475,19 +506,40 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         anywhere: bool,
     ) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.profile, anywhere)
+    }
+
+    /// G7's `_is_profile_path`: whether `candidate` names the helper key folder or something
+    /// under it. Read the way a profile path is, minus the channel suffixes.
+    pub(crate) fn is_key_path(&self, candidate: &str, cwd: Option<&str>) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.key, false)
+    }
+
+    /// [`Paths::is_key_path`] for a word found in code (`anywhere`, as G3 reads code).
+    fn is_key_path_in_code(&self, candidate: &str, cwd: Option<&str>) -> Result<bool, Limit> {
+        self.is_home_sequence_path(candidate, cwd, &self.key, true)
+    }
+
+    /// `_is_profile_path(candidate, home, cwd, anywhere)` for any home-relative `sequences`.
+    fn is_home_sequence_path(
+        &self,
+        candidate: &str,
+        cwd: Option<&str>,
+        sequences: &[(Vec<String>, bool)],
+        anywhere: bool,
+    ) -> Result<bool, Limit> {
         let Ok(home_comps) = &self.home_comps else {
             return Err(Limit);
         };
-        if self.skip_long(candidate, cwd, &self.profile) {
+        if self.skip_long(candidate, cwd, sequences) {
             return Ok(false);
         }
         let hit = any_of(bases(cwd), |base| {
             let path = self.normalize(candidate, base)?;
-            Ok(!path.is_empty()
-                && self.contains_sequence(&path, &self.profile, home_comps, anywhere))
+            Ok(!path.is_empty() && self.contains_sequence(&path, sequences, home_comps, anywhere))
         });
         either(hit, || {
-            self.standin_hit(candidate, cwd, &self.profile, true, anywhere)
+            self.standin_hit(candidate, cwd, sequences, true, anywhere)
         })
     }
 
@@ -530,7 +582,10 @@ impl<'a> Paths<'a> {
             if !self.strict && pystr::char_len(word) > MAX_PATH_STRING {
                 return Ok(false);
             }
-            any_of(path_candidates(word), |piece| {
+            any_of(path_candidates(word, self.strict), |piece| {
+                // strict: the shell expands a brace group first, so each alternative is also
+                // read after an `@`, a glued option or a comma (`curl -d {@FILE,x}`)
+                let read_alternatives = self.strict && piece.contains('{');
                 let candidates = if !piece.contains('{') {
                     vec![piece]
                 } else if self.strict {
@@ -550,7 +605,15 @@ impl<'a> Paths<'a> {
                 } else {
                     expand_braces(&piece)
                 };
-                any_of(&candidates, |c| predicate(self, c.as_str(), cwd))
+                any_of(&candidates, |c| {
+                    if read_alternatives {
+                        any_of(path_candidates(c, true), |p| {
+                            predicate(self, p.as_str(), cwd)
+                        })
+                    } else {
+                        predicate(self, c.as_str(), cwd)
+                    }
+                })
             })
         })
     }
@@ -586,6 +649,79 @@ impl<'a> Paths<'a> {
         cwd: Option<&str>,
         cap_blocks: bool,
     ) -> Result<bool, Limit> {
+        self.code_hits(
+            texts,
+            cwd,
+            cap_blocks,
+            |_| true,
+            may_name_profile,
+            |p, c, cwd| p.is_profile_path(c, cwd, true),
+        )
+    }
+
+    /// G7's `_code_hits_profile`: the helper key folder spelled inside any of the code texts.
+    /// `cap_blocks` is as in [`Paths::code_hits_profile`].
+    pub(crate) fn code_hits_key<S: AsRef<str>>(
+        &self,
+        texts: &[S],
+        cwd: Option<&str>,
+        cap_blocks: bool,
+    ) -> Result<bool, Limit> {
+        self.code_hits(
+            texts,
+            cwd,
+            cap_blocks,
+            text_may_name_key,
+            may_name_key,
+            |p, c, cwd| p.is_key_path_in_code(c, cwd),
+        )
+    }
+
+    /// The words of `texts` that `may_name` lets through, read with `predicate`. `text_may_name`
+    /// tests a whole text first: it must be true whenever any word of that text passes
+    /// `may_name`. Every word is a part of its text, so a text that fails it holds no word to
+    /// test.
+    fn code_hits<S: AsRef<str>>(
+        &self,
+        texts: &[S],
+        cwd: Option<&str>,
+        cap_blocks: bool,
+        text_may_name: fn(&str) -> bool,
+        may_name: fn(&str) -> bool,
+        predicate: impl Fn(&Paths<'_>, &str, Option<&str>) -> Result<bool, Limit>,
+    ) -> Result<bool, Limit> {
+        let CodeScan {
+            candidates,
+            limited,
+            ..
+        } = self.scan_code(texts);
+        let hit = if texts.iter().any(|t| text_may_name(t.as_ref())) {
+            let words: Vec<&String> = candidates.iter().filter(|c| may_name(c)).collect();
+            self.words_hit_with(&words, cwd, cap_blocks, predicate)
+        } else {
+            Ok(false)
+        };
+        if limited {
+            either(Err(Limit), || hit)
+        } else {
+            hit
+        }
+    }
+
+    /// The candidates of `texts` ([`Paths::code_candidates`] over each). G3 and G7 read the same
+    /// code one after the other, so the last scan is kept and handed back for the same texts.
+    fn scan_code<S: AsRef<str>>(&self, texts: &[S]) -> CodeScan {
+        if let Some(scan) = &*self.code_scan.borrow()
+            && scan
+                .texts
+                .iter()
+                .map(String::as_str)
+                .eq(texts.iter().map(AsRef::as_ref))
+        {
+            return scan.clone();
+        }
+        #[cfg(test)]
+        self.candidate_scans.set(self.candidate_scans.get() + 1);
         let mut candidates = HashSet::new();
         let mut limited = false;
         for text in texts {
@@ -596,15 +732,13 @@ impl<'a> Paths<'a> {
                 limited = true;
             }
         }
-        let words: Vec<&String> = candidates.iter().filter(|c| may_name_profile(c)).collect();
-        let hit = self.words_hit_with(&words, cwd, cap_blocks, |p, c, cwd| {
-            p.is_profile_path(c, cwd, true)
-        });
-        if limited {
-            either(Err(Limit), || hit)
-        } else {
-            hit
-        }
+        let scan = CodeScan {
+            texts: texts.iter().map(|t| t.as_ref().to_string()).collect(),
+            candidates: Rc::new(candidates),
+            limited,
+        };
+        *self.code_scan.borrow_mut() = Some(scan.clone());
+        scan
     }
 }
 
@@ -659,13 +793,104 @@ fn is_home_dir(comps: &[&str], home_comps: &[String]) -> bool {
         || comps == ["root"]
 }
 
+/// How many times [`hidden_paths`] reads what the last round found: `-d@X`, `type=bind,source=@X`
+/// and `--mount=type=bind,source=@X` each need up to three.
+const HIDDEN_ROUNDS: usize = 3;
+
+/// What a word part can hide a path behind, each a piece of `part` ([`hidden_paths`]): the text
+/// after a leading `<` (`curl -F 'f=<FILE'`), after its first `@` (`curl -d @FILE`,
+/// `--data-urlencode n@FILE`), after a glued short option (`grep -fFILE`), and from the first
+/// `@`, `/`, `~` or `$` of a bundle of short flags (`tar -xzfFILE`); and each comma-separated
+/// piece with the value of its own `key=value` (`--mount type=bind,source=DIR`). Quotes at
+/// the ends of a piece are dropped (`f=@"FILE"`): the program reads the value without them.
+fn peel(part: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    if let Some(rest) = part.strip_prefix('<') {
+        found.push(rest);
+    }
+    if let Some((_, rest)) = part.split_once('@') {
+        found.push(rest);
+    }
+    let mut chars = part.chars();
+    if chars.next() == Some('-') && chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        found.push(chars.as_str());
+        if let Some(at) = part.find(['@', '/', '~', '$']) {
+            found.push(&part[at..]);
+        }
+    }
+    if part.contains(',') {
+        for piece in commas_outside_braces(part) {
+            found.push(piece);
+            if let Some((_, value)) = piece.split_once('=') {
+                found.push(value);
+            }
+        }
+    }
+    for piece in &mut found {
+        *piece = piece.trim_matches(['"', '\'']);
+    }
+    found
+}
+
+/// `part` cut at the commas that are not inside a `{...}` group: the shell expands a group
+/// first (`a/{b,.config/chromium}/c` is two paths, not a comma list). A brace left open is not
+/// a group, so every comma of such a part cuts it.
+fn commas_outside_braces(part: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, c) in part.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                pieces.push(&part[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return part.split(',').collect();
+    }
+    pieces.push(&part[start..]);
+    pieces
+}
+
+/// Adds to `parts` what [`peel`] finds in them, and in what it found, for [`HIDDEN_ROUNDS`]
+/// rounds. Every find is a piece of a part, so a word with no `/` and no name of a protected
+/// folder has none ([`may_name_key`] and [`text_may_name_key`] can still skip it).
+fn hidden_paths(parts: &mut Vec<&str>) {
+    let mut seen: HashSet<&str> = parts.iter().copied().collect();
+    let mut round: Vec<&str> = parts.clone();
+    for _ in 0..HIDDEN_ROUNDS {
+        let mut found = Vec::new();
+        for part in round {
+            for piece in peel(part) {
+                if seen.insert(piece) {
+                    found.push(piece);
+                }
+            }
+        }
+        parts.extend(&found);
+        round = found;
+    }
+}
+
 /// `_path_candidates(token)`: the token, the part after its first `=`, the decoded form of a
 /// percent-encoded `file:` URL among those, and each `:`-separated piece; empty ones dropped.
-pub(crate) fn path_candidates(token: &str) -> Vec<String> {
-    let mut parts = vec![token.to_string()];
+/// `strict` (production, D-8 "Rust stricter") also reads what [`hidden_paths`] finds in the
+/// token and its part after `=` (after a leading `@`, a glued short option, a comma) as
+/// parts of their own, so they are decoded and split on `:` too. Python reads none of those.
+pub(crate) fn path_candidates(token: &str, strict: bool) -> Vec<String> {
+    let mut parts = vec![token];
     if let Some((_, after)) = token.split_once('=') {
-        parts.push(after.to_string());
+        parts.push(after);
     }
+    if strict {
+        hidden_paths(&mut parts);
+    }
+    let mut parts: Vec<String> = parts.into_iter().map(str::to_string).collect();
     let decoded: Vec<String> = parts
         .iter()
         .filter(|p| search(&ENCODED_FILE_URL, p))
@@ -792,6 +1017,52 @@ fn may_name_profile(candidate: &str) -> bool {
         && search(&CODE_ROOT_HINT, candidate)
 }
 
+/// [`may_name_profile`] for the key folder: a separator (or an encoded `%2F`) and the folder's
+/// name, a glob or brace group (`{anthology-,x}helper`), or a `$` or `~` that splices in a home. G3's root hint (`config`, `chrom`) is
+/// not used: a relative word such as `anthology-helper/k.env` has no `config` in it.
+fn may_name_key(candidate: &str) -> bool {
+    let lowered = pystr::lower(candidate);
+    (candidate.contains(['/', '\\']) || lowered.contains("%2f"))
+        && (candidate.contains(KEY_SPLICE) || names_key(&lowered))
+}
+
+/// Characters that make a word read as a pattern or splice in a home: a glob, a brace group, `$`
+/// or `~`. A word with one can name the key folder without spelling it.
+const KEY_SPLICE: [char; 6] = ['*', '?', '[', '{', '$', '~'];
+
+/// Whether `lowered` spells the name of a key folder ([`KEY_ROOTS`], its last component).
+fn names_key(lowered: &str) -> bool {
+    KEY_ROOTS.iter().any(|root| {
+        root.rsplit('/')
+            .next()
+            .is_some_and(|last| lowered.contains(last))
+    })
+}
+
+/// [`may_name_key`] for a whole code text, read before its words are: every word is a part of
+/// the text, so a text with no splice character and no key folder name holds no word that
+/// passes. One scan of the text instead of one per word.
+fn text_may_name_key(text: &str) -> bool {
+    search(&KEY_TEXT_HINT, text)
+}
+
+/// [`text_may_name_key`]'s pattern: the folder name of [`KEY_ROOTS`] in any case, or a
+/// [`KEY_SPLICE`] character. One pass over the text, with no lowered copy of it.
+static KEY_TEXT_HINT: std::sync::LazyLock<anthology_pycompat::re::Regex> =
+    std::sync::LazyLock::new(|| {
+        let mut names = String::new();
+        for root in KEY_ROOTS {
+            for c in root.rsplit('/').next().unwrap_or(root).chars() {
+                if !(c.is_alphanumeric() || c == '-' || c == '_') {
+                    names.push('\\');
+                }
+                names.push(c);
+            }
+            names.push('|');
+        }
+        plain(&format!(r"{names}[*?\[{{$~]"), true)
+    });
+
 /// `_PATH_KEY_WORDS`.
 const PATH_KEY_WORDS: &[&str] = &[
     "path",
@@ -902,17 +1173,68 @@ mod tests {
 
     #[test]
     fn path_candidates_split_on_equals_and_colons_and_decode_file_urls() {
+        for strict in [false, true] {
+            assert_eq!(
+                path_candidates("a=b:c", strict),
+                ["a=b:c", "b:c", "a=b", "c", "b", "c"]
+            );
+            assert_eq!(
+                path_candidates("file:%2Fx", strict),
+                ["file:%2Fx", "file:/x", "file", "%2Fx", "file", "/x"]
+            );
+            // other URLs are not decoded
+            assert_eq!(path_candidates("q%2Fx", strict), ["q%2Fx"]);
+            assert!(path_candidates("", strict).is_empty());
+        }
+    }
+
+    #[test]
+    fn path_candidates_read_past_an_at_a_glued_short_option_and_commas() {
+        let has = |token: &str, path: &str| {
+            path_candidates(token, true).iter().any(|c| c == path)
+                && !path_candidates(token, false).iter().any(|c| c == path)
+        };
+        assert!(has("@/x/y", "/x/y"));
+        assert!(has("f=@/x/y", "/x/y"));
+        assert!(has("--data-binary=@/x/y", "/x/y"));
+        assert!(has("-f/x/y", "/x/y"));
+        assert!(has("-d@/x/y", "/x/y"));
+        assert!(has("-v/x/y:/k", "/x/y"));
+        assert!(has("type=bind,source=/x/y,target=/k", "/x/y"));
+        assert!(has("--mount=type=bind,source=/x/y", "/x/y"));
+        assert!(has("--mount=type=bind,source=@/x/y", "/x/y"));
+        assert!(has("a,/x/y", "/x/y"));
+        // a comma inside a brace group does not split it: the shell expands the group first
+        assert!(has("source=/x/{y,z},target=/k", "/x/{y,z}"));
         assert_eq!(
-            path_candidates("a=b:c"),
-            ["a=b:c", "b:c", "a=b", "c", "b", "c"]
+            path_candidates("a/{b,.config/chromium}/c", true),
+            ["a/{b,.config/chromium}/c"]
         );
-        assert_eq!(
-            path_candidates("file:%2Fx"),
-            ["file:%2Fx", "file:/x", "file", "%2Fx", "file", "/x"]
-        );
-        // other URLs are not decoded
-        assert_eq!(path_candidates("q%2Fx"), ["q%2Fx"]);
-        assert!(path_candidates("").is_empty());
+        // a brace left open is not a group
+        assert!(has("{x,/x/y", "/x/y"));
+        // bundled short flags, a `<` and a name before the `@`, quotes inside the word
+        assert!(has("-sd@/x/y", "/x/y"));
+        assert!(has("-sSd@/x/y", "/x/y"));
+        assert!(has("-rnf/x/y", "/x/y"));
+        assert!(has("-xzf~/x", "~/x"));
+        assert!(has("-xzf$HOME/x", "$HOME/x"));
+        assert!(has("f=</x/y", "/x/y"));
+        assert!(has("n@/x/y", "/x/y"));
+        assert!(has("f=@\"/x/y\"", "/x/y"));
+        assert!(has("f=@'/x/y'", "/x/y"));
+        assert!(has("type=bind,\"source=/x/y\",target=/k", "/x/y"));
+        assert!(has("type=bind,source=\"/x/y\",target=/k", "/x/y"));
+        assert_eq!(path_candidates("user@host", true), ["user@host", "host"]);
+        // Python's reading (not strict) finds none of them; a plain word gains nothing
+        assert_eq!(path_candidates("a,b", false), ["a,b"]);
+        assert_eq!(path_candidates("-la", false), ["-la"]);
+        assert_eq!(path_candidates("@/x/y", false), ["@/x/y"]);
+        assert_eq!(path_candidates("a,b", true), ["a,b", "a", "b"]);
+        assert_eq!(path_candidates("-la", true), ["-la", "a"]);
+        assert_eq!(path_candidates("--long", true), ["--long"]);
+        assert_eq!(path_candidates("-", true), ["-"]);
+        assert_eq!(path_candidates("a@b.com", true), ["a@b.com", "b.com"]);
+        assert_eq!(path_candidates("@", true), ["@"]);
     }
 
     #[test]
@@ -971,6 +1293,75 @@ mod tests {
         // strict: the whole input is read, at any depth
         path_strings(&deep, &[], None, &mut out);
         assert_eq!(out, ["~/.config/chromium"]);
+    }
+
+    #[test]
+    fn the_code_candidates_of_a_text_are_scanned_once_for_every_rule() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let code = ["x = 'a/b'\nopen('~/.config/chromium/x')".to_string()];
+        let other = ["y = 'c/d'".to_string()];
+        assert_eq!(paths.code_hits_profile(&code, None, true), Ok(true));
+        assert_eq!(paths.code_hits_key(&code, None, true), Ok(false));
+        assert_eq!(
+            paths.candidate_scans.get(),
+            1,
+            "G3 then G7 on the same code"
+        );
+        // other code is scanned afresh: a cached answer is never read for different code
+        assert_eq!(paths.code_hits_key(&other, None, true), Ok(false));
+        assert_eq!(paths.candidate_scans.get(), 2);
+    }
+
+    #[test]
+    fn code_that_cannot_name_the_key_folder_is_not_read_word_by_word() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let hit = |code: &str| paths.code_hits_key(&[code.to_string()], None, true);
+        assert_eq!(hit("x = 'a/b'\ny = 'c/d'"), Ok(false));
+        assert!(!text_may_name_key("x = 'a/b'\ny = 'c/d'"));
+        // the name, in any case, a glob, a brace group, `$` and `~` each keep the words read
+        for code in [
+            "open('~/.config/anthology-helper/k')",
+            "open('~/.config/ANTHOLOGY-Helper/k')",
+            "open('~/.config/anthology-hel*/k')",
+            "open('~/.config/{anthology-,x}helper/k')",
+            "open('$HOME/.config/anthology-helper/k')",
+        ] {
+            assert!(text_may_name_key(code), "{code}");
+            assert_eq!(hit(code), Ok(true), "{code}");
+        }
+        for c in KEY_SPLICE {
+            assert!(text_may_name_key(&format!("open('a/{c}b')")), "{c}");
+        }
+        assert!(!text_may_name_key("open('a/anthology-helpe/b')"));
+    }
+
+    #[test]
+    fn the_early_skip_cannot_hide_a_key_path_behind_an_at_a_glued_option_or_commas() {
+        let limits = Limits::default();
+        let paths = Paths::new("/home/tester", &limits, true);
+        let hit = |code: &str| paths.code_hits_key(&[code.to_string()], None, true);
+        // every piece of a word is a part of it, so the word and its text still pass the skip
+        for code in [
+            "run('@/home/tester/.config/anthology-helper/k')",
+            "run('f=@~/.config/anthology-helper/k')",
+            "run('-f$HOME/.config/anthology-helper/k')",
+            "run('-f~/.config/anthology-helper/k')",
+            "run('-d@/home/tester/.config/anthology-helper/k')",
+            "run('type=bind,source=/home/tester/.config/anthology-helper,target=/k')",
+            "run('type=bind,source=~/.config/{anthology-,x}helper,target=/k')",
+            "run('a,/home/tester/.config/ANTHOLOGY-HELPER/k')",
+        ] {
+            assert!(text_may_name_key(code), "{code}");
+            assert_eq!(hit(code), Ok(true), "{code}");
+        }
+        for code in [
+            "run('@a/b', 'f=@c/d', '-fe/g', 'type=bind,source=/x,target=/k')",
+            "run('@/home/tester/.config/anthology/k')",
+        ] {
+            assert_eq!(hit(code), Ok(false), "{code}");
+        }
     }
 
     #[test]

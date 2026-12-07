@@ -3,8 +3,10 @@
 //! - [`passwd_home`]: `getpwuid_r(getuid())`'s `pw_dir`, as `pwd.getpwuid(os.getuid()).pw_dir`.
 //! - [`user_home`]: `getpwnam_r(name)`'s `pw_dir`, as `pwd.getpwnam(name).pw_dir`.
 //! - [`local_date`]: `tzset` then `localtime_r`, as `datetime.date.fromtimestamp`.
+//! - [`getgid`]: `getgid`, the process's real group id (the helper's test container uses it).
 //! - [`hostname`]: `gethostname`, as `socket.gethostname`.
 //! - [`uname`]: `uname`'s `sysname` and `machine`, as `platform.system()` and `machine()`.
+//! - [`fd_path`]: where an open file really is (`/proc/self/fd/<n>`, or macOS `F_GETPATH`).
 //! - [`close`]: `close(2)` with its error reported, as Python's `os.close` and file `close()`.
 //! - [`new_session`] and [`kill_group`]: a child in its own session, and `SIGKILL` for its whole
 //!   process group (`anthology check-repo` runs git and the scanners this way).
@@ -21,6 +23,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::io::{IntoRawFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -117,6 +120,13 @@ pub fn local_date(t: i64) -> Option<(i32, u8, u8)> {
         u8::try_from(tm.tm_mon + 1).ok()?,
         u8::try_from(tm.tm_mday).ok()?,
     ))
+}
+
+/// The real group id of the current process (`getgid(2)`). That is the login group unless the
+/// process was started with another one (`sg`, `newgrp`, a set-group-id program).
+pub fn getgid() -> u32 {
+    // SAFETY: getgid has no preconditions and cannot fail.
+    unsafe { libc::getgid() }
 }
 
 /// The host name, or `None` if `gethostname` fails.
@@ -366,6 +376,37 @@ pub fn catch_termination() -> io::Result<std::io::PipeReader> {
     Ok(reader)
 }
 
+/// The path the system gives `file` now, with every link resolved: where the open file really is,
+/// whatever name it was opened by. Linux reads `/proc/self/fd/<n>`, macOS asks `F_GETPATH`. Any
+/// other system, or a failure, is an error: a caller that judges the path must refuse then.
+#[cfg(target_os = "linux")]
+pub fn fd_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// See the Linux version.
+#[cfg(target_os = "macos")]
+pub fn fd_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `F_GETPATH` writes a NUL-terminated path of at most `PATH_MAX` bytes to the pointer
+    // it is given, and `buf` is `PATH_MAX` bytes long; the descriptor is open while `file` lives.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+/// See the Linux version.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn fd_path(_file: &File) -> io::Result<PathBuf> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
 /// Closes `file` and returns `close(2)`'s error, which dropping a `File` ignores (a delayed
 /// `ENOSPC` or `EIO`, on NFS for example). `EINTR` counts as success: the descriptor is gone
 /// either way, and Python ignores it too (PEP 475).
@@ -412,6 +453,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fd_path_is_where_the_file_really_is_not_the_name_it_was_opened_by() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir(real_dir.join("inner")).expect("mkdir");
+        std::fs::write(real_dir.join("inner/f.txt"), "x").expect("write");
+        std::os::unix::fs::symlink(real_dir.join("inner"), real_dir.join("link")).expect("link");
+        let file = File::open(real_dir.join("link/f.txt")).expect("open");
+        assert_eq!(
+            fd_path(&file).expect("fd_path"),
+            real_dir.join("inner/f.txt")
+        );
+    }
+
+    #[test]
     fn close_closes_and_reports_success() {
         let f = File::open("/dev/null").expect("open");
         close(f).expect("close");
@@ -436,6 +491,19 @@ mod tests {
     #[test]
     fn hostname_is_not_empty() {
         assert!(!hostname().expect("gethostname").is_empty());
+    }
+
+    #[test]
+    fn getgid_is_the_group_id_that_id_reports() {
+        let out = std::process::Command::new("id")
+            .arg("-gr")
+            .output()
+            .expect("id runs");
+        let want: u32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("id -gr prints a number");
+        assert_eq!(getgid(), want);
     }
 
     fn pid_of(child: &std::process::Child) -> libc::pid_t {

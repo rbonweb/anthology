@@ -1,8 +1,9 @@
 //! `check()`: the rule order of GC-6 (GD1), guard_rules.py `_check` and `check`.
 //!
 //! Order: G5 on the tool name; G6 (file tool, then command, over the entries and the alternate
-//! readings); G3 on the tool input's paths, search roots and code; then per entry G3, G4, G1, G2;
-//! then the same four on each alternate reading of a wrapped command (`Analysis.alternates`).
+//! readings); G3, then G7 (Rust-only, the helper key folder) on the tool input's paths, search
+//! roots and code; then per entry G3, G7, G4, G1, G2; then the same five on each alternate
+//! reading of a wrapped command (`Analysis.alternates`).
 //!
 //! Python turns any exception into "allow". Rust has no such path: it blocks where it cannot
 //! finish (design §9.5, D-1/D-7):
@@ -36,6 +37,7 @@ use crate::rules::g3::{g3, g3_input};
 use crate::rules::g4::g4;
 use crate::rules::g5::g5;
 use crate::rules::g6::{Secret, compile_secrets, g6_command, g6_file_tool};
+use crate::rules::g7::{g7, g7_input};
 use crate::rules::{Limit, Rule};
 
 /// What `check` decided.
@@ -51,18 +53,20 @@ pub enum Verdict {
 }
 
 /// The id shown for a [`Verdict::TooComplex`] block: `Blocked by anthology-guardrails (G0): …`
-/// (FW-H's id; not a policy rule, so [`Rule`] stays G1 to G6).
+/// (FW-H's id; not a policy rule, so [`Rule`] stays G1 to G7).
 pub const TOO_COMPLEX_ID: &str = "G0";
 
 /// The message of a [`Verdict::TooComplex`] block (FW-H's `TOO_COMPLEX`, verbatim).
 pub const TOO_COMPLEX: &str = "this command is too complex to check safely; simplify it or split \
-     it into smaller commands (to run it as written, the user can turn the guard off with \
+     it into smaller commands. A long inline script: write it to a file, then run the file in a \
+     separate command (to run it as written, the user can turn the guard off with \
      `/plugin disable anthology-guardrails@anthology`)";
 
 /// [`TOO_COMPLEX`] without its `/plugin disable` parenthetical, for a host that has no `/plugin`
 /// ([`crate::host::embedded`]). [`TOO_COMPLEX`] starts with this text.
 pub const TOO_COMPLEX_EMBEDDED: &str = "this command is too complex to check safely; simplify it or \
-     split it into smaller commands";
+     split it into smaller commands. A long inline script: write it to a file, then run the file \
+     in a separate command";
 
 /// The patterns a check compiles once per backtrack limit.
 struct Regexes {
@@ -245,11 +249,17 @@ fn run(
     if let Some(v) = out.hit(Rule::G3, g3_input(name, input, &paths)) {
         return (v, None);
     }
+    if let Some(v) = out.hit(Rule::G7, g7_input(name, input, &paths)) {
+        return (v, None);
+    }
     // Every entry, then each other reading of a wrapped command (`Analysis.alternates`), against
     // G3, G4, G1 and G2 (final review C-1, I-3): an alternate is a reading the shipped Python may
     // take, so a rule it hits blocks.
     for entry in analysis.entries.iter().chain(&analysis.alternates) {
         if let Some(v) = out.hit(Rule::G3, g3(entry, &paths)) {
+            return (v, None);
+        }
+        if let Some(v) = out.hit(Rule::G7, g7(entry, &paths)) {
             return (v, None);
         }
         if g4(entry) {

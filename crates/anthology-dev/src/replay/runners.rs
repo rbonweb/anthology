@@ -108,7 +108,7 @@ impl RunOut {
                 .starts_with(b"Blocked by anthology-guardrails (")
     }
 
-    /// A block by one of the rules G1-G6 (not `(setup)` or `(internal)`).
+    /// A block by one of the rules G1-G7 (not `(setup)` or `(internal)`).
     pub fn rule_block(&self) -> bool {
         self.blocked()
             && self

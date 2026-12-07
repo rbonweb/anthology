@@ -123,6 +123,18 @@ pub const UNCHANGED_KNOWLEDGE: [&str; 3] =
 /// `anthology-dev vendor` never touches them, and `knowledge.rs` guards the list.
 pub const FIRST_PARTY_KNOWLEDGE: [&str; 1] = ["dashboard-copy"];
 
+/// The seven general engineering skills vendored from addyosmani/agent-skills (MIT), one source
+/// entry each in `vendor/sources.json`. Each folder is `skills/<name>` of the upstream repo.
+pub const AGENT_SKILLS_KNOWLEDGE: [&str; 7] = [
+    "security-and-hardening",
+    "code-review-and-quality",
+    "performance-optimization",
+    "documentation-and-adrs",
+    "api-and-interface-design",
+    "observability-and-instrumentation",
+    "shipping-and-launch",
+];
+
 /// Knowledge folders that hold shared references and templates for other knowledge files: they
 /// have no `SKILL.md` and no agent reads them, a skill links into them.
 pub const SUPPORT_KNOWLEDGE: [&str; 1] = ["blog"];
@@ -177,6 +189,7 @@ pub fn expected_knowledge() -> BTreeSet<String> {
         ]
         .map(String::from),
     );
+    set.extend(AGENT_SKILLS_KNOWLEDGE.iter().map(|s| (*s).to_string()));
     set.extend(FIRST_PARTY_KNOWLEDGE.iter().map(|s| (*s).to_string()));
     set
 }
@@ -231,25 +244,29 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "sonnet",
             "no",
             false,
-            vec!["writing-plans"],
-            vec!["system-design", "architecture", "testing-strategy"],
             vec![],
+            vec!["system-design", "architecture", "testing-strategy"],
+            vec![
+                "security-and-hardening",
+                "api-and-interface-design",
+                "documentation-and-adrs",
+            ],
         ),
         spec(
             "implementer",
             "sonnet",
             "yes",
             true,
-            vec!["test-driven-development", "verification-before-completion"],
-            vec!["karpathy-guidelines"],
             vec![],
+            vec!["karpathy-guidelines"],
+            vec!["observability-and-instrumentation"],
         ),
         spec(
             "specialist",
             "sonnet",
             "yes",
             true,
-            vec!["test-driven-development", "verification-before-completion"],
+            vec![],
             vec!["karpathy-guidelines"],
             vec![],
         ),
@@ -258,9 +275,9 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "sonnet",
             "yes",
             true,
-            vec!["systematic-debugging"],
-            vec!["karpathy-guidelines"],
             vec![],
+            vec!["karpathy-guidelines"],
+            vec!["performance-optimization"],
         ),
         spec(
             "reviewer",
@@ -271,7 +288,12 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             vec!["code-review-checklist", "karpathy-guidelines"],
             vec![
                 "tech-debt",
+                "code-review-and-quality",
                 "deploy-checklist",
+                "shipping-and-launch",
+                "security-and-hardening",
+                "performance-optimization",
+                "observability-and-instrumentation",
                 "brand-review",
                 "copy-editing",
             ],
@@ -285,6 +307,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             vec![],
             vec!["documentation"],
             vec![
+                "documentation-and-adrs",
                 "humanizer",
                 "ds/ux-writing",
                 "ux-microcopy",
@@ -419,7 +442,7 @@ mod tests {
     fn the_roster_data_matches_tests_repo_py() {
         assert_eq!(expected_roster().len(), 14);
         assert_eq!(stripped_knowledge().len(), 22);
-        assert_eq!(expected_knowledge().len(), 57);
+        assert_eq!(expected_knowledge().len(), 64);
         assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
         assert_eq!(roster_agent("ui-designer").conditional.len(), 11);
         assert!(knowledge_path("ds/x").ends_with("design-skills/skills/x/SKILL.md"));

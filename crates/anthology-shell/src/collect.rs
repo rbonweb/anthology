@@ -3131,14 +3131,27 @@ impl<'a> Ctx<'a> {
         let words = resolved.as_deref().unwrap_or(tokens.as_slice());
         // carve-out (d): a host variable as the program must name a file that runs, or it stays unproven
         let read = |k: usize| path_reads.iter().find(|(i, _)| *i == k);
-        let result = held_program(words, |k| read(k).is_some(), &mut self.work);
+        // the word positions of the holders, found once: a scan of the holders per word is words times holders
+        let read_at: HashSet<usize> = path_reads.iter().map(|(i, _)| *i).collect();
+        let held_at: HashSet<usize> = holders.iter().map(|h| h.index).collect();
+        let param_at: HashSet<usize> = holders
+            .iter()
+            .filter(|h| h.param)
+            .map(|h| h.index)
+            .collect();
+        let glob_at: HashSet<usize> = holders
+            .iter()
+            .filter(|h| h.glob && !h.param)
+            .map(|h| h.index)
+            .collect();
+        let result = held_program(words, |k| read_at.contains(&k), &mut self.work);
         if let Some((_, at)) = self.take(result)? {
             self.unproven |= !at.and_then(read).is_some_and(|(_, v)| v.executable);
         }
         // PE-1: a program word from a parameter expansion. Carve-out (a): unless it is a standard directory
         // prefix (`"$HOME/.cargo/bin/cargo"`), read with HOME in place (any other prefix is an unknown
         // directory); `prefixes_allowed` then checks the whole command keeps to the allowlist
-        let result = param_program(words, &holders, &mut self.work);
+        let result = param_program(words, &param_at, &mut self.work);
         let program = self.take(result)?;
         let carved = program
             .as_ref()
@@ -3215,11 +3228,7 @@ impl<'a> Ctx<'a> {
         // a rule that blocks a reading still names itself (`${x:-npx} playwright install` is G1)
         let positional_program = program.as_ref().is_some_and(|(w, _)| positional(w));
         // a program word with an unquoted glob character runs whatever file matches (`/usr/bin/np?`)
-        let result = held_program(
-            words,
-            |k| holders.iter().any(|h| h.glob && !h.param && h.index == k),
-            &mut self.work,
-        );
+        let result = held_program(words, |k| glob_at.contains(&k), &mut self.work);
         let globbed = self
             .take(result)?
             .is_some_and(|(w, _)| !TEST_BRACKETS.contains(&w.as_str()) && !element_assignment(&w));
@@ -3267,7 +3276,7 @@ impl<'a> Ctx<'a> {
             };
             let literal = arithmetic_literal(value)
                 && words.len() == tokens.len()
-                && !holders.iter().any(|h| h.index == k)
+                && !held_at.contains(&k)
                 && !(subst && value.is_empty());
             if !literal {
                 self.nonliteral_assignment
@@ -3286,8 +3295,8 @@ impl<'a> Ctx<'a> {
             // Re-review R1: a name it sets that is an integer variable (`read -r RANDOM < t`, `mapfile -t
             // RANDOM < t`), or that comes from an expansion, gets its value evaluated as arithmetic
             for (j, name) in input_targets(&prog, &args) {
-                let dynamic = words.len() != tokens.len()
-                    || holders.iter().any(|h| h.index == program_at + 1 + j);
+                let dynamic =
+                    words.len() != tokens.len() || held_at.contains(&(program_at + 1 + j));
                 if dynamic || INTEGER_SPECIALS.contains(&name) {
                     integer_unproven = true;
                     self.integer_stop.get_or_insert_with(|| {
@@ -3692,13 +3701,15 @@ fn resolve_holders(
     let mark = stand_in(tokens);
     let mut words: Option<Vec<String>> = None;
     let mut open: Vec<&Holder> = holders.iter().filter(|h| h.subst).collect();
+    // the word positions of `open`, so each probe word is looked up once, not found by a scan of `open`
+    let mut open_at: HashSet<usize> = open.iter().map(|h| h.index).collect();
     while !open.is_empty() {
         let current = words.as_deref().unwrap_or(tokens);
         let probe: Vec<String> = current
             .iter()
             .enumerate()
             .map(|(k, w)| {
-                if open.iter().any(|h| h.index == k) && !is_assignment(w) {
+                if open_at.contains(&k) && !is_assignment(w) {
                     format!("{mark}{k}")
                 } else {
                     w.clone()
@@ -3714,6 +3725,9 @@ fn resolve_holders(
         let Some(k) = at else { break };
         let pos = open.iter().position(|h| h.index == k).ok_or(TooComplex)?;
         let holder = open.swap_remove(pos);
+        if !open.iter().any(|h| h.index == k) {
+            open_at.remove(&k);
+        }
         let Some(program) = lookup_program(&holder.body).filter(|_| holder.sole) else {
             *program_unknown = true;
             return Err(TooComplex);
@@ -3741,14 +3755,10 @@ fn stand_in(tokens: &[String]) -> String {
 /// a substitution: each such word is replaced by a stand-in in a probe copy. `Some(word)`: that word.
 fn param_program(
     words: &[String],
-    holders: &[Holder],
+    param_at: &HashSet<usize>,
     work: &mut Work,
 ) -> Result<Option<(String, Option<usize>)>, TooComplex> {
-    held_program(
-        words,
-        |k| holders.iter().any(|h| h.param && h.index == k),
-        work,
-    )
+    held_program(words, |k| param_at.contains(&k), work)
 }
 
 /// Carve-out (d): each word of `tokens` that held an expansion and reads `$NAME`, for a NAME `vars` reads,

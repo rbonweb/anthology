@@ -1,6 +1,6 @@
 # The board skill
 
-`anthology:board` is a skill with the rules the main session (the lead) follows when it creates and updates cards on your task board. It works with whatever tracker you connected through MCP: Kanbanica, Linear, GitHub Issues or Projects, or Jira. With no tracker, it falls back to a folder of Markdown files in the repo. Claude loads it in the main session when a task touches the board, for example before it creates a card, moves a status, splits work into subtasks or asks you a question.
+`anthology:board` is a skill with the rules the main session (the lead) follows when it creates and updates cards on your task board. It works with the tracker you connected: GitHub Issues or Projects, Linear, or Jira. With no tracker, it falls back to a folder of Markdown files in the repo. Claude loads it in the main session when a task touches the board, for example before it creates a card, moves a status, splits work into subtasks or asks you a question.
 
 Agents the lead dispatches never touch the board. They report status, PR numbers and questions in their final report, and the lead updates the cards from it.
 
@@ -36,7 +36,7 @@ The lead moves a card to In Review when an agent's PR is up, and to Done only af
 
 A marker or question comment starts line 1 with it (`QUESTION:`, `BLOCKED:`, `On hold:`, `Canceled:`). Plain status comments need no marker. The last line is `Agent: <name>`. The limit of 5 lines does not count that line or the mention of you.
 
-Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Kanbanica posts every comment as the token's user, so the lead's own comments show you as the author too. There, your comment counts as an answer only if you are the author, it has no `Agent:` last line, and it answers the open question on that card. Anything else is confirmed in chat. Once Kanbanica shows agent authorship (0.10.0 and later), the lead checks the author role instead.
+Your comment on a card answers only the question that was asked, and the lead acts on it within that scope. Anything beyond it, and any comment from someone else, is confirmed with you in the live session first. The lead checks the author with the tracker's author role. Your comment counts as an answer only if you wrote it by hand and it answers the open question on that card. Anything else is confirmed in chat.
 
 ## Cards and subtasks
 
@@ -51,7 +51,29 @@ Most trackers lack some of the nine. The lead does not create statuses. It asks 
 - Waiting on You uses the nearest active status, assigns you and starts the comment with `QUESTION:`. Blocked uses the same status as Waiting on You, with a comment that starts `BLOCKED:`.
 - Canceled uses a closed status plus `Canceled: reason`.
 
-The skill also lists per-tracker gaps. Kanbanica has no writable card type and no links, `update_task` replaces the whole description, and every status, Done included, is set with `set_task_status`. A plain GitHub issue is only open or closed, so real statuses live in a Project's Status field. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first.
+The skill also lists per-tracker gaps. Linear has no native type, so the lead uses a label group. Jira can require fields before a create or a transition, so the lead reads them first. The GitHub gaps and labels are in the next section.
+
+## GitHub Issues
+
+GitHub Issues is the first tracker the skill covers, and the one this page documents in most detail. Labels carry the state of a card, and a closed issue carries its outcome. The lead uses these label names exactly:
+
+| Group | Labels |
+|---|---|
+| Owner's turn | `needs:owner-decision`, `needs:owner-review`, `needs:owner-action`, `needs:restart`, `needs:server-command` |
+| State | `state:planned`, `state:in-progress`, `state:in-review`, `state:blocked`, `state:on-hold` |
+| Release | `release:next-batch`, `release:needs-bin` |
+| Priority | `prio:high`. Normal priority has no label. |
+
+The labels have no space after the colon. The rules that go with them:
+
+- The lead keeps one `state:` label on each open issue. It changes the label in the same turn as the status change, with one command: `gh issue edit <n> --remove-label OLD --add-label NEW`. If an issue has two `state:` labels, it fixes that first. Plans and Todo use `state:planned`. Waiting on You uses the `needs:owner-*` label that fits the question, or `needs:server-command`.
+- Every issue with a `needs:owner-*` label is assigned to you, or has you as requested reviewer.
+- Every comment the lead writes starts or ends with a one-line note that an AI wrote it, plus the marker `<!-- anthology-board -->`.
+- A closed issue is Done when it is closed as completed. It is Canceled when it is closed as not planned. A duplicate is closed as not planned, with a comment that links the original.
+- A PR whose "Deployment steps" section is not "None" gets `needs:server-command`. The lead adds the label. When that PR merges, the lead opens an issue assigned to you, with the exact command to run and the check that shows it worked.
+- A reminder never closes an issue.
+- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo. Pass `--plugin-root` with the plugin folder. Run `preview` first. `apply` works on a new branch and does not push. If a label is still missing, the lead asks you once, as with a missing status.
+- If you have several repos in one owner account, you may add one Projects v2 board as a cross-repo view. Labels stay the source of truth. The Status options are Backlog, Todo, In Progress, In Review, Blocked, On Hold and Done. The inbox is a saved view filtered on the `needs:` labels. Setup needs `gh auth refresh -s project` once. Closing as not planned also lands in Done. `gh project item-list` shows 30 items unless you raise `-L`. gh older than 2.97 cannot set a field by name.
 
 ## Without a tracker
 

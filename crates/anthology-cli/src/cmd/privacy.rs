@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anthology_core::Env;
 use anthology_core::git::{Git, TimedGit};
 use anthology_memory::commit_scan::{
-    CommitFinding, ScanContext, banned_names, block_message, scan_diff, scan_message,
+    CommitFinding, block_message, context_for, first_line, read_small, scan_diff, scan_message,
 };
 use anthology_pycompat::json::{self, Value};
 use anthology_shell::Entry;
@@ -38,24 +38,6 @@ const MAX_CALLS: usize = 4;
 
 /// The most of a diff that is scanned.
 const DIFF_CAP: usize = 16 << 20;
-
-/// The most of a message file or the allow file that is read.
-const FILE_CAP: u64 = 1 << 20;
-
-/// User names that are no one's own: a handle is never one of these.
-const GENERIC_HANDLES: [&str; 11] = [
-    "root",
-    "user",
-    "admin",
-    "runner",
-    "node",
-    "ubuntu",
-    "ec2-user",
-    "vscode",
-    "codespace",
-    "app",
-    "shared",
-];
 
 /// Runs `anthology privacy …`; `args` are the arguments after `privacy`.
 pub fn run(args: &[OsString], stdin: &mut dyn Read) -> Output {
@@ -534,7 +516,7 @@ fn scan_call(env: &Env, cwd: &Path, call: &CommitCall, deadline: Instant) -> Vec
         return Vec::new();
     }
     let repo = repo_name(&out, &top);
-    let ctx = context(env, &top, &repo, &out);
+    let ctx = context_for(env, &top, &repo, &out);
 
     let mut findings = Vec::new();
     let diff = |extra: &[&str], paths: &[String]| -> Option<String> {
@@ -592,76 +574,6 @@ fn repo_name(out: &dyn Fn(&[&str]) -> Option<Vec<u8>>, top: &Path) -> String {
     top.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// What the scan looks for: the owner's home, handles, git email, host name, banned names and the
-/// repo's allow file.
-fn context(
-    env: &Env,
-    top: &Path,
-    repo: &str,
-    out: &dyn Fn(&[&str]) -> Option<Vec<u8>>,
-) -> ScanContext {
-    let home = env
-        .get("HOME")
-        .filter(|h| !h.is_empty())
-        .map(str::to_string);
-    let mut handles: Vec<String> = Vec::new();
-    let named = [
-        home.as_deref()
-            .and_then(|h| Path::new(h).file_name())
-            .and_then(OsStr::to_str),
-        env.get("USER"),
-        env.get("LOGNAME"),
-    ];
-    for name in named.into_iter().flatten() {
-        let lower = name.to_ascii_lowercase();
-        if name.chars().count() >= 3
-            && !GENERIC_HANDLES.contains(&lower.as_str())
-            && !handles.iter().any(|h| h.eq_ignore_ascii_case(name))
-        {
-            handles.push(name.to_string());
-        }
-    }
-    let emails = out(&["config", "user.email"])
-        .map(|b| String::from_utf8_lossy(first_line(&b)).trim().to_string())
-        .filter(|e| !e.is_empty())
-        .into_iter()
-        .collect();
-    let allow = read_small(&top.join(".claude").join("privacy-allow.txt"))
-        .map(|text| text.lines().map(str::to_string).collect())
-        .unwrap_or_default();
-    ScanContext {
-        home,
-        handles,
-        emails,
-        hostname: anthology_core::sys::hostname().map(|h| h.to_string_lossy().into_owned()),
-        banned: banned_names(&anthology_core::paths::anthology_home(env), repo),
-        allow,
-    }
-}
-
-/// The text of a regular file of at most `FILE_CAP` bytes; None for anything else.
-fn read_small(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    // Not a FIFO or a device: reading one could block the hook until its timeout.
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    file.take(FILE_CAP + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > FILE_CAP {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&buf).into_owned())
-}
-
-fn first_line(bytes: &[u8]) -> &[u8] {
-    let end = bytes
-        .iter()
-        .position(|&b| b == b'\n')
-        .unwrap_or(bytes.len());
-    &bytes[..end]
 }
 
 #[cfg(test)]

@@ -2,12 +2,14 @@
 //! backtrack limit, stack use and a no-panic property. Exact parity with Python is the difftest's job
 //! (`shell.segments`); the expectations here were read from the Python oracle.
 
-use std::time::{Duration, Instant};
-
 use anthology_shell::{
     Lexed, MAX_DEPTH, Redirect, SHELLS, ShellMode, prog_name, script_starts, segments, shell_parse,
 };
 use proptest::prelude::*;
+
+#[path = "support/growth.rs"]
+mod growth;
+use growth::assert_grows_slowly;
 
 fn toks(lexed: &Lexed) -> Vec<Vec<&str>> {
     lexed
@@ -282,61 +284,65 @@ fn script_starts_keeps_reading_every_c_word_as_a_script_start() {
     );
 }
 
-/// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a regression.
-fn assert_quick(what: &str, bound: Duration, f: impl FnOnce()) {
-    let bound = bound.max(Duration::from_secs(8));
-    let start = Instant::now();
-    f();
-    let took = start.elapsed();
-    assert!(took < bound, "{what}: {took:?} (bound {bound:?})");
-}
+// Each test below grows its input 4 times (`assert_grows_slowly`): the cost may not grow 10 times. A runner's
+// speed cancels out of that, and a quadratic blow-up (16 times) does not.
 
 #[test]
 fn commented_array_stays_cheap() {
-    let command = format!(
-        "arr=(\n{})\nnpx playwright install",
-        "  x # it's (\n".repeat(10000)
+    assert_grows_slowly(
+        "commented array",
+        2500,
+        |n| {
+            format!(
+                "arr=(\n{})\nnpx playwright install",
+                "  x # it's (\n".repeat(n)
+            )
+        },
+        |command| {
+            let lexed = segments(command, 0);
+            assert_eq!(
+                toks(&lexed).last().map(Vec::as_slice),
+                Some(&["npx", "playwright", "install"][..])
+            );
+        },
     );
-    assert_quick("commented array", Duration::from_millis(500), || {
-        let lexed = segments(&command, 0);
-        assert_eq!(
-            toks(&lexed).last().map(Vec::as_slice),
-            Some(&["npx", "playwright", "install"][..])
-        );
-    });
 }
 
 #[test]
 fn unterminated_heredocs_stay_cheap() {
-    for (name, command) in [
-        (
-            "nested substitution",
-            format!("{}{}", "\"$(".repeat(12), "cat <<X\n".repeat(2000)),
-        ),
-        ("lexer", "cat <<X\n".repeat(2000)),
-        (
-            "nested array",
-            format!("{}{}", "a=(".repeat(12), "cat <<X\n".repeat(2000)),
-        ),
-    ] {
-        assert_quick(name, Duration::from_secs(1), || {
-            segments(&command, 0);
+    type Shape = fn(usize) -> String;
+    let shapes: [(&str, Shape); 3] = [
+        ("nested substitution", |n| {
+            format!("{}{}", "\"$(".repeat(12), "cat <<X\n".repeat(n))
+        }),
+        ("lexer", |n| "cat <<X\n".repeat(n)),
+        ("nested array", |n| {
+            format!("{}{}", "a=(".repeat(12), "cat <<X\n".repeat(n))
+        }),
+    ];
+    for (name, make) in shapes {
+        assert_grows_slowly(name, 500, make, |command| {
+            segments(command, 0);
         });
     }
 }
 
 #[test]
 fn many_heredoc_operators_stay_linear() {
-    let command = "cat <<'aaaaaaaaaaaaaaaaaaaaaaaa' ".repeat(20000);
-    assert_quick("heredoc operators", Duration::from_millis(500), || {
-        segments(&command, 0);
-    });
-    let command = format!("$({}", "<<".repeat(50000));
-    assert_quick(
+    assert_grows_slowly(
+        "heredoc operators",
+        5000,
+        |n| "cat <<'aaaaaaaaaaaaaaaaaaaaaaaa' ".repeat(n),
+        |command| {
+            segments(command, 0);
+        },
+    );
+    assert_grows_slowly(
         "heredoc operators in $(",
-        Duration::from_millis(500),
-        || {
-            segments(&command, 0);
+        12_500,
+        |n| format!("$({}", "<<".repeat(n)),
+        |command| {
+            segments(command, 0);
         },
     );
 }
@@ -344,43 +350,61 @@ fn many_heredoc_operators_stay_linear() {
 #[test]
 fn the_lenient_fish_rescan_is_bounded_and_fails_closed() {
     // Python's `_script_starts` rescans every later word per `fish` word, and the lenient lexer copies a
-    // segment per start: cubic. Rust stops at its work budget and sets `incomplete`.
+    // segment per start: cubic. Rust stops at its work budget and sets `incomplete`. Both sizes below are
+    // past the budget, so the cost may grow with the input but not faster.
     let small = format!("' {}", "fish -cX ".repeat(20));
     let lexed = segments(&small, 0);
     assert!(lexed.lenient && !lexed.incomplete);
-    let big = format!("' {}", "fish -cX ".repeat(2000));
-    assert_quick("fish rescan", Duration::from_secs(2), || {
-        let lexed = segments(&big, 0);
-        // over the budget: no segments, incomplete (Python: `_TooComplex`)
-        assert!(lexed.incomplete);
-        let tokens: usize = lexed.segments.iter().map(|s| s.tokens.len()).sum();
-        assert!(tokens <= 4_000_000, "{tokens} tokens");
-    });
-    assert_quick("plain fish words", Duration::from_secs(2), || {
-        let lexed = segments(&format!("' {}", "fish ".repeat(80_000)), 0);
-        assert!(lexed.incomplete);
-    });
+    assert_grows_slowly(
+        "fish rescan",
+        2000,
+        |n| format!("' {}", "fish -cX ".repeat(n)),
+        |big| {
+            let lexed = segments(big, 0);
+            // over the budget: no segments, incomplete (Python: `_TooComplex`)
+            assert!(lexed.incomplete);
+            let tokens: usize = lexed.segments.iter().map(|s| s.tokens.len()).sum();
+            assert!(tokens <= 4_000_000, "{tokens} tokens");
+        },
+    );
+    assert_grows_slowly(
+        "plain fish words",
+        20_000,
+        |n| format!("' {}", "fish ".repeat(n)),
+        |text| {
+            let lexed = segments(text, 0);
+            assert!(lexed.incomplete);
+        },
+    );
     // long words are charged by their length: 190 scripts of 2,000 bytes each would copy gigabytes
-    let long = format!("' {}", format!("fish -c{} ", "X".repeat(2000)).repeat(190));
-    assert_quick("long fish words", Duration::from_secs(2), || {
-        let lexed = segments(&long, 0);
-        assert!(lexed.incomplete);
-        let bytes: usize = lexed
-            .segments
-            .iter()
-            .flat_map(|s| &s.tokens)
-            .map(String::len)
-            .sum();
-        assert!(bytes <= 16_000_000, "{bytes} bytes");
-    });
+    assert_grows_slowly(
+        "long fish words",
+        190,
+        |n| format!("' {}", format!("fish -c{} ", "X".repeat(2000)).repeat(n)),
+        |long| {
+            let lexed = segments(long, 0);
+            assert!(lexed.incomplete);
+            let bytes: usize = lexed
+                .segments
+                .iter()
+                .flat_map(|s| &s.tokens)
+                .map(String::len)
+                .sum();
+            assert!(bytes <= 16_000_000, "{bytes} bytes");
+        },
+    );
 }
 
 #[test]
 fn a_repeated_unterminated_heredoc_is_searched_once() {
-    let text = format!("$(cat {}\nls)", "<<A ".repeat(20_000));
-    assert_quick("repeated delimiter", Duration::from_millis(500), || {
-        segments(&text, 0);
-    });
+    assert_grows_slowly(
+        "repeated delimiter",
+        5000,
+        |n| format!("$(cat {}\nls)", "<<A ".repeat(n)),
+        |text| {
+            segments(text, 0);
+        },
+    );
 }
 
 #[test]

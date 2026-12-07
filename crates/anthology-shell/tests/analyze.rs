@@ -9,6 +9,10 @@ use anthology_shell::{
 };
 use proptest::prelude::*;
 
+#[path = "support/growth.rs"]
+mod growth;
+use growth::assert_grows_slowly;
+
 const HOME: &str = "/home/tester";
 
 fn progs(a: &Analysis) -> Vec<&str> {
@@ -992,14 +996,8 @@ fn a_path_regex_limit_sets_incomplete() {
 
 // ------------------------------------------------------------------ fail-closed bounds
 
-/// A catastrophe guard: a bound below 8 s is raised to it, because a slow runner is not a regression.
-fn assert_quick(what: &str, bound: Duration, f: impl FnOnce()) {
-    let bound = bound.max(Duration::from_secs(8));
-    let start = Instant::now();
-    f();
-    let took = start.elapsed();
-    assert!(took < bound, "{what}: {took:?} (bound {bound:?})");
-}
+// Each growth test grows its input 4 times (`assert_grows_slowly`): the cost may not grow 10 times. A
+// runner's speed cancels out of that, and a quadratic blow-up (16 times) does not.
 
 #[test]
 fn deep_find_exec_is_walked_without_recursion_and_capped() {
@@ -1009,18 +1007,97 @@ fn deep_find_exec_is_walked_without_recursion_and_capped() {
     let a = analyze(&deep(40), HOME);
     assert!(!a.incomplete);
     assert_eq!(a.entries.len(), 41);
-    assert_quick("find cap", Duration::from_secs(1), || {
-        assert!(analyze(&deep(400), HOME).incomplete);
-        assert!(analyze(&deep(1500), HOME).incomplete);
+    assert_grows_slowly("find cap", 400, deep, |command| {
+        assert!(analyze(command, HOME).incomplete);
     });
 }
 
 #[test]
 fn quadratic_option_rescans_stop_at_the_budget() {
-    let command = format!("docker run img{}", " fish -cX".repeat(4000));
-    assert_quick("docker fish rescan", Duration::from_secs(5), || {
-        assert!(analyze(&command, HOME).incomplete);
-    });
+    assert_grows_slowly(
+        "docker fish rescan",
+        2000,
+        |n| format!("docker run img{}", " fish -cX".repeat(n)),
+        |command| {
+            assert!(analyze(command, HOME).incomplete);
+        },
+    );
+}
+
+#[test]
+fn many_substitutions_in_one_command_cost_linear_time() {
+    // `add_one` looked each word up in the list of holders (words that held a substitution, a parameter or a
+    // glob), in `resolve_holders`, `held_program` and the assignment checks: words times holders. Before the
+    // fix `$( ) ` repeated to 25 KB took 5.7 ms and to 100 KB 101 ms (about 17 times). A head that is a
+    // literal word passes `resolve_holders` and reaches `held_program` (`ls $( ) ` took 24 ms and 435 ms,
+    // about 18 times; `ls $x ` and `ls *.c ` about 16 times). Fixing only `resolve_holders` leaves the
+    // three `ls` units red, and fixing only `held_program` and the rest leaves the `$( ) ` units red. Units
+    // that make an entry each (`$(a) `) run into the work budget first and stay cheap either way.
+    for (head, unit) in [
+        ("", "$( ) "),
+        ("ls ", "$( ) "),
+        ("FOO=1 ls ", "$( ) "),
+        ("ls ", "$x "),
+        ("ls ", "*.c "),
+    ] {
+        assert_grows_slowly(
+            &format!("{head}{unit}"),
+            25_000 / unit.len(),
+            |n| format!("{head}{}", unit.repeat(n)),
+            |command| {
+                analyze(command, HOME);
+            },
+        );
+    }
+}
+
+#[test]
+fn several_holders_in_one_command_read_as_before() {
+    // pins the output of `add_one`'s holder lookups (set lookups since PR 457) for commands with more than
+    // one holder: what runs, and whether the analysis is complete
+    let read = |command: &str| {
+        let a = analyze(command, HOME);
+        let entries: Vec<(String, Vec<String>)> = a
+            .entries
+            .iter()
+            .map(|e| (e.prog.clone(), e.args.clone()))
+            .collect();
+        (a.incomplete, entries)
+    };
+    let run = |prog: &str, args: &[&str]| (prog.to_string(), strings(args));
+    // the program is a substitution that names one program: it is that program
+    assert_eq!(
+        read("$(which sudo) $(which npx) playwright install"),
+        (
+            false,
+            vec![
+                run("which", &["sudo"]),
+                run("which", &["npx"]),
+                run("playwright", &["install"])
+            ]
+        )
+    );
+    assert_eq!(
+        read("FOO=$(x) BAR=$(y) npx playwright install"),
+        (
+            false,
+            vec![
+                run("x", &[]),
+                run("y", &[]),
+                run("playwright", &["install"])
+            ]
+        )
+    );
+    assert_eq!(
+        read("ls $x $(a) *.c"),
+        (false, vec![run("a", &[]), run("ls", &["$x", "", "*.c"])])
+    );
+    // a program from a parameter, with a substitution after it: too complex
+    assert!(read("$x playwright install $(a)").0);
+    assert!(read("$(echo ls) a").0);
+    // a name set from an expansion
+    assert!(read("read RANDOM $(a) $(b)").0);
+    assert!(read("read -r a $x $(b)").0);
 }
 
 #[test]

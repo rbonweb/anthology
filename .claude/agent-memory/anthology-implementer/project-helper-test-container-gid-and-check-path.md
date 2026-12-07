@@ -1,0 +1,9 @@
+---
+name: 'Helper test container: gid rule, refusal outcome, and setup --check starts no claude'
+description: 'container_gid falls back to the user gid for a gid-0 folder, in the runner and the worker wrapper; TestOutcome.refused ends a job without retry; the setup check path spawns nothing'
+metadata:
+  type: project
+  modified: 2026-12-06
+---
+
+crates/anthology-helper/src/container.rs: container_gid(folder_gid, user_gid) uses the folder gid, the process real gid (anthology_core::sys::getgid) when the folder gid is 0, and refuses only when both are 0. Why: macOS puts /tmp folders in group wheel (gid 0). Ids {uid, gid, user_gid} and folder_ids(folder) are the injectable facts: DockerTests has an ids field, and TestRunner::ids (default folder_ids) lets run.rs ask. run.rs write_wrapper asks before the worker starts, so the worker run-tests wrapper gets the same gid and a refusal ends the job as unavailable ("test run refused: ...") before any paid run. Tests inject a gid-0 folder because a non-root test cannot make one. TestOutcome.refused means the tests did not start (refusal, folder missing, docker not startable): finish_write returns failed at once, no retry, tests stays not-run; reason is "test run refused: <why>" for a "refused: " tail, else "test run could not start: <text>". The helper crate denies unsafe, so syscalls go through anthology-core sys.rs. Live acceptance (PR 459) saw an empty ~/.claude/projects/<key>/memory/ after setup apply --check, but the check path (setup.rs run_checks, http::console_check) only makes HTTP calls: measured in Docker, apply --check creates nothing under HOME except the helper config. The folder most likely came from the host Claude Code session. Pinned by a_setup_check_starts_no_claude_and_leaves_no_project_folder in crates/anthology-cli/tests/helper_run.rs (debug builds only).

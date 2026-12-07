@@ -6,10 +6,13 @@
 //! the environment or else the passwd entry; GC-2), so every command builds its `Env` the same way.
 
 pub mod atl_install;
+pub mod board;
 pub mod check_repo;
 pub mod doctor;
 pub mod guard;
+pub mod helper;
 pub mod hook;
+pub mod inbox;
 pub mod mem;
 pub mod memory;
 pub mod perm;
@@ -71,11 +74,14 @@ commands:
   mem search|related|orphans|stale|rebuild|save
   memory export|import
   perm classify
-  switch routing_guide|delegation <folder>
+  switch routing_guide|delegation|helper <folder>
   skills list|find|inspect|attach|detach [--json]
   slop hook|check|rules
   privacy hook
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
+  helper run|connections|setup|report …
+  board github preview|apply [--cwd DIR] [--repo OWNER/REPO] [--workflow labels|server-command|release|reminders]... [--no-templates] [--plugin-root DIR]
+  inbox add|list|answer|close|seen|hook
   --version
 ";
 
@@ -104,7 +110,9 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
             ..Output::default()
         },
         Some("guard") => guard::run(rest, stdin),
+        Some("helper") => helper::run(rest, stdin),
         Some("hook") => hook::run(rest, stdin),
+        Some("inbox") => inbox::run(rest, stdin),
         Some("setup") => setup::run(rest, stdin),
         Some("doctor") => doctor::run(rest, stdin),
         Some("atl-install") => atl_install::run(rest, stdin),
@@ -116,6 +124,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
         Some("slop") => slop::run(rest, stdin),
         Some("privacy") => privacy::run(rest, stdin),
         Some("check-repo") => check_repo::run(rest, stdin),
+        Some("board") => board::run(rest, stdin),
         _ => Output::usage(&format!("unknown command: {}", first.to_string_lossy())),
     }
 }

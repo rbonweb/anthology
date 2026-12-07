@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 use anthology_shell::{Analysis, Entry, Opaque, analyze};
 
+#[path = "support/growth.rs"]
+mod growth;
+use growth::measure_growth;
+
 const HOME: &str = "/home/tester";
 
 // ------------------------------------------------------------------ G1, as the guard reads an entry
@@ -1080,25 +1084,8 @@ fn a_text_seen_again_is_not_analyzed_again_but_keeps_its_directory() {
 
 // ------------------------------------------------------------------ 10. cost
 
-/// Seconds for one analysis of `text`, and whether it finished (an incomplete one is a fail-closed block).
-fn timed(text: &str) -> (Duration, bool) {
-    let start = Instant::now();
-    let a = analyze(text, HOME);
-    (start.elapsed(), !a.incomplete)
-}
-
-/// Best of three analyses of `text` (a loaded runner slows single runs; the fastest is the honest cost).
-fn best_timed(text: &str) -> (Duration, bool) {
-    (0..3)
-        .map(|_| timed(text))
-        .min_by_key(|(took, _)| *took)
-        .expect("three runs")
-}
-
-/// Never judged faster than this: a linear 4x growth measured 8x-11x on shared CI runners.
-const SCALE_FLOOR: Duration = Duration::from_millis(500);
-/// A catastrophe guard only (the watchdog's own limit), not a speed claim: slow runners must not trip it.
-const CATASTROPHE: Duration = Duration::from_secs(8);
+// Each cost test grows its input 4 times (`measure_growth`): the cost may not grow 10 times. A runner's speed
+// cancels out of that, and a quadratic blow-up (16 times) does not.
 
 /// `unit` repeated to `bytes`, then `tail`.
 fn shape(unit: &str, bytes: usize, tail: &str) -> String {
@@ -1147,16 +1134,18 @@ const SHAPES: &[(&str, &str)] = &[
 
 #[test]
 fn every_review_shape_is_linear_and_quick_at_100_kb() {
-    // C1: 4x input costs less than 10x time (never judged below a 0.5 s floor), best of three; the absolute
-    // bound is only a catastrophe guard, since a runner's speed is not the code's
+    // C1: 4x input (25 KB to 100 KB) costs less than 10x time
     let mut slow = Vec::new();
     for &(unit, tail) in SHAPES {
-        let (small, _) = best_timed(&shape(unit, 25_000, tail));
-        let (large, done) = best_timed(&shape(unit, 100_000, tail));
-        if large >= CATASTROPHE || large >= (small * 10).max(SCALE_FLOOR) {
-            slow.push(format!(
-                "{unit:?}: 25 KB {small:?}, 100 KB {large:?} (complete: {done})"
-            ));
+        let growth = measure_growth(
+            25_000,
+            |bytes| shape(unit, bytes, tail),
+            |text| {
+                analyze(text, HOME);
+            },
+        );
+        if growth.is_slow() {
+            slow.push(format!("{unit:?}: {}", growth.describe()));
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
@@ -1166,28 +1155,73 @@ fn every_review_shape_is_linear_and_quick_at_100_kb() {
 fn long_everyday_commands_finish_within_the_budget() {
     // the budget stops only absurd shapes (chains of more than about 64 wrappers); a long file or package
     // list after wrappers, runners, xargs, parallel, watch or fd must still be analyzed in full
-    let files: String = (0..5000).map(|k| format!(" src/file{k}.ts")).collect();
-    let pkgs: String = (0..300).map(|k| format!(" pkg{k}")).collect();
-    for command in [
-        format!("npx eslint{files}"),
-        format!("sudo -u x timeout 5 nice npx eslint{files}"),
-        format!("timeout 600 mytool{files}"),
-        format!("npx --foo-bar baz{files}"),
-        format!("sudo npm i -D{pkgs}"),
+    // Each command is built for a size n (files, packages or wrappers) and again for 4n: the cost may not
+    // grow 10 times, and both stay complete. The sizes are the original commands at 4n.
+    let files = |k: usize| -> String { (0..k).map(|k| format!(" src/file{k}.ts")).collect() };
+    let pkgs = |k: usize| -> String { (0..k).map(|k| format!(" pkg{k}")).collect() };
+    type Build = Box<dyn Fn(usize) -> String>;
+    let commands: Vec<(usize, Build)> = vec![
+        (1250, Box::new(move |k| format!("npx eslint{}", files(k)))),
+        (
+            1250,
+            Box::new(move |k| format!("sudo -u x timeout 5 nice npx eslint{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("timeout 600 mytool{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("npx --foo-bar baz{}", files(k))),
+        ),
+        (75, Box::new(move |k| format!("sudo npm i -D{}", pkgs(k)))),
         // SH-FW review I-3: more than 64 `:::` inputs are too complex (fw_review_a.rs)
-        format!("parallel gzip :::{}", &files[..886]),
-        format!("echo{files} | xargs npx prettier --check"),
-        format!("env -S 'npx eslint'{files}"),
-        format!("watch -n1 npx eslint{files}"),
-        format!("fd -e ts -x npx prettier --check{files}"),
-        format!("doppler run -- npx eslint{files}"),
-        format!("sudo{} ls", " sudo".repeat(63)),
-        // 63 wrappers: more than 64 alternates would be too complex (SH-FW review I-3)
-        format!("{}ls", "sudo env nohup ".repeat(21)),
-    ] {
-        let (took, done) = best_timed(&command);
-        assert!(done, "{}...: incomplete", &command[..60]);
-        assert!(took < CATASTROPHE, "{}...: {took:?}", &command[..60]);
+        (
+            16,
+            Box::new(move |k| format!("parallel gzip :::{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("echo{} | xargs npx prettier --check", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("env -S 'npx eslint'{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("watch -n1 npx eslint{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("fd -e ts -x npx prettier --check{}", files(k))),
+        ),
+        (
+            1250,
+            Box::new(move |k| format!("doppler run -- npx eslint{}", files(k))),
+        ),
+        // 64 wrappers at 4n: more would be too complex
+        (
+            16,
+            Box::new(|k| format!("sudo{} ls", " sudo".repeat(k - 1))),
+        ),
+        // 60 wrappers at 4n: more than 64 alternates would be too complex (SH-FW review I-3)
+        (
+            5,
+            Box::new(|k| format!("{}ls", "sudo env nohup ".repeat(k))),
+        ),
+    ];
+    for (n, build) in &commands {
+        let sample = build(*n);
+        growth::assert_grows_slowly(
+            &format!("{}...", &sample[..30.min(sample.len())]),
+            *n,
+            build,
+            |command| {
+                let a = analyze(command, HOME);
+                assert!(!a.incomplete, "{}...: incomplete", &command[..30]);
+            },
+        );
     }
 }
 
@@ -1203,9 +1237,20 @@ fn long_wrapper_chains_still_show_the_install() {
         "sudo ",
         "timeout 5 ",
     ] {
-        let command = format!("{}npx playwright install", unit.repeat(20));
+        let chain = |n: usize| format!("{}npx playwright install", unit.repeat(n));
+        // the install of a 20-wrapper chain is still seen
+        assert_runs(&[chain(20).as_str()]);
+        // The cost of a chain is a polynomial of its length above 2 (a chain over 64 is too complex), not
+        // linear: 8 wrappers cost 14 to 23 microseconds and 32 cost 90 to 410. So the growth limit is that
+        // of a capped size (a cubic or steeper cost fails it) ...
+        growth::assert_grows_within(unit, 8, growth::CAPPED_LIMIT, chain, |command| {
+            analyze(command, HOME);
+        });
+        // ... and the longest chain, where the budget stops the analysis (under a millisecond), gets a
+        // bound no runner comes near: only a blow-up reaches it
+        let longest = chain(64);
         let start = Instant::now();
-        assert_runs(&[&command]);
-        assert!(start.elapsed() < CATASTROPHE, "{command}");
+        analyze(&longest, HOME);
+        assert!(start.elapsed() < Duration::from_secs(1), "{unit:?} x 64");
     }
 }

@@ -9,6 +9,7 @@ pub mod compat;
 pub mod doctor;
 pub mod fetch;
 pub mod guardrails_loc;
+pub mod inbox;
 pub mod packs;
 pub mod project;
 pub mod project_rules;

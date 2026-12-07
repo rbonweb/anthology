@@ -930,6 +930,13 @@ const AGENT_PROBES: &[fn() -> bool] = &[];",
             sig: "    fn test_all_agent_probes_and_arms_in_process() {",
             gone: None,
         },
+        // Reads the Cursor hook and the Pi extension, both deleted. The Claude hook's version
+        // floor is still run against a stub atl by tests/hook_decision_protocol_test.rs.
+        Op::Drop {
+            path: "src/hooks/hook_check.rs",
+            sig: "    fn test_shipped_hooks_gate_on_the_release_that_added_rewrite() {",
+            gone: None,
+        },
         // ---- 6. hook subcommands and hook_cmd handlers: Claude only
         Op::Sub {
             path: "src/lib.rs",
@@ -1870,7 +1877,8 @@ const AGENT_PROBES: &[fn() -> bool] = &[];",
             "tests/omp_init_test.rs",
             "tests/trae_hook_test.rs",
         ]),
-        // ---- 1b. Cargo.toml: comments, unused getrandom, engine/LICENSE assets
+        // ---- 1b. Cargo.toml: comments, engine/LICENSE assets (getrandom stays: upstream 1.3.0's
+        // local invocation ids in src/core/invocation.rs use it)
         Op::Sub {
             path: "Cargo.toml",
             old: r#"# Two crates, one binary. `atl` (Apache-2.0) is the CLI; `engine` (BUSL-1.1)
@@ -1908,12 +1916,6 @@ const AGENT_PROBES: &[fn() -> bool] = &[];",
             new: r"# anthology atl-trim: no features; the BUSL `engine` feature is removed.
 ",
             done: None,
-        },
-        Op::Cut {
-            path: "Cargo.toml",
-            old: r#"getrandom = "0.4"
-"#,
-            gone: "getrandom = ",
         },
         Op::Cut {
             path: "Cargo.toml",
@@ -1963,19 +1965,35 @@ const AGENT_PROBES: &[fn() -> bool] = &[];",
 "#,
             gone: r#"("src/core/classify.rs", "var(env)")"#,
         },
-        Op::Cut {
+        Op::Sub {
             path: "tests/hook_decision_protocol_test.rs",
-            old: r#"            (
-                ".claude/hooks/atl-rewrite.sh",
-                "/hookSpecificOutput/updatedInput/command",
-                "/hookSpecificOutput/permissionDecision",
-            ),
-            (
-                "hooks/cursor/atl-rewrite.sh",
-                "/updated_input/command",
-                "/permission",
-            ),
-"#,
+            old: r#"for hook in ["hooks/claude/atl-rewrite.sh", "hooks/cursor/atl-rewrite.sh"] {"#,
+            new: r#"for hook in ["hooks/claude/atl-rewrite.sh"] {"#,
+            done: None,
+        },
+        // The delegates that hand a command to `atl rewrite`: only the Claude hook is left.
+        Op::Cut {
+            path: "tests/rewrite_delegates_test.rs",
+            old: r##"    (".claude/hooks/atl-rewrite.sh", r#"atl rewrite -- "$CMD""#),
+"##,
+            gone: r#"(".claude/hooks/atl-rewrite.sh""#,
+        },
+        Op::Cut {
+            path: "tests/rewrite_delegates_test.rs",
+            old: r##"    ("hooks/cursor/atl-rewrite.sh", r#"atl rewrite -- "$CMD""#),
+    (
+        "hooks/hermes/atl-rewrite/__init__.py",
+        r#"["atl", "rewrite", "--", command]"#,
+    ),
+    (
+        "hooks/pi/atl.ts",
+        r#"pi.exec("atl", ["rewrite", "--", cmd]"#,
+    ),
+    (
+        "openclaw/index.ts",
+        r#"execFileSync("atl", ["rewrite", "--", command]"#,
+    ),
+"##,
             gone: r#""hooks/cursor/atl-rewrite.sh""#,
         },
         Op::Rm(&[

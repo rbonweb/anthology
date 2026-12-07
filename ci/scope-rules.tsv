@@ -99,6 +99,7 @@ port/*	pkg:repo-tests
 docs/*	pkg:repo-tests
 evals/*	pkg:repo-tests
 scripts/*	pkg:repo-tests
+extensions/*	pkg:repo-tests
 ci/*	pkg:repo-tests
 .github/*	pkg:repo-tests
 .claude/settings.json	pkg:repo-tests

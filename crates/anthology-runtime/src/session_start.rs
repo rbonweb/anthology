@@ -130,6 +130,9 @@ pub const NOT_A_REPO: &str = "anthology: this folder is not a git repo, but git 
 /// Said after the guide for a repo approved in setup. The architect run for a missing project
 /// map is for those repos only, so it is not in the guide itself, which every repo gets.
 pub const MAP_LINE: &str = "This repo is approved in /anthology:setup. Before planning, read `.claude/memory/reference-project-map.md`; missing: dispatch anthology:architect.";
+/// Said after the map line for an approved repo that turned the helper on, when the helper's
+/// config and key file pass [`anthology_helper::gate::config_ready`].
+pub const HELPER_LINE: &str = "Helper on: send Haiku-tier work (clear-spec bulk writing with tests; lookups, searches, big digests, summaries of logs or test output, first drafts of docs and PR bodies from a diff) to `anthology helper run --mode write|read --spec FILE --scope PATH,... [--test CMD --test-image IMG] [--mcp SERVER] [--input FILE] [--urgent]` as a background command, not to a Haiku subagent. Name the MCP servers the job needs, or none. Read only its result; a read job's answer is the file at its `out` path. Not design, reviews, UI, security work, credentials or the web. Opus or Sonnet checks helper output before merge. On `quota`, dispatch Sonnet now when `on_quota` is `sonnet` or `resets_at` is null, else wait for `resets_at` while other work remains; on `failed` or `unavailable`, dispatch Sonnet with the log path when there is one.";
 /// An approved repo turned the routing guide off; the safety floor stays.
 pub const GUIDE_OFF: &str = "anthology: routing guide turned off by .claude/anthology.json (this repo is approved in /anthology:setup); the safety rules stay";
 /// An approved repo turned the delegation mod off.
@@ -506,6 +509,7 @@ pub mod label {
     pub const SUBAGENT: &str = "the subagent model check";
     pub const GIT_FOLDER: &str = "the git folder check";
     pub const MEMORY: &str = "memory sync";
+    pub const HELPER_IDS: &str = "the helper connection ids sync";
     pub const GUIDE: &str = "reading the routing guide";
     pub const PROJECT: &str = "reading the repo's own agents and skills";
     pub const SWITCHES: &str = "reading the repo's .claude/anthology.json";
@@ -1004,20 +1008,54 @@ fn switch_notes(env: &Env, cwd: &Path) -> (bool, Vec<String>) {
             )),
         }
     }
+    if project::opt_in_state(env, cwd, project::HELPER_KEY) == project::Switch::Ignored {
+        notes.push(project::HELPER_IGNORED.to_string());
+    }
     (guide_off, notes)
 }
 
 /// What follows the guide for this repo, as blocks separated by a blank line: its own agents
 /// and skills with the agent choice ([`project::section`]), and, for an approved repo,
-/// [`MAP_LINE`]. Empty for none. A choice the repo's file made but is not approved to make is
-/// ignored, and the note for it goes to `warnings`.
-fn repo_extras(env: &Env, cwd: &Path, repo: &Path, warnings: &mut Vec<String>) -> String {
+/// [`MAP_LINE`] and, when the repo turned the helper on and it is ready, [`HELPER_LINE`]. Empty
+/// for none. A choice the repo's file made but is not approved to make is
+/// ignored, and the note for it goes to `warnings`. The helper line ends with one sentence on
+/// whether the default role's model can be reached on Console
+/// ([`anthology_helper::session_check`]). `clock` is epoch seconds, for its cache, and the seconds
+/// since the hook started: the check is left out (the line stays) when its limit no longer fits
+/// in [`DEADLINE`].
+fn repo_extras(
+    env: &Env,
+    cwd: &Path,
+    repo: &Path,
+    clock: (i64, f64),
+    warnings: &mut Vec<String>,
+) -> String {
+    let (now, elapsed) = clock;
     let mut blocks = Vec::new();
     let (choice, ignored) = project::agent_choice(env, cwd);
     warnings.extend(ignored);
     blocks.extend(project::section(repo, &compat::config_dir(env), &choice));
     if project::repo_approved(env, cwd) {
         blocks.push(MAP_LINE.to_string());
+        // The repo is already known to be approved, so read the switch directly:
+        // `opt_in_state` would ask git for the approval a second time.
+        if project::switch(&project::repo_dir(cwd), project::HELPER_KEY) == Some(true)
+            && anthology_helper::gate::config_ready(env)
+        {
+            let room = elapsed <= DEADLINE - anthology_helper::session_check::LIMIT.as_secs_f64();
+            let sentence = room
+                .then(|| anthology_helper::session_check::sentence(env, now))
+                .flatten();
+            blocks.push(match sentence {
+                Some(sentence) => format!("{HELPER_LINE} {sentence}"),
+                None => HELPER_LINE.to_string(),
+            });
+        }
+        // The owner's answers the lead has not seen, and how many items still wait.
+        let inbox = crate::inbox::notice(&crate::inbox::Inbox::at(repo), true);
+        if !inbox.is_empty() {
+            blocks.push(inbox);
+        }
     }
     blocks.join("\n\n")
 }
@@ -1382,6 +1420,20 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
         warnings.extend(w);
     }
 
+    step(
+        &mut warnings,
+        label::HELPER_IDS,
+        |w| {
+            // The plugin option reaches only hook processes, so this hook copies it into the
+            // helper's own files. A bad id is one note and nothing is synced.
+            if let Err(e) = anthology_helper::plugin_option::sync(env) {
+                w.push(format!("anthology helper: {}", cut(&e.note(), 400)));
+            }
+            Ok(())
+        },
+        (),
+    );
+
     let (memory, messages) = memory_step(&mut warnings, &cwd, env, deps);
     // A compact that runs in a git worktree the session moved into (or an agent's worktree)
     // really writes that worktree's setting, but the notice is noise mid-session: keep it quiet.
@@ -1430,7 +1482,8 @@ fn run_inner(env: &Env, stdin: &str, deps: &SessionDeps<'_>) -> Result<String, P
                     label::PROJECT,
                     |w| {
                         fault(deps, "_repo_extras")?;
-                        Ok(repo_extras(env, &cwd, &repo, w))
+                        let now = (deps.now)().floor() as i64;
+                        Ok(repo_extras(env, &cwd, &repo, (now, elapsed()), w))
                     },
                     String::new(),
                 );

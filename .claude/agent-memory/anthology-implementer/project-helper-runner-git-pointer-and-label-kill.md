@@ -1,0 +1,9 @@
+---
+name: 'Helper runner: .git file check, pinned status, docker label kill'
+description: 'How run.rs keeps host git and docker safe: pointer check, pinned scope::changes, fail-closed label kill'
+metadata:
+  type: project
+  modified: 2026-12-06
+---
+
+The worker and the test container can write the worktree .git file, and git run in the folder follows it to a git directory the worker made (core.fsmonitor, a clean filter, hooks run on the host). run.rs saves the bytes git wrote (worktree::create) and fails the job when the file differs (size first, then bytes), before each scope::changes and before commit. scope::changes takes the worktree git dir and runs like commit: SAFE_CONFIG, git_env, --git-dir, --work-tree, and --ignore-submodules=all, because status inside a gitlink folder the worker filled with a repo runs that repo clean filter on the host. Test: a_gitlink_the_worker_fills_with_a_repo_runs_none_of_its_code_on_the_host (red without the flag). Test containers carry the label anthology-helper-run=<run_id> (the worker run-tests wrapper and DockerTests::run_for_job). kill_test_containers lists, kills, lists again, and fails closed: a failed kill or a container still listed ends the job failed with the reason test containers could not be stopped, before any git runs in the folder (after each worker stop and each test run). A docker that cannot start at all is no failure. Drop ignores the result. finish turns any non-done end into interrupted (no record) when the cancel flag is set. Docker env is cleared to PATH, HOME, DOCKER_HOST and DOCKER_CONTEXT. Tests use the committed tests/data/fake-docker.sh, steered by the file HOME/fake-docker.mode (stuck, killfail); its ps answers with ids once, then none. changed_lines uses --git-dir plus SAFE_CONFIG and git_env. Discard failure in tests: git checkout --detach in the folder.

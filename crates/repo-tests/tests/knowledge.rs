@@ -266,7 +266,7 @@ mod knowledge_folders_test {
     #[test]
     fn test_expected_set_is_the_22_plus_the_other_seven() {
         assert_eq!(repo::stripped_knowledge().len(), 22);
-        assert_eq!(repo::expected_knowledge().len(), 57);
+        assert_eq!(repo::expected_knowledge().len(), 64);
     }
 
     /// Every `target` of `vendor/sources.json` that is a folder directly under the knowledge folder.
@@ -701,11 +701,11 @@ mod caveman_test {
                 str_of(get(&e, "ref")),
                 str_of(get(&e, "license"))
             ),
-            ("skills/caveman", "v4.1.0", "Apache-2.0")
+            ("skills/caveman", "v5.1.0", "Apache-2.0")
         );
         assert_eq!(
             str_of(get(&e, "commit")),
-            "1e91f1306d602d4ca23618701b1185575ae1869b"
+            "35c0b3066f039a5e49f07faec2585270da15e37f"
         );
     }
 }

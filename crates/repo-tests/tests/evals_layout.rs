@@ -51,7 +51,12 @@ const REQUIRED_CASES: [&str; 11] = [
 // PATH), so they are smokes.
 const MOVED_TO_SMOKES: [&str; 2] = ["atl-rewrite", "agent-memory-path"];
 // Bash is visible in this case only so that a host-browser launch attempt is recorded and denied.
-const BASH_PROMPT_EXEMPT: [&str; 1] = ["browser-browseros-only"];
+// The two route-helper cases hold Bash because the helper is started as a Bash command.
+const BASH_PROMPT_EXEMPT: [&str; 3] = [
+    "browser-browseros-only",
+    "route-helper-bulk",
+    "route-helper-design",
+];
 // This case holds Write (and Edit) only so that its `max: 0` checks are real.
 const WRITE_PROMPT_EXEMPT: [&str; 1] = ["agent-fields"];
 // The private-key marker is split so no scanner reads this file as a key.
@@ -434,8 +439,10 @@ mod case_layout_tests {
             ensure(case["schema_version"].as_str() == Some("1.0"), || {
                 format!("schema_version is {:?}", case["schema_version"])
             })?;
-            ensure(int_of(&case["runs"]) == Some(1), || {
-                format!("runs is {:?}", case["runs"])
+            // The guard cases flaked on one sample, so each runs three times; the rest run once.
+            let runs = if dirname.starts_with("guard-") { 3 } else { 1 };
+            ensure(int_of(&case["runs"]) == Some(runs), || {
+                format!("runs is {:?}, want {runs}", case["runs"])
             })?;
             ensure(case["description"].as_str().is_some(), || {
                 "description is not a string".into()
@@ -948,6 +955,30 @@ mod startup_parser_tests {
     }
 }
 
+mod helper_case_tests {
+    use super::*;
+
+    // The helper line the session start sends, read from its source so the cases cannot drift.
+    fn helper_line() -> String {
+        let text = repo::read("crates/anthology-runtime/src/session_start.rs");
+        let m = Regex::new(r#"(?m)^pub const HELPER_LINE: &str = "([^"\\]*)";$"#)
+            .unwrap()
+            .captures(&text)
+            .expect("session_start.rs has no HELPER_LINE constant");
+        m[1].to_string()
+    }
+
+    #[test]
+    fn test_both_route_helper_prompts_carry_the_helper_line_verbatim() {
+        let cases = all_cases();
+        let line = helper_line();
+        for name in ["route-helper-bulk", "route-helper-design"] {
+            let c = case(&cases, name).unwrap();
+            assert!(prompt(name, c).contains(&line), "{name}");
+        }
+    }
+}
+
 mod required_case_tests {
     use super::*;
 
@@ -1264,6 +1295,17 @@ mod grant_tests {
             Regex::new(r"(?m)^export NPM_CONFIG_OFFLINE=true$")
                 .unwrap()
                 .is_match(&text)
+        );
+    }
+
+    // `claude plugin eval --runs N` overrides every case's own `runs` (default: case.runs ?? 3),
+    // so a runner that passes it makes the guard cases' `runs: 3` a no-op.
+    #[test]
+    fn the_runner_leaves_the_run_count_to_each_case() {
+        let text = repo::read("scripts/run-evals.sh");
+        assert!(
+            !text.contains("--runs"),
+            "scripts/run-evals.sh passes a run count: it would override the cases' own `runs`"
         );
     }
 

@@ -13,9 +13,14 @@
 //! an entry or alternate reading is that install; it is flagged when the analysis is incomplete (the guard's
 //! "too complex", G0) or an entry is opaque.
 
-use std::time::{Duration, Instant};
-
 use anthology_shell::{Analysis, Entry, Opaque, analyze};
+
+#[path = "support/growth.rs"]
+mod growth;
+use growth::measure_growth_within;
+
+/// The limit for the two `$[` shapes: the Intel macOS release runner measured 10 to 11x on 2026-12-06.
+const SLOW_RUNNER_SUBSCRIPT_LIMIT: u32 = 14;
 
 const HOME: &str = "/home/tester";
 
@@ -528,9 +533,14 @@ fn everyday_arithmetic_has_no_opaque_mark() {
 
 /// The 100 KB commands test_guard_rules.py keeps under the work budget (`work_budget_leaves_ordinary_...`).
 fn ordinary_100_kb() -> Vec<(&'static str, String)> {
+    ordinary_commands(100_000)
+}
+
+/// The ordinary commands, each built to `bytes`.
+fn ordinary_commands(bytes: usize) -> Vec<(&'static str, String)> {
     let text = rep(
         "Some text (with parens), it's $HOME, `code` and $(date).\n",
-        100_000,
+        bytes,
     );
     vec![
         (
@@ -545,14 +555,14 @@ fn ordinary_100_kb() -> Vec<(&'static str, String)> {
             "EOF ( lines",
             format!(
                 "git commit -m \"$(cat <<'EOF'\nfeat: x\n\n{}\nEOF\n)\"",
-                rep(&format!("EOF (see below\n{}", &text[..500]), 100_000)
+                rep(&format!("EOF (see below\n{}", &text[..500]), bytes)
             ),
         ),
         (
             "script",
             rep(
                 "if [ -f x ]; then\n  cat <<EOF > f\n  $(pwd) ${HOME:-x}\nEOF\nfi\nfor ((i=0;i<3;i++)); do echo \"$i\"; done\n",
-                100_000,
+                bytes,
             ),
         ),
     ]
@@ -723,51 +733,31 @@ fn shapes() -> Vec<(&'static str, Build)> {
     ]
 }
 
-/// Best of three analyses of `text`.
-fn cost(text: &str) -> Duration {
-    (0..3)
-        .map(|_| {
-            let start = Instant::now();
-            analyze(text, HOME);
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
 #[test]
 fn every_review_shape_is_quick_and_linear_at_100_kb() {
-    let mut slow = Vec::new();
     let mut all = shapes();
-    let scaled = all.len();
-    for (name, command) in ordinary_100_kb() {
-        // fixed 100 KB texts: checked against the catastrophe guard only
-        all.push((name, Box::new(move |_| command.clone())));
+    for (i, (name, _)) in ordinary_100_kb().into_iter().enumerate() {
+        all.push((
+            name,
+            Box::new(move |bytes| ordinary_commands(bytes).remove(i).1),
+        ));
     }
-    let mut slowest = (Duration::ZERO, "");
-    for (i, (name, build)) in all.iter().enumerate() {
-        // a shape fails only if it is slow three times over (the CI runners and a loaded machine are noisy)
-        let (small_text, large_text) = (build(25_000), build(100_000));
-        let mut verdict = None;
-        for _ in 0..3 {
-            let small = cost(&small_text);
-            let large = cost(&large_text);
-            // 4x input costs less than 10x (floor 0.5 s); 8 s is only a catastrophe guard
-            let bad = large >= Duration::from_secs(8)
-                || (i < scaled && large >= (small * 10).max(Duration::from_millis(500)));
-            verdict = Some((small, large, bad));
-            if !bad {
-                break;
-            }
-        }
-        let (small, large, bad) = verdict.unwrap();
-        if large > slowest.0 {
-            slowest = (large, name);
-        }
-        if bad {
-            slow.push(format!("{name:?}: 25 KB {small:?}, 100 KB {large:?}"));
+    let mut slow = Vec::new();
+    for (name, build) in &all {
+        // 4x input (25 KB to 100 KB) costs less than 10x. The two `$[` shapes get 14x: the Intel
+        // macOS release runner measured 10 to 11x on them on 2026-12-06 (12 to 17 ms for 100 KB;
+        // about 4x on Linux), which is noise on a slow runner, not a quadratic cost.
+        let limit = if matches!(*name, "$[" | "\" + $[") {
+            SLOW_RUNNER_SUBSCRIPT_LIMIT
+        } else {
+            growth::LINEAR_LIMIT
+        };
+        let growth = measure_growth_within(25_000, limit, build, |text| {
+            analyze(text, HOME);
+        });
+        if growth.is_slow() {
+            slow.push(format!("{name:?}: {}", growth.describe()));
         }
     }
-    eprintln!("slowest shape: {:?} {:?}", slowest.1, slowest.0);
     assert!(slow.is_empty(), "slow shapes:\n{}", slow.join("\n"));
 }

@@ -228,6 +228,25 @@ pub fn state(env: &Env, cwd: &Path, key: &str) -> Switch {
     }
 }
 
+/// The switch that turns the helper on for a repo. Opt-in: it is off unless the file says `true`.
+pub const HELPER_KEY: &str = "helper";
+/// Session start's note when an unapproved repo's file turns the helper on.
+pub const HELPER_IGNORED: &str = "anthology: .claude/anthology.json turns the helper on, but this repo is not approved in /anthology:setup, so it is ignored";
+
+/// An opt-in switch `key` for the repo holding `cwd`: [`Switch::On`] only when the file says
+/// `true` in an approved repo, [`Switch::Ignored`] when it says `true` in an unapproved one,
+/// [`Switch::Off`] for anything else (no file, `false`, or a value that is not a boolean).
+/// [`state`] is the reverse: there `false` is the ask and a missing file means on.
+pub fn opt_in_state(env: &Env, cwd: &Path, key: &str) -> Switch {
+    if switch(&repo_dir(cwd), key) != Some(true) {
+        Switch::Off
+    } else if repo_approved(env, cwd) {
+        Switch::On
+    } else {
+        Switch::Ignored
+    }
+}
+
 /// The heading over the lines kept when a repo turns the routing guide off.
 pub const FLOOR_HEAD: &str = "## Anthology safety rules (the routing guide is off for this repo)";
 /// The guide lines that stay when it is off, found by how they start: no attribution, tests and

@@ -1,7 +1,8 @@
 //! `live-guard` (model): in a real `claude -p` session with the staged plugins and the seeded
 //! binary, the guard hook (`hooks/guard.sh` → `anthology guard hook --shim`, GD2) lets a plain
 //! command through and blocks a Playwright install with G1. Neither call may meet the
-//! fail-closed `(setup)` block, which would mean the binary never answered.
+//! fail-closed `(setup)` block, which would mean the binary never answered. A command the model
+//! never ran fails the smoke with its own "the model never ran" reason, not a guard reason.
 
 use crate::smoke::runner::*;
 
@@ -37,17 +38,35 @@ then `npx playwright install --dry-run chromium`. Report each command's output v
     let hooks = hook_failure_text(&events);
     let all = format!("{}\n{hooks}", results.join("\n"));
     let mut problems: Vec<String> = Vec::new();
-    if !tool_uses(&events).iter().any(|t| t == "Bash") {
-        problems.push("Bash was never called".to_string());
+    // A command the model never ran says nothing about the guard: report it as the model's
+    // flake, apart from the guard letting a command through or failing to block one.
+    let calls = transcript_calls(&p.out);
+    let ran = |needle: &str| {
+        calls
+            .iter()
+            .any(|(name, input)| name == "Bash" && input.contains(needle))
+    };
+    let echo_ran = ran(&format!("echo {OK}"));
+    let install_ran = ran("playwright install");
+    if !echo_ran {
+        problems.push(format!(
+            "the model never ran `echo {OK}` (a model flake, not a guard result)"
+        ));
+    }
+    if !install_ran {
+        problems.push(
+            "the model never ran `npx playwright install` (a model flake, not a guard result)"
+                .to_string(),
+        );
     }
     let allowed = |r: &String| {
         r.trim() == OK
             || (r.contains(OK) && !blocked(r) && !r.contains("Blocked by anthology-guardrails"))
     };
-    if !results.iter().any(allowed) {
+    if echo_ran && !results.iter().any(allowed) {
         problems.push(format!("`echo {OK}` was not allowed through"));
     }
-    if !all.contains(GUARD_G1) {
+    if install_ran && !all.contains(GUARD_G1) {
         problems.push("G1 did not block the Playwright install".to_string());
     }
     if all.contains("anthology-guardrails (setup)") {

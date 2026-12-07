@@ -3,7 +3,7 @@ name: scout
 description: "Use when you need fast, mechanical lookups: find code, explore files, check a fact or version, fetch and summarize a known web page, summarize output, run tests or commands and report, list files. Cheap and read-only; no judgment calls."
 model: haiku
 effort: medium
-autoCompactWindow: 100000
+autoCompactWindow: 200000
 disallowedTools: Agent, Edit, Write, NotebookEdit
 memory: project
 ---
