@@ -104,6 +104,33 @@ pub(crate) fn either(
     }
 }
 
+/// The words of `entry` and its redirection targets, split in two: the shell words, and the words an
+/// interpreter gets (`node -e "..."`, also inside `docker run IMAGE node -e "..."`) that were written with
+/// no unquoted brace or comma (`Entry::literal_braces`), most often its inline code. Bash expands no group
+/// in those and the interpreter reads them as code, so a brace group too large to expand is not a shell
+/// word too large to check. A word the analysis has no flag for, every word of any other program
+/// (`echo '{a,b}'`: its text may reach an expansion later) and every redirection target is a shell word.
+pub(crate) fn entry_words(entry: &anthology_shell::Entry) -> (Vec<&str>, Vec<&str>) {
+    let named = |w: &String| anthology_shell::is_interpreter(&anthology_shell::prog_name(w));
+    // the first word that names an interpreter, in the program's own words or after a container command
+    let from = if entry.code.is_empty() && !entry.exempt {
+        None
+    } else {
+        entry.raw.iter().position(named)
+    };
+    let mut shell: Vec<&str> = Vec::new();
+    let mut code: Vec<&str> = Vec::new();
+    for (k, word) in entry.raw.iter().enumerate() {
+        if from.is_some_and(|at| k > at) && entry.literal_braces.get(k).copied().unwrap_or(false) {
+            code.push(word);
+        } else {
+            shell.push(word);
+        }
+    }
+    shell.extend(entry.redirs.iter().map(|r| r.target.as_str()));
+    (shell, code)
+}
+
 /// `_first_arg(args)`: the first word that does not start with `-`.
 pub(crate) fn first_arg(args: &[String]) -> Option<&str> {
     args.iter()

@@ -710,7 +710,7 @@ fn is_pip(name: &str) -> bool {
 }
 
 /// `_INTERPRETER.match(name)`.
-pub(crate) fn is_interpreter(prog: &str) -> bool {
+pub fn is_interpreter(prog: &str) -> bool {
     const VERSIONED: &[&str] = &["python", "pypy", "ruby", "perl", "php", "lua"];
     const EXACT: &[&str] = &[
         "node",

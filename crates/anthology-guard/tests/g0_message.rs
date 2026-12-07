@@ -9,8 +9,8 @@ mod gd;
 use anthology_guard::host::{self, ATTENDED_VAR, ENTRYPOINT_VAR, MODE_VAR};
 use anthology_guard::{
     HookResult, LONE_BACKTICK_HINT, PROGRAM_HINT, QUOTED_SCRIPT_HINT, Rule, SOURCE_HINT,
-    STDIN_SHELL_HINT, SUBSCRIPT_HINT, TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, Verdict, check_explained,
-    check_with, decide, decide_for, decide_with,
+    STDIN_SHELL_HINT, SUBSCRIPT_HINT, TOO_COMPLEX, TOO_COMPLEX_EMBEDDED, Verdict,
+    WRITTEN_SCRIPT_HINT, check_explained, check_with, decide, decide_for, decide_with,
 };
 use anthology_pycompat::json::{self, Map, PY_DEFAULT, Value};
 use anthology_shell::{Limits, Opaque};
@@ -101,11 +101,13 @@ fn a_sourced_file_names_the_cause() {
         explained(SOURCED_FILE),
         (Verdict::TooComplex, Some(Opaque::Source))
     );
+    // the file is one the same text wrote: the hint names the rewrite (`hints_for` keeps the plain
+    // `SOURCE_HINT` for a command it cannot read the writing in)
     assert_eq!(
         plain(SOURCED_FILE).stderr,
-        format!("{G0}{TOO_COMPLEX}{SOURCE_HINT}\n")
+        format!("{G0}{TOO_COMPLEX}{WRITTEN_SCRIPT_HINT}\n")
     );
-    // a shell given a script file the text wrote is the same cause
+    // a shell given a script file the text wrote is the same cause, and its hint names the rewrite
     let script = "printf 'npx playwright install' > p.sh; sh p.sh 1";
     assert_eq!(
         explained(script),
@@ -113,7 +115,7 @@ fn a_sourced_file_names_the_cause() {
     );
     assert_eq!(
         plain(script).stderr,
-        format!("{G0}{TOO_COMPLEX}{SOURCE_HINT}\n")
+        format!("{G0}{TOO_COMPLEX}{WRITTEN_SCRIPT_HINT}\n")
     );
     assert_eq!(
         SOURCE_HINT,

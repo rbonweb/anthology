@@ -3,7 +3,7 @@
 use anthology_pycompat::json::Value;
 use anthology_shell::Entry;
 
-use super::{Limit, either};
+use super::{Limit, either, entry_words};
 use crate::paths::{Paths, code_strings, path_strings, search_roots};
 
 /// `_PLAIN_TEXT_KEYS`: written text and the shell command, never read as paths.
@@ -50,15 +50,14 @@ pub(crate) fn g3_input(tool_name: &str, input: &Value, paths: &Paths<'_>) -> Res
 /// `_g3(entry, home)`: a profile path among the words or redirection targets, or spelled
 /// inside the code the entry runs.
 pub(crate) fn g3(entry: &Entry, paths: &Paths<'_>) -> Result<bool, Limit> {
-    let words: Vec<&str> = entry
-        .raw
-        .iter()
-        .map(String::as_str)
-        .chain(entry.redirs.iter().map(|r| r.target.as_str()))
-        .collect();
+    let (words, code_words) = entry_words(entry);
     let cwd = entry.cwd.as_deref();
+    let predicate = |p: &Paths<'_>, c: &str, cwd: Option<&str>| p.is_profile_path(c, cwd, false);
     either(
-        paths.words_hit(&words, cwd, |p, c, cwd| p.is_profile_path(c, cwd, false)),
-        || paths.code_hits_profile(&entry.code, cwd, true),
+        either(paths.words_hit(&words, cwd, predicate), || {
+            paths.code_words_hit(&code_words, cwd, predicate)
+        }),
+        // inline code is not a shell word: no G0 for a brace group too large to expand
+        || paths.code_hits_profile(&entry.code, cwd, false),
     )
 }

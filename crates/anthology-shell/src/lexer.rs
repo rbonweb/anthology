@@ -71,6 +71,11 @@ pub struct Segment {
     /// `tokens` (the lenient split, an array's words): a missing entry is `false`. Never true for a word with
     /// an unquoted, escaped or double-quoted part, an ANSI-C `$'...'` or a substitution.
     pub(crate) single: Vec<bool>,
+    /// For each word of `tokens`, whether no `{`, `}` or `,` stood in it outside quotes and escapes, so bash
+    /// brace-expands nothing in it (`node -e "const f = () => { return a/b }"`): the quotes hid the braces.
+    /// Shorter than `tokens` (the lenient split, an array's words): a missing entry is `false`, the
+    /// conservative reading. Never true for a word with an unquoted brace or comma.
+    pub(crate) literal_braces: Vec<bool>,
 }
 
 /// A pipeline's literal stdin text (heredoc bodies, here-strings).
@@ -392,6 +397,8 @@ struct Lexer<'t, 'a> {
     tokens: Vec<String>,
     /// `Segment::single` of the words in `tokens`.
     tokens_single: Vec<bool>,
+    /// `Segment::literal_braces` of the words in `tokens`.
+    tokens_literal: Vec<bool>,
     /// Bytes of the word being built that came from single-quoted text: the word is `Segment::single` when
     /// every byte did.
     single_bytes: usize,
@@ -491,6 +498,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
             group: None,
             tokens: Vec::new(),
             tokens_single: Vec::new(),
+            tokens_literal: Vec::new(),
             single_bytes: 0,
             head_time: false,
             redirs: Vec::new(),
@@ -620,6 +628,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                     self.head_time = word == "time" && !was_quoted && subs.is_empty() && !param;
                 }
                 self.tokens_single.push(single);
+                self.tokens_literal.push(!bare_braces);
                 self.tokens.push(word)
             }
             Some("<<<") => {
@@ -676,10 +685,12 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 defines: false,
                 unseen_subst: held,
                 single: std::mem::take(&mut self.tokens_single),
+                literal_braces: std::mem::take(&mut self.tokens_literal),
             };
             self.out.push((segment, holders, held));
         }
         self.tokens_single.clear();
+        self.tokens_literal.clear();
         self.head_time = false;
         if new_group {
             self.group = None;
@@ -744,6 +755,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 // the elements' substitutions count on the assignment's own segment
                 unseen_subst: false,
                 single: Vec::new(),
+                literal_braces: Vec::new(),
             };
             self.out.push((segment, Vec::new(), false));
         }
