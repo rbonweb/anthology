@@ -6,6 +6,7 @@
 //! the environment or else the passwd entry; GC-2), so every command builds its `Env` the same way.
 
 pub mod atl_install;
+pub mod board;
 pub mod check_repo;
 pub mod doctor;
 pub mod guard;
@@ -78,6 +79,7 @@ commands:
   privacy hook
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
   helper run|connections|setup|report …
+  board github preview|apply [--cwd DIR] [--repo OWNER/REPO] [--workflow labels|server-command|release|reminders]... [--no-templates] [--plugin-root DIR]
   --version
 ";
 
@@ -119,6 +121,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
         Some("slop") => slop::run(rest, stdin),
         Some("privacy") => privacy::run(rest, stdin),
         Some("check-repo") => check_repo::run(rest, stdin),
+        Some("board") => board::run(rest, stdin),
         _ => Output::usage(&format!("unknown command: {}", first.to_string_lossy())),
     }
 }
