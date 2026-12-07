@@ -25,6 +25,12 @@ pub const UNSEEN_VALUE_STOP: &str = "a value the guard cannot see (a command's o
      names) used where the shell evaluates it (arithmetic, a `[[` comparison or `-v` test, a subscript or \
      `${!...}`)";
 
+/// Session audit: `Analysis::named_stop` for a `read`, `mapfile`, `readarray` or `select` in a command that also
+/// holds a word the shell may evaluate as a subscript or an expression (`name[...]`, even in a regex), or
+/// arithmetic: the value it reads cannot be seen, so the command is too complex.
+pub const READ_VALUE_STOP: &str = "a `read`, `mapfile`, `readarray` or `select` in a command that also \
+     holds a word the shell may evaluate (a subscript such as `name[x]`, arithmetic or a `[[` comparison)";
+
 /// A flattened command ready for the per-rule predicates (`_Entry`, field for field, plus `opaque`).
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Entry {
@@ -49,6 +55,11 @@ pub struct Entry {
     /// reached it (`Segment::single`). May be shorter than `raw` (a missing entry is `false`). Additive: the
     /// guard rules ignore it; `evaluates_values` reads it.
     pub single: Vec<bool>,
+    /// For each word of `raw`, whether no `{`, `}` or `,` stood in it outside quotes and escapes
+    /// (`Segment::literal_braces`), so bash brace-expands nothing in it. May be shorter than `raw` (a missing
+    /// entry is `false`). Additive: the guard reads it, so a long quoted script (`node -e "..."`) is not read
+    /// as a brace expansion too large to check.
+    pub literal_braces: Vec<bool>,
 }
 
 /// `analyze()`'s result. `groups` holds every group an entry may reference (ids unique, ascending).
@@ -148,8 +159,20 @@ fn run(
         let unseen_other = ctx.substituted || ctx.unseen_substituted || ctx.glob_values;
         let unseen = unseen_other || unseen_values(&ctx.entries);
         let evaluated = unseen && evaluates_values(&ctx.entries, !ctx.arith_texts.is_empty());
-        let unseen_stop =
-            (evaluated && !unseen_values(&ctx.entries)).then(|| UNSEEN_VALUE_STOP.to_string());
+        // a command that reads input is named on its own (`READ_VALUE_STOP`); one that holds a substitution or a
+        // glob but no such command keeps `UNSEEN_VALUE_STOP`; both together stay unnamed, as before
+        let reads_input = ctx
+            .entries
+            .iter()
+            .any(|e| matches!(e.prog.as_str(), "read" | "mapfile" | "readarray" | "select"));
+        let unseen_stop = evaluated
+            .then(|| match (unseen_values(&ctx.entries), unseen_other) {
+                (false, _) => Some(UNSEEN_VALUE_STOP),
+                (true, false) if reads_input => Some(READ_VALUE_STOP),
+                _ => None,
+            })
+            .flatten()
+            .map(str::to_string);
         let unproven = ctx.unproven
             || (ctx.positional && sets_positionals(&ctx.entries))
             || !calls_only_direct(&ctx.entries, &ctx.alternates, &ctx.function_calls)

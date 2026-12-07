@@ -6,7 +6,7 @@ use anthology_pycompat::json::Value;
 use anthology_shell::Entry;
 
 use super::g3::PLAIN_TEXT_KEYS;
-use super::{Limit, either};
+use super::{Limit, either, entry_words};
 use crate::paths::{Paths, code_strings, path_strings, search_roots};
 
 /// The G7 test on a tool's input: strings under path-like keys, the Glob/Grep search roots,
@@ -43,15 +43,14 @@ pub(crate) fn g7_input(tool_name: &str, input: &Value, paths: &Paths<'_>) -> Res
 /// A key-folder path among the entry's words or redirection targets, or spelled inside the
 /// code the entry runs.
 pub(crate) fn g7(entry: &Entry, paths: &Paths<'_>) -> Result<bool, Limit> {
-    let words: Vec<&str> = entry
-        .raw
-        .iter()
-        .map(String::as_str)
-        .chain(entry.redirs.iter().map(|r| r.target.as_str()))
-        .collect();
+    let (words, code_words) = entry_words(entry);
     let cwd = entry.cwd.as_deref();
+    let predicate = |p: &Paths<'_>, c: &str, cwd: Option<&str>| p.is_key_path(c, cwd);
     either(
-        paths.words_hit(&words, cwd, |p, c, cwd| p.is_key_path(c, cwd)),
-        || paths.code_hits_key(&entry.code, cwd, true),
+        either(paths.words_hit(&words, cwd, predicate), || {
+            paths.code_words_hit(&code_words, cwd, predicate)
+        }),
+        // inline code is not a shell word: no G0 for a brace group too large to expand
+        || paths.code_hits_key(&entry.code, cwd, false),
     )
 }

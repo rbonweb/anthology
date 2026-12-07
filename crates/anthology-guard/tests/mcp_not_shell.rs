@@ -171,23 +171,54 @@ fn bash_keeps_its_full_analysis() {
     assert_eq!(check(&tool, &input, HOME), Verdict::Block(Rule::G3));
     let (tool, input) = gd::bash("npx playwright install");
     assert_eq!(check(&tool, &input, HOME), Verdict::Block(Rule::G1));
-    // the code a command runs is read in full too: the same literal after `python3 -c`
-    let (tool, input) = gd::bash(&format!("python3 -c 'x={}//config'", objects()));
+    // the words of a command that is not an interpreter keep the cap, quoted or not: their text may reach
+    // an expansion later
+    let (tool, input) = gd::bash(&format!("echo '{}/config'", "{a,b}".repeat(13)));
+    assert_eq!(check(&tool, &input, HOME), Verdict::TooComplex);
+    // an unquoted group is a real expansion, whatever program gets the word
+    let (tool, input) = gd::bash(&format!("python3 x.py {}/config", "{a,b}".repeat(13)));
     assert_eq!(check(&tool, &input, HOME), Verdict::TooComplex);
 }
 
-/// The code an interpreter reads from a heredoc is `Entry.code`: it keeps the brace cap, so the
-/// same literal is still too complex there (flipping `cap_blocks` for it makes these fail).
+/// The code an interpreter runs is not a shell word: the script given after `python3 -c` (a quoted word,
+/// so bash expands no group in it) and the text fed to its stdin (`Entry.code`) are code, like the code keys
+/// of a tool input. A word too large to expand there is read with each group as one `*`, and no longer makes
+/// the command too complex (a session audit: a long `node -e "..."` or a `python3 - <<EOF` script gave G0).
 #[test]
-fn a_python_heredoc_keeps_the_brace_cap() {
-    let (tool, input) = gd::bash(&format!("python3 - <<EOF\nx={}//config\nEOF", objects()));
-    assert_eq!(check(&tool, &input, HOME), Verdict::TooComplex);
+fn the_code_an_interpreter_runs_is_read_like_the_code_of_a_tool() {
+    for command in [
+        format!("python3 -c 'x={}//config'", objects()),
+        format!("python3 -c \"x={}//config\"", objects()),
+        format!("python3 - <<EOF\nx={}//config\nEOF", objects()),
+        format!("node <<\"EOF\"\nx={}//config\nEOF", objects()),
+        format!("node -e 'x={}//config'", objects()),
+        format!(
+            "docker run --rm node:24 node -e \"x={}//config\"",
+            objects()
+        ),
+    ] {
+        let (tool, input) = gd::bash(&command);
+        assert_eq!(check(&tool, &input, HOME), Verdict::Allow, "{command}");
+    }
 }
 
+/// ... and a profile path made of brace groups in that code still blocks (G3): each group is read as `*`.
 #[test]
-fn a_node_heredoc_keeps_the_brace_cap() {
-    let (tool, input) = gd::bash(&format!("node <<\"EOF\"\nx={}//config\nEOF", objects()));
-    assert_eq!(check(&tool, &input, HOME), Verdict::TooComplex);
+fn a_profile_path_made_of_brace_groups_in_an_interpreters_code_blocks() {
+    let path = format!("~/.config/chrom{}ium/Default/Cookies", "{,}".repeat(13));
+    for command in [
+        format!("python3 -c 'open(\"{path}\")'"),
+        format!("python3 -c \"open('{path}')\nx={}\"", objects()),
+        format!("python3 - <<EOF\nopen('{path}')\nx={}\nEOF", objects()),
+        format!("node -e \"require('{path}')\"",),
+    ] {
+        let (tool, input) = gd::bash(&command);
+        assert_eq!(
+            check(&tool, &input, HOME),
+            Verdict::Block(Rule::G3),
+            "{command}"
+        );
+    }
 }
 
 /// A word past the brace cap in a code key is not dropped: each brace group is read as a `*`, so
