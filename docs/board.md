@@ -72,7 +72,7 @@ The labels have no space after the colon. The rules that go with them:
 - A closed issue is Done when it is closed as completed. It is Canceled when it is closed as not planned. A duplicate is closed as not planned, with a comment that links the original.
 - A PR whose "Deployment steps" section is not "None" gets `needs:server-command`. The lead adds the label. When that PR merges, the lead opens an issue assigned to you, with the exact command to run and the check that shows it worked.
 - A reminder never closes an issue.
-- `anthology board github preview|apply` adds the labels, issue and PR templates and opt-in workflows to a repo. Pass `--plugin-root` with the plugin folder. Run `preview` first. `apply` works on a new branch and does not push. If a label is still missing, the lead asks you once, as with a missing status.
+- The labels are created in your repo by you or your team, by hand (`gh label create`) or copied from a repo that has them. The lead never creates, edits or deletes a label; if one is missing, it asks you once, as with a missing status.
 - If you have several repos in one owner account, you may add one Projects v2 board as a cross-repo view. Labels stay the source of truth. The Status options are Backlog, Todo, In Progress, In Review, Blocked, On Hold and Done. The inbox is a saved view filtered on the `needs:` labels. Setup needs `gh auth refresh -s project` once. Closing as not planned also lands in Done. `gh project item-list` shows 30 items unless you raise `-L`. gh older than 2.97 cannot set a field by name.
 
 ## Without a tracker
