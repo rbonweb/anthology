@@ -10,6 +10,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.12] - 2026-12-09
+
+- Remove: the GitHub board installer, `anthology board github preview|apply`, with its labels, pull request and issue templates, opt-in workflows and scripts under `plugins/anthology/board/github/`, and the page `docs/board-github.md`. The board skill still works with GitHub Issues by hand: the label names, the state rules and the optional Projects v2 view stay documented. Files the command already installed in your repo are ordinary files there and are not deleted; remove them yourself if you no longer want them.
+
 ### [0.6.11] - 2026-12-07
 
 - Fix: worktree agents (implementer, debugger, docs-writer, ui-designer, specialist) write and edit only under their working folder with relative paths. A brief that names a file in the main checkout to write now means that path in the agent's worktree, and on "This agent is isolated in the worktree <path>" the agent repeats the call under the path it names. Before, a brief that said "log at /abs/path/dist/x.md" cost each agent a refused Write or Edit.
