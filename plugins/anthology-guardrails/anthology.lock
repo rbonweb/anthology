@@ -1,11 +1,11 @@
 {
-  "version": "0.2.23",
-  "tag": "anthology-bin--v0.2.23",
+  "version": "0.2.24",
+  "tag": "anthology-bin--v0.2.24",
   "repo": "rbonweb/anthology",
   "sha256": {
-    "aarch64-apple-darwin": "3f255a280edfd279ce9f3c104405b4d32f7b19e216e7fe33d1c8e7a4ad637157",
-    "x86_64-apple-darwin": "7701af0e8f660103240431683d2ffca5dd9e7352250c9f77d9616631af177503",
-    "x86_64-unknown-linux-musl": "5dc7fe28366d25aeef1b52b80a113ed396a68907b8d1e795c2b451cab224558a",
-    "aarch64-unknown-linux-musl": "334290f8478f877b3891dcc6d90e89aacd8239fb366782f7d6a8e1d0fe32cbcb"
+    "aarch64-apple-darwin": "1332acea76b3a4d204be8bf8f337af3c27be442538c8ad117c9954dec4cbb072",
+    "x86_64-apple-darwin": "c784a2e3c48224542988ab6c967ec7f934b94c71af635ea5ffabc5e778e6e3d3",
+    "x86_64-unknown-linux-musl": "415db3e5d0adaf3d2bf07d573889edb2f89a067694801eb234c2133d3381a201",
+    "aarch64-unknown-linux-musl": "fd4e222d9500791a9606d811a4f5e07405e2551ed59ae755db3262f3ffe13fab"
   }
 }

@@ -27,7 +27,6 @@ const COMMANDS: &[&[&str]] = &[
     &["slop", "rules"],
     &["check-repo"],
     &["helper", "run"],
-    &["board", "github", "preview"],
     &["inbox", "list"],
 ];
 
