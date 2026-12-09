@@ -879,6 +879,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.30] - 2026-12-09
+
+- Fix: the plugin now pins `anthology-bin` 0.2.24, which removes the `anthology board github` command. The guardrail rules are unchanged.
+
 ### [0.2.29] - 2026-12-07
 
 - Fix: a long script given to an interpreter in quotes (`node -e "..."`, `docker run IMAGE node -e "..."`, a heredoc fed to an interpreter) is no longer blocked as too complex because its `{a,b}` groups multiplied past what the guard can list. Bash expands no group in a quoted word and the interpreter reads it as code, so such a word is read with each group as one `*`. A quoted word of any other program (`echo '{a,b}'`) and an unquoted group still block, and a profile or key-folder path spelled in the script is still found.
