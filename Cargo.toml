@@ -35,7 +35,7 @@ regex = "=1.13.2"
 # anthology-scan: the YARA-subset prefilter and its regex parser (both already in the lock).
 aho-corasick = "=1.1.5"
 regex-syntax = "=0.8.12"
-fancy-regex = "=0.20.2"
+fancy-regex = "=0.21.0"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # Reading only in the shipped crates; export writes its own headers (m-20).
