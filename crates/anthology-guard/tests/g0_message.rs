@@ -342,7 +342,8 @@ fn an_embedded_host_gets_no_plugin_disable_line() {
         format!(
             "{G0}this command is too complex to check safely; simplify it or split it into \
              smaller commands. A long inline script: write it to a file, then run the file in \
-             a separate command\n"
+             a separate command; for example, write the script to `scripts/<name>.sh` and run \
+             `bash scripts/<name>.sh`\n"
         )
     );
     assert!(TOO_COMPLEX.starts_with(TOO_COMPLEX_EMBEDDED));
@@ -515,9 +516,10 @@ fn verdicts_are_unchanged() {
     );
 }
 
-/// The file hint every `(G0)` line carries, in a host and out of one.
-const FILE_HINT: &str =
-    "A long inline script: write it to a file, then run the file in a separate command";
+/// The file hint every `(G0)` line carries, in a host and out of one: the ready-to-run rewrite, with
+/// the example path and command.
+const FILE_HINT: &str = "A long inline script: write it to a file, then run the file in a separate \
+     command; for example, write the script to `scripts/<name>.sh` and run `bash scripts/<name>.sh`";
 
 #[test]
 fn a_g0_line_tells_the_agent_to_put_a_long_script_in_a_file() {
