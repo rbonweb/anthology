@@ -286,6 +286,27 @@ fn hook_blocks_an_edit_and_a_multiedit_with_a_tell() {
 }
 
 #[test]
+fn hook_message_lists_a_repeated_tell_once_with_all_its_lines() {
+    let fx = Fx::new();
+    let file = fx.repo.join("docs/a.md");
+    let content = "We delve into caching.\n\nWe delve into tests.\n";
+    let run = fx.hook(&payload("Write", &write_input(s(&file), content), &fx.repo));
+    assert_blocked(&run, "Write", "docs/a.md", "repeated tell");
+    assert!(
+        run.stderr
+            .contains("  lines 1, 3: text.ai-vocab \"delve\":"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        run.stderr.matches("text.ai-vocab").count(),
+        1,
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn hook_allows_an_edit_that_keeps_a_line_with_a_tell() {
     let fx = Fx::new();
     let file = fx.repo.join("docs/a.md");
