@@ -31,8 +31,8 @@ When a writing agent (`implementer`, `debugger`, `docs-writer`, `ui-designer`) r
 - no test evidence (a test word; "tests not run" or "skipped" counts as none);
 - attribution lines (`Co-Authored-By: Claude`, "Generated with") in the report, which must not be there;
 - uncommitted files in the agent's own worktree;
-- AI tells in the agent's changes, as `anthology slop check` finds them (see [The slop gate](slop-gate.md)): the gap names the first three and asks the lead to send the agent back to rewrite them;
-- slop waivers or ignore regions the agent added: the gap names the first three and asks the lead to confirm the user asked for that wording.
+- AI tells in the agent's changes, as `anthology slop check` finds them (see [The slop gate](slop-gate.md)): the gap names every tell, grouped by file and rule with its lines, and asks the lead to send the agent back once to rewrite each passage;
+- slop waivers or ignore regions the agent added: the gap names all of them and asks the lead to confirm the user asked for that wording.
 
 Two more items are reminders, not gaps. They ride in a block that a gap raised and never raise one:
 
