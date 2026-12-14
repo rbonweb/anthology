@@ -14,7 +14,7 @@ anthology slop gate: the Write of docs/a.md was not applied. Its new text has th
 Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word; the lead is told about each one.
 ```
 
-The message lists at most 20 lines and then says `and N more`.
+The message shows one line per rule and phrase, naming every line it was found on (`lines 3, 9: text.ai-vocab "delve": …`), and lists at most 20 such lines before `and N more`.
 
 Four kinds of file are checked, matched by extension in any letter case:
 

@@ -4,7 +4,7 @@
 use crate::{Finding, Kind, Waiver};
 use std::fmt::Write;
 
-/// The most findings a block message lists.
+/// The most tell lines a block message lists, one line per distinct rule and excerpt.
 pub const MAX_SHOWN: usize = 20;
 
 /// What a refusal tells the agent to do, after the list of tells, in the comment syntax of `kind`.
@@ -36,21 +36,41 @@ fn advice(kind: Kind) -> String {
 }
 
 /// The stderr message of a refused edit to a file of `kind`. `findings` holds only unwaived
-/// findings; at most `MAX_SHOWN` are listed, then the count of the rest. The closing advice shows
-/// the waiver and ignore-region syntax of `kind`. The message ends with a newline.
+/// findings; findings of one rule and excerpt share a line, which names every line they were
+/// found on. At most `MAX_SHOWN` such lines are listed, then the count of the rest. The closing
+/// advice shows the waiver and ignore-region syntax of `kind`. The message ends with a newline.
 pub fn hook_message(tool: &str, shown: &str, kind: Kind, findings: &[Finding]) -> String {
     let mut out = format!(
         "anthology slop gate: the {tool} of {shown} was not applied. Its new text has these AI tells:\n"
     );
-    for f in findings.iter().take(MAX_SHOWN) {
-        let _ = write!(out, "  line {}: {} \"{}\"", f.line, f.rule, f.excerpt);
-        if let Some(rule) = crate::rule(f.rule) {
-            let _ = write!(out, ": {}", rule.hint);
+    // One group per rule and excerpt, in first-seen order, holding every line it was found on.
+    let mut groups: Vec<(&'static str, &str, Vec<usize>)> = Vec::new();
+    for f in findings {
+        match groups
+            .iter_mut()
+            .find(|(rule, excerpt, _)| *rule == f.rule && *excerpt == f.excerpt.as_str())
+        {
+            Some((_, _, lines)) => lines.push(f.line),
+            None => groups.push((f.rule, f.excerpt.as_str(), vec![f.line])),
+        }
+    }
+    for (rule, excerpt, lines) in groups.iter_mut().take(MAX_SHOWN) {
+        lines.sort_unstable();
+        lines.dedup();
+        let numbers = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = if lines.len() == 1 { "line" } else { "lines" };
+        let _ = write!(out, "  {label} {numbers}: {rule} \"{excerpt}\"");
+        if let Some(known) = crate::rule(rule) {
+            let _ = write!(out, ": {}", known.hint);
         }
         out.push('\n');
     }
-    if findings.len() > MAX_SHOWN {
-        let _ = writeln!(out, "  and {} more", findings.len() - MAX_SHOWN);
+    if groups.len() > MAX_SHOWN {
+        let _ = writeln!(out, "  and {} more", groups.len() - MAX_SHOWN);
     }
     out.push_str(&advice(kind));
     out
@@ -118,18 +138,46 @@ mod tests {
             Kind::Markdown,
             &[
                 finding("text.ai-vocab", 3, "delve"),
+                finding("text.ai-vocab", 9, "delve"),
                 finding("text.hype-cta", 7, "to the next level"),
             ],
         );
         let want = [
             "anthology slop gate: the Write of docs/a.md was not applied. Its new text has these AI tells:",
-            "  line 3: text.ai-vocab \"delve\": say the concrete thing the word stands for: the step, the number, the part",
+            "  lines 3, 9: text.ai-vocab \"delve\": say the concrete thing the word stands for: the step, the number, the part",
             "  line 7: text.hype-cta \"to the next level\": say what happens when the reader acts, with one fact",
             "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word; the lead is told about each one.",
             "",
         ]
         .join("\n");
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn hook_message_puts_every_line_of_a_tell_on_one_line() {
+        let got = hook_message(
+            "Edit",
+            "a.md",
+            Kind::Markdown,
+            &[
+                finding("text.ai-vocab", 9, "delve"),
+                finding("text.ai-vocab", 3, "delve"),
+                finding("text.ai-vocab", 9, "delve"),
+                finding("text.ai-vocab", 4, "seamless"),
+            ],
+        );
+        let lines: Vec<&str> = got.lines().filter(|l| l.starts_with("  line")).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("  lines 3, 9: text.ai-vocab \"delve\":"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with("  line 4: text.ai-vocab \"seamless\":"),
+            "{}",
+            lines[1]
+        );
     }
 
     #[test]
@@ -221,10 +269,11 @@ mod tests {
     }
 
     #[test]
-    fn hook_message_caps_at_twenty_and_counts_the_rest() {
+    fn hook_message_caps_at_twenty_groups_and_counts_the_rest() {
+        // one excerpt per finding, so n findings are n groups: the cap counts lines, not hits
         let many = |n: usize| -> Vec<Finding> {
             (1..=n)
-                .map(|i| finding("text.ai-vocab", i, "delve"))
+                .map(|i| finding("text.ai-vocab", i, &format!("tell {i}")))
                 .collect()
         };
         let lines_of = |msg: &str| -> Vec<String> {
