@@ -1,0 +1,1 @@
+- Fix: the 14 agents name tools case-sensitively (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, never `bash`), and in a session without `Grep` or `Glob` they use `Bash` with `rg`, `grep` or `find` instead of retrying the missing tool. A consuming project's session lost about 157 calls this way: `Grep` 132 times, `Glob` 12 and `bash` 13.
