@@ -2,11 +2,12 @@
 // briefs agents, checks and merges; it does not make the changes. Two parts:
 //   - `prompt.compose` adds a short coordinator section when the session has the Agent tool;
 //   - `tool.call` refuses the main loop's Edit, Write and NotebookEdit, says why, names the agent
-//     to hand the change to (the agent the session's agent choice names for the job, else ours), and lets
-//     through the lead's own notes (memory, plans, `.superpowers/`), files that are not project
-//     code (the Claude config folder; anything outside every git repo; a file in the repo that git
-//     ignores and does not track, which only the main checkout holds and no agent in a worktree can
-//     write: `isLocalSetup`, never anything under `.git`) and a tiny fix: one Edit,
+//     to hand the change to (the agent the session's agent choice names for the job, else ours),
+//     gives the dispatch to send as it is (the Agent call, filled with that agent and the refused
+//     file), and lets through the lead's own notes (memory, plans, `.superpowers/`), files that are
+//     not project code (the Claude config folder; anything outside every git repo; a file in the
+//     repo that git ignores and does not track, which only the main checkout holds and no agent in a
+//     worktree can write: `isLocalSetup`, never anything under `.git`) and a tiny fix: one Edit,
 //     at most 3 per turn, all in one file, counted only when the edit succeeded. How tiny depends
 //     on the risk: 5 lines and about 2 KB; a small config file 15 lines; a pure deletion 30 lines
 //     and 4 KB.
@@ -395,13 +396,59 @@ async function remember($: EngineInterface, composed: boolean): Promise<void> {
   }
 }
 
-async function refusal($: EngineInterface, file: string, why: string): Promise<string> {
+/**
+ * Text as the snippet shows it: one line, with the characters that would end or escape the string
+ * (`"` and `\`) escaped and the control characters turned into spaces. Only the file path of the
+ * refused call goes through this, but a path is the user's text and may hold any of them.
+ */
+function snippetText(text: string): string {
+  return text
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+}
+
+/**
+ * The dispatch the lead can send as it is, for the call that was refused: the refused tool and file
+ * are filled in, and the change itself is the one placeholder the lead fills from the call it was
+ * about to make (the text is already in its context, and repeating it here would only spend it
+ * twice). `description` is the Agent call's short label; `prompt` is the brief for the agent.
+ */
+function dispatchFor(tool: string, path: string): { description: string; prompt: string } {
+  const file = path === '' ? 'the file' : path
+  if (tool === 'Write') {
+    return {
+      description: `Write ${file}`,
+      prompt:
+        `Write ${file} with exactly this text and nothing else: <the text the lead was about to write>. ` +
+        `Keep every other file as it is, run the checks that cover the file, then report.`,
+    }
+  }
+  if (tool === 'NotebookEdit') {
+    return {
+      description: `Edit ${file}`,
+      prompt:
+        `Make exactly this cell change in ${file} and nothing else: <the new cell source the lead was about to set>. ` +
+        `Run the checks that cover the notebook, then report.`,
+    }
+  }
+  return {
+    description: `Edit ${file}`,
+    prompt:
+      `Make exactly this edit in ${file} and nothing else: replace <the old text the lead was about to change> ` +
+      `with <the new text it was about to send>. Keep every other line as it is, run the checks that cover the file, then report.`,
+  }
+}
+
+async function refusal($: EngineInterface, tool: string, file: string, why: string): Promise<string> {
   const agent = agentFor(file)
   const bug = agent === 'anthology:implementer' ? ' (anthology:debugger for a bug fix)' : ''
+  const handoff = dispatchFor(tool, file)
   const rule = (await hasSection($)) ? '' : ` ${COORDINATOR.text}`
   return (
     `anthology: the lead hands off making and changing (${why}). ` +
-    `Dispatch the agent the session's agent choice names for this job, else ${agent}${bug}, with this change. ` +
+    `Dispatch the agent the session's agent choice names for this job, else ${agent}${bug}, and send this as it is:\n` +
+    `  Agent({ subagent_type: "${agent}", description: "${snippetText(handoff.description)}", prompt: "${snippetText(handoff.prompt)}" })\n` +
     `Inline only: an Edit of at most ${MAX_EDIT_LINES} lines (${MAX_CONFIG_LINES} in a config file, ${MAX_DELETE_LINES} for a pure deletion) ` +
     `in one file, at most ${MAX_EDITS_PER_TURN} per turn. Files outside a git repo, the Claude config folder and files in the repo that git ignores and does not track (a gitignored and untracked file is local setup no agent can reach) are yours. ` +
     `Set ANTHOLOGY_DELEGATION=0, or "delegation": false in .claude/anthology.json of a repo approved in /anthology:setup, to turn this off.${rule}`
@@ -474,9 +521,9 @@ export function registerDelegation(on: On): void {
     if (!(await canDispatch($))) return next(e)
     if (await isLocalSetup($, file)) return next(e)
     const why = e.tool === 'Edit' ? whyNotTiny(e, file) : `a ${e.tool} is never an inline fix`
-    if (why !== undefined) return { deny: await refusal($, file, why) }
+    if (why !== undefined) return { deny: await refusal($, e.tool, file, why) }
     const busy = await reserveTinyFix($, file)
-    if (busy !== undefined) return { deny: await refusal($, file, busy) }
+    if (busy !== undefined) return { deny: await refusal($, e.tool, file, busy) }
     // Only an edit that went through keeps its place in the budget.
     const r = await next(e)
     if (r.deny !== undefined || r.isError === true) await releaseTinyFix($)
