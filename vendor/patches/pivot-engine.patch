@@ -1,0 +1,47 @@
+diff --git a/SKILL.md b/SKILL.md
+index 8cb1d75..98725d2 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: pivot-engine
+ description: Generates structured pivot options for a scored idea based on weak dimensions, market_insights signals, and founder constraints. Includes scoring simulation, minimum viable pivot criteria, effort estimation, and indie buildability filtering.
+ ---
+ 
+-<!-- version: 0.3.0 | outputs: memory/ideas/<slug>/pivot_options.json + memory/ideas/<slug>/pivot_report.md -->
++<!-- version: 0.3.0 | outputs: ideas/<slug>/pivot_options.json + ideas/<slug>/pivot_report.md in the project's notes folder -->
+ 
+ # Skill: pivot-engine
+ 
+@@ -14,15 +14,15 @@ When an idea scores poorly in one or more dimensions, generate concrete pivot op
+ ## Input
+ 
+ - Idea slug
+-- `memory/ideas/<slug>/scores.json` (current scores — required)
+-- `memory/ideas/<slug>/weaknesses.json` (weak dimensions with root causes — required, run weakness-detection first)
+-- `memory/ideas/<slug>/idea.md` (current concept)
+-- `memory/ideas/<slug>/competitors.json` (positioning gaps, competitor complaints)
+-- `memory/ideas/<slug>/distribution.json` (current channel assessment)
+-- `memory/ideas/<slug>/pricing.json` (current pricing model and WTP)
+-- `memory/ideas/<slug>/retention.json` (current retention assessment)
+-- `memory/user_profile.md` (ICP tier, budget, time, distribution advantages)
+-- `memory/market_insights/<niche>-*-<YYYY>-<MM>.md` (trend data — **use all available platform files**)
++- `ideas/<slug>/scores.json` in the project's notes folder (current scores — required)
++- `ideas/<slug>/weaknesses.json` in the project's notes folder (weak dimensions with root causes — required, run weakness-detection first)
++- `ideas/<slug>/idea.md` in the project's notes folder (current concept)
++- `ideas/<slug>/competitors.json` in the project's notes folder (positioning gaps, competitor complaints)
++- `ideas/<slug>/distribution.json` in the project's notes folder (current channel assessment)
++- `ideas/<slug>/pricing.json` in the project's notes folder (current pricing model and WTP)
++- `ideas/<slug>/retention.json` in the project's notes folder (current retention assessment)
++- `user_profile.md` in the project's notes folder (ICP tier, budget, time, distribution advantages)
++- `market_insights/<niche>-*-<YYYY>-<MM>.md` in the project's notes folder (trend data — **use all available platform files**)
+ 
+ ### Using Market Insights
+ 
+@@ -181,7 +181,7 @@ Tie-breakers:
+ 
+ ## Output
+ 
+-Write two files to `memory/ideas/<slug>/`:
++Write two files to the project's notes folder under `ideas/<slug>/`:
+ 
+ ### 1. `pivot_options.json`
+ 
