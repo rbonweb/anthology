@@ -1332,6 +1332,102 @@
           "patch": "vendor/patches/superdesign.patch"
         }
       ]
+    },
+    {
+      "name": "context-fundamentals",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/context-fundamentals",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/context-fundamentals",
+      "transform": [
+        {
+          "patch": "vendor/patches/context-fundamentals.patch"
+        }
+      ]
+    },
+    {
+      "name": "context-compression",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/context-compression",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/context-compression",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "tests"
+          ]
+        },
+        {
+          "patch": "vendor/patches/context-compression.patch"
+        }
+      ]
+    },
+    {
+      "name": "multi-agent-patterns",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/multi-agent-patterns",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/multi-agent-patterns",
+      "transform": [
+        {
+          "patch": "vendor/patches/multi-agent-patterns.patch"
+        }
+      ]
+    },
+    {
+      "name": "evaluation",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/evaluation",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/evaluation",
+      "transform": [
+        {
+          "patch": "vendor/patches/evaluation.patch"
+        }
+      ]
+    },
+    {
+      "name": "project-development",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/project-development",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/project-development",
+      "transform": [
+        {
+          "patch": "vendor/patches/project-development.patch"
+        }
+      ]
+    },
+    {
+      "name": "tool-design",
+      "repo": "https://github.com/muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "path": "skills/tool-design",
+      "ref": "main",
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/tool-design",
+      "transform": [
+        {
+          "patch": "vendor/patches/tool-design.patch"
+        }
+      ]
     }
   ]
 }
