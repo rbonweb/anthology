@@ -1098,6 +1098,160 @@
         "ref": "v1.3.0",
         "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
+    },
+    {
+      "name": "requirements-elicitation",
+      "repo": "https://github.com/rsmdt/the-startup",
+      "path": "plugins/team/skills/cross-cutting/requirements-elicitation",
+      "ref": "main",
+      "commit": "b06e721057089f917a88d220910e29dd8b5fb9e5",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/requirements-elicitation",
+      "transform": [
+        {
+          "patch": "vendor/patches/requirements-elicitation.patch"
+        }
+      ]
+    },
+    {
+      "name": "feature-prioritization",
+      "repo": "https://github.com/rsmdt/the-startup",
+      "path": "plugins/team/skills/cross-cutting/feature-prioritization",
+      "ref": "main",
+      "commit": "b06e721057089f917a88d220910e29dd8b5fb9e5",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/feature-prioritization",
+      "transform": [
+        {
+          "patch": "vendor/patches/feature-prioritization.patch"
+        }
+      ]
+    },
+    {
+      "name": "feature-brief",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/feature-brief",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/feature-brief",
+      "transform": [
+        {
+          "patch": "vendor/patches/feature-brief.patch"
+        }
+      ]
+    },
+    {
+      "name": "happy-path-audit",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/happy-path-audit",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/happy-path-audit",
+      "transform": []
+    },
+    {
+      "name": "unhappy-paths",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/unhappy-paths",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/unhappy-paths",
+      "transform": []
+    },
+    {
+      "name": "flow-test",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/flow-test",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/flow-test",
+      "transform": []
+    },
+    {
+      "name": "ux-review",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/ux-review",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/ux-review",
+      "transform": []
+    },
+    {
+      "name": "usability-test-plan",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/usability-test-plan",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/usability-test-plan",
+      "transform": [
+        {
+          "patch": "vendor/patches/usability-test-plan.patch"
+        }
+      ]
+    },
+    {
+      "name": "instrument-feature",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/instrument-feature",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/instrument-feature",
+      "transform": []
+    },
+    {
+      "name": "experiment-readout",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/experiment-readout",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/experiment-readout",
+      "transform": []
+    },
+    {
+      "name": "launch-review",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/launch-review",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/launch-review",
+      "transform": []
+    },
+    {
+      "name": "product-ab-test-design",
+      "repo": "https://github.com/Trystan-SA/product-engineer-skills",
+      "path": "skills/ab-test-design",
+      "ref": "main",
+      "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/product-ab-test-design",
+      "transform": [
+        {
+          "name": "rename-skill",
+          "old": "ab-test-design",
+          "new": "product-ab-test-design"
+        }
+      ]
     }
   ]
 }
