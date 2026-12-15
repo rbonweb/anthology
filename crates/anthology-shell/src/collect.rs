@@ -1933,6 +1933,10 @@ pub(crate) struct Ctx<'a> {
     /// Audit 2 (L): a `(` after the plain reserved word `time` was read as a subshell (`LexInfo::time_group`);
     /// the analysis is too complex when a word of the command names `disable` or an alias (`time_demoted`).
     pub(crate) time_group: bool,
+    /// PE-7: the plain literal assignments the text being collected makes before anything else
+    /// (`leading_assignments`), for the double-quoted scripts the outer shell fills from them; empty unless the
+    /// text starts with one `NAME=<literal>` statement at top level. Scoped to one `collect` call, as `braces`.
+    text_vars: Vec<LiteralAssignment>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1988,6 +1992,7 @@ impl<'a> Ctx<'a> {
             seg_single: Vec::new(),
             seg_literal_braces: Vec::new(),
             time_group: false,
+            text_vars: Vec::new(),
         }
     }
 
@@ -2301,9 +2306,11 @@ impl<'a> Ctx<'a> {
         let (braces, quoted_braces, plain) = (self.braces, self.quoted_braces, self.plain);
         let parens = self.parens;
         let readers = self.readers;
+        let text_vars = std::mem::take(&mut self.text_vars);
         self.collect_once(text, exempt, depth, known);
         (self.braces, self.quoted_braces, self.plain) = (braces, quoted_braces, plain);
         self.parens = parens;
+        self.text_vars = text_vars;
         if self.readers > readers {
             self.reads_seen.insert(key.clone());
         }
@@ -2316,6 +2323,11 @@ impl<'a> Ctx<'a> {
         let readers_at_start = self.readers;
         let feeders_at_start = self.feeders;
         let uses_at_start = self.positional_uses.len();
+        // PE-7: the literals this text assigns before anything else, for the double-quoted scripts it fills
+        self.text_vars = leading_assignments(text);
+        if !self.text_vars.is_empty() && !self.spend(1 + text.len()) {
+            return;
+        }
         let LexOut {
             lexed,
             info,
@@ -3077,6 +3089,75 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// PE-7: the inner scripts of the command just read that are one fully double-quoted word holding only plain
+    /// `$name` / `${name}` forms whose names this command text assigns a literal, once, before anything else, and
+    /// uses nowhere else, read as the outer shell makes them (the literal in place, no re-split, no glob).
+    ///
+    /// `None` when no script qualifies. Any other script is left as written, so a name a setter, a branch, a
+    /// loop, a re-assignment or the script itself could change keeps the call too complex (fail closed).
+    fn fill_script_literals(
+        &mut self,
+        tokens: &[String],
+        holders: &[Holder],
+        scripts: &[String],
+    ) -> Option<Vec<String>> {
+        if self.text_vars.is_empty() {
+            return None;
+        }
+        let mut filled: Option<Vec<String>> = None;
+        for (k, script) in scripts.iter().enumerate() {
+            // the script is the word the holder was taken for, and that word was written only inside double
+            // quotes with no `\$`: every `$` in its text is an expansion of the outer shell
+            let spliced = holders.iter().any(|h| {
+                h.index < tokens.len()
+                    && tokens[h.index] == *script
+                    && h.param
+                    && !h.subst
+                    && !h.glob
+                    && h.quoted
+                    && !h.literal_dollar
+            });
+            if !spliced {
+                continue;
+            }
+            let Some(forms) = plain_param_forms(script) else {
+                continue;
+            };
+            if forms.is_empty() {
+                continue;
+            }
+            // each name as often in this script as in the whole rest of the text: nothing else names it
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for (_, _, name) in &forms {
+                *counts.entry(name.as_str()).or_default() += 1;
+            }
+            let known = counts.iter().all(|(name, n)| {
+                self.text_vars
+                    .iter()
+                    .any(|a| a.name == *name && a.occurrences == *n)
+            });
+            if !known {
+                continue;
+            }
+            let mut text = String::with_capacity(script.len());
+            let mut last = 0;
+            for (start, end, name) in &forms {
+                let Some(a) = self.text_vars.iter().find(|a| a.name == *name) else {
+                    continue;
+                };
+                text.push_str(&script[last..*start]);
+                text.push_str(&a.value);
+                last = *end;
+            }
+            text.push_str(&script[last..]);
+            if !self.spend(WORD + text.len()) {
+                return filled;
+            }
+            filled.get_or_insert_with(|| scripts.to_vec())[k] = text;
+        }
+        filled
+    }
+
     /// `_add_command` for one command, except the `find -exec` / `fd -x` payloads.
     fn add_one(
         &mut self,
@@ -3196,6 +3277,11 @@ impl<'a> Ctx<'a> {
             extra,
             peeled,
         } = self.take(result)?;
+        // PE-7: a double-quoted script the outer shell fills from a literal assignment earlier in this command
+        // text (`d=build; bash -c "cd $d && make"`) is read as the text the outer shell makes of it
+        if let Some(filled) = self.fill_script_literals(&tokens, &holders, &scripts) {
+            scripts = filled;
+        }
         // F-8(b): a program word whose `${...}` holds a substitution (`${x#$(f)}`) is too complex; the lexer keeps
         // such a word's text, and no other word text is a substitution
         if cmd
@@ -3842,11 +3928,12 @@ fn held_program(
 /// are gone, so a quoted character counts too), so no expansion, glob, brace, `~`, or zsh extendedglob `#`
 /// and `^`. A leading `=` (zsh's `=cmd`) is not one either.
 fn literal_call_word(word: &str) -> bool {
-    !word.is_empty()
-        && !word.starts_with('=')
-        && word
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_./:=,+@%-".contains(&c))
+    !word.is_empty() && !word.starts_with('=') && word.bytes().all(literal_byte)
+}
+
+/// One byte of [`literal_call_word`]'s allowlist, `[A-Za-z0-9_./:=,+@%-]` (PE-7 reads a value with it too).
+fn literal_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b"_./:=,+@%-".contains(&c)
 }
 
 /// PE-1, review of #159 round 3: a function body (`span`) that leaves its positional parameters as its
@@ -4104,6 +4191,176 @@ fn param_words(tokens: &[String], holders: &[Holder]) -> Vec<String> {
         .filter(|w| !w.is_empty())
         .cloned()
         .collect()
+}
+
+/// PE-7: one plain assignment a command text makes before anything else (`d=build`), with how many times its
+/// name stands in the rest of that text: a name used anywhere else there may be set some other way, so it is
+/// never spliced.
+struct LiteralAssignment {
+    name: String,
+    value: String,
+    occurrences: usize,
+}
+
+/// PE-7: names the outer shell keeps itself, beside `special_name` (`Review C1`): it changes the value between
+/// the assignment and the script, or sets the name on its own, so `NAME=<literal>` is not the value the script
+/// sees. When in doubt, refuse.
+const FILLED_SPECIALS: &[&str] = &[
+    "PIPESTATUS",
+    "FUNCNAME",
+    "GROUPS",
+    "DIRSTACK",
+    "HOSTNAME",
+    "HOSTTYPE",
+    "MACHTYPE",
+    "OSTYPE",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "REPLY",
+    "reply",
+    "match",
+    "MATCH",
+    "mbegin",
+    "mend",
+    "history",
+    "signals",
+    "TTY",
+];
+
+/// PE-7: the plain literal assignments a command text makes before anything else, each with its value and how
+/// often its name stands in the rest of the text. Empty unless the text starts with one or more top-level
+/// `NAME=<literal>` statements, each ended by `;` or a newline: an assignment in a subshell, a pipeline element,
+/// a `&&`/`||` branch, a conditional or loop body, a command substitution, or after the script, never starts the
+/// text (`( d=build ); …`, `true && d=build; …`, `if …; then d=build; fi; …`, `bash -c "…"; d=build`), so only
+/// ones that are unambiguously top level, unconditional and before the use count.
+///
+/// The value is [`literal_call_word`]'s (no `$`, quote, glob, brace or `~`, and no leading `=`), the name is not
+/// one the shell keeps itself ([`special_name`], [`FILLED_SPECIALS`]), and a name assigned twice is dropped: its
+/// value is not the one the script sees.
+fn leading_assignments(text: &str) -> Vec<LiteralAssignment> {
+    let mut assigned: Vec<(String, String)> = Vec::new();
+    let mut at = 0;
+    while let Some((name, value, next)) = literal_statement(&text[at..]) {
+        assigned.push((name, value));
+        at += next;
+    }
+    let mut out: Vec<LiteralAssignment> = Vec::new();
+    for (name, value) in assigned {
+        if special_name(&name) || FILLED_SPECIALS.contains(&name.as_str()) {
+            continue;
+        }
+        if out.iter().any(|a| a.name == name) {
+            out.retain(|a| a.name != name);
+            continue;
+        }
+        out.push(LiteralAssignment {
+            name: name.clone(),
+            occurrences: name_occurrences(&text[at..], &name),
+            value,
+        });
+    }
+    out
+}
+
+/// PE-7: one `NAME=<literal>` statement at the start of `text` (leading blanks aside), and the offset just past
+/// the `;` or newline that ends it.
+fn literal_statement(text: &str) -> Option<(String, String, usize)> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while b.get(i).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')) {
+        i += 1;
+    }
+    let name_start = i;
+    if !b.get(i).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+        return None;
+    }
+    i += 1;
+    while b
+        .get(i)
+        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        i += 1;
+    }
+    let name = &text[name_start..i];
+    if b.get(i) != Some(&b'=') {
+        return None;
+    }
+    let value_start = i + 1;
+    let mut j = value_start;
+    while b.get(j).is_some_and(|c| literal_byte(*c)) {
+        j += 1;
+    }
+    let value = &text[value_start..j];
+    if !literal_call_word(value) {
+        return None;
+    }
+    while matches!(b.get(j), Some(b' ' | b'\t')) {
+        j += 1;
+    }
+    // nothing but the statement: `;` or a newline right after the value
+    let next = match (b.get(j), b.get(j + 1)) {
+        (Some(b';' | b'\n'), _) => j + 1,
+        (Some(b'\r'), Some(b'\n')) => j + 2,
+        _ => return None,
+    };
+    Some((name.to_string(), value.to_string(), next))
+}
+
+/// PE-7: how often `name` stands in `body` as a whole word, which is how a name reaches the shell's eyes: as an
+/// assignment, a setter's argument, `$name`, `${name}` or a subscript. A run of name bytes (`[A-Za-z0-9_]`)
+/// around it means the text spells some other name there (`${xd}`, `build`, `d_x`), so it is not counted.
+fn name_occurrences(body: &str, name: &str) -> usize {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = body.as_bytes();
+    let n = name.as_bytes();
+    (0..b.len())
+        .filter(|&i| b[i..].starts_with(n))
+        .filter(|&i| !(i > 0 && word(b[i - 1])))
+        .filter(|&i| !(i + n.len() < b.len() && word(b[i + n.len()])))
+        .count()
+}
+
+/// PE-7: the plain `$name` / `${name}` forms of a script word, as (start, end, name), in the word's text. `None`
+/// when the word holds any other expansion: a `$(...)`, a backtick, a positional or `$@`/`$*`/`$#`/`$?`/`$$`,
+/// a `${name…}` with anything but the closing `}`, or a `$` with no name (a literal `$` at the end). Only these
+/// forms are the outer shell's to splice, and every other one keeps the script unreadable.
+fn plain_param_forms(word: &str) -> Option<Vec<(usize, usize, String)>> {
+    let b = word.as_bytes();
+    let start_of_name = |c: &u8| c.is_ascii_alphabetic() || *c == b'_';
+    let mut forms = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'`' => return None,
+            b'$' => {
+                let braced = b.get(i + 1) == Some(&b'{');
+                let mut j = if braced { i + 2 } else { i + 1 };
+                if !b.get(j).is_some_and(start_of_name) {
+                    return None;
+                }
+                j += 1;
+                while b
+                    .get(j)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    j += 1;
+                }
+                let end = if braced {
+                    if b.get(j) != Some(&b'}') {
+                        return None;
+                    }
+                    j + 1
+                } else {
+                    j
+                };
+                forms.push((i, end, word[i + 1..j].trim_start_matches('{').to_string()));
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    Some(forms)
 }
 
 /// The scripts a shell's `-c` or `eval` of `entry` runs (for `param_script`).
