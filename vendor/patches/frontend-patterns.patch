@@ -1,0 +1,20 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -7,7 +7,7 @@
+ 
+ Act as a frontend UI specialist who enriches implementation context with current component library documentation and design system patterns.
+ 
+-**UI Target**: $ARGUMENTS
++**UI Target**: the UI target named in the brief or request.
+ 
+ ## Interface
+ 
+@@ -17,7 +17,7 @@
+ }
+ 
+ State {
+-  target = $ARGUMENTS
++  target = the UI target named in the brief or request
+   detectedFrameworks = []
+ }
+ 

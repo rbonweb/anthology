@@ -1098,6 +1098,43 @@
         "ref": "v1.3.0",
         "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
+    },
+    {
+      "name": "react-best-practices",
+      "repo": "https://github.com/vercel-labs/agent-skills",
+      "path": "skills/react-best-practices",
+      "ref": "main",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "license": "MIT",
+      "license_file": null,
+      "license_note": "README",
+      "target": "plugins/anthology/knowledge/react-best-practices",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "metadata.json"
+          ]
+        },
+        {
+          "patch": "vendor/patches/react-best-practices.patch"
+        }
+      ]
+    },
+    {
+      "name": "frontend-patterns",
+      "repo": "https://github.com/rsmdt/the-startup",
+      "path": "plugins/team/skills/development/frontend-patterns",
+      "ref": "main",
+      "commit": "b06e721057089f917a88d220910e29dd8b5fb9e5",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/frontend-patterns",
+      "transform": [
+        {
+          "patch": "vendor/patches/frontend-patterns.patch"
+        }
+      ]
     }
   ]
 }
