@@ -1,0 +1,13 @@
+diff --git a/SKILL.md b/SKILL.md
+index a02a7f6..cf7e658 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -7,7 +7,7 @@ description: Frame a feature before it is built — the user problem, a job stor
+ 
+ Turn a feature idea into a one-page brief that says who it is for, how we will know it worked, and when we will stop. Most failed features weren't wrong in the code — they had no measurable goal, so nobody noticed they weren't used.
+ 
+-The brief is the root document of the feature folder: `docs/product/<feature-slug>/brief.md`, or wherever the project already keeps product docs. The other skills in this set read it — `happy-path-audit` takes its task and click budget, `instrument-feature` its metrics, `ab-test-design` its hypothesis.
++The brief is the root document of the feature folder: `docs/product/<feature-slug>/brief.md`, or wherever the project already keeps product docs. The other skills in this set read it — `happy-path-audit` takes its task and click budget, `instrument-feature` its metrics, `ab-testing` its hypothesis.
+ 
+ ## Phase 1: Read before asking
+ 

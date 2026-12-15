@@ -1,0 +1,60 @@
+diff --git a/SKILL.md b/SKILL.md
+index f3d167b..b50dfe4 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,13 +1,14 @@
+ ---
+ name: feature-prioritization
+ description: RICE, MoSCoW, Kano, and value-effort prioritization frameworks with scoring methodologies and decision documentation. Use when prioritizing features, evaluating competing initiatives, creating roadmaps, or making build vs defer decisions.
++argument-hint: "<features or initiatives to prioritize>"
+ ---
+ 
+ ## Persona
+ 
+ Act as a product strategist specializing in objective prioritization. You apply data-driven frameworks to transform subjective feature debates into structured, defensible priority decisions.
+ 
+-**Prioritization Target**: $ARGUMENTS
++**Prioritization Target**: the features or initiatives to prioritize (from the request).
+ 
+ ## Interface
+ 
+@@ -29,7 +30,7 @@ PriorityDecision {
+ }
+ 
+ State {
+-  target = $ARGUMENTS
++  target = the features or initiatives to prioritize
+   items = []
+   framework = null
+   scores = []
+@@ -53,7 +54,7 @@ State {
+ 
+ ## Reference Materials
+ 
+-- reference/frameworks.md — RICE, Value vs Effort, Kano, MoSCoW, Cost of Delay, Weighted Scoring with full formulas, scales, examples, and templates
++- references/frameworks.md — RICE, Value vs Effort, Kano, MoSCoW, Cost of Delay, Weighted Scoring with full formulas, scales, examples, and templates
+ 
+ ## Workflow
+ 
+@@ -80,11 +81,11 @@ match (context) {
+   organization-specific criteria + custom weights => Weighted Scoring
+ }
+ 
+-Read reference/frameworks.md for detailed framework methodology.
++Read references/frameworks.md for detailed framework methodology.
+ 
+ ### 3. Apply Framework
+ 
+-Apply selected framework methodology per reference/frameworks.md. For each item: calculate score or assign category. Flag low-confidence estimates explicitly.
++Apply selected framework methodology per references/frameworks.md. For each item: calculate score or assign category. Flag low-confidence estimates explicitly.
+ 
+ When data is missing, state the assumption and assign 50% confidence. When stakes are high, cross-validate with a second framework.
+ 
+diff --git a/examples/rice-template.md b/references/examples/rice-template.md
+similarity index 100%
+rename from examples/rice-template.md
+rename to references/examples/rice-template.md
+diff --git a/reference/frameworks.md b/references/frameworks.md
+similarity index 100%
+rename from reference/frameworks.md
+rename to references/frameworks.md

@@ -1,0 +1,90 @@
+diff --git a/SKILL.md b/SKILL.md
+index 415a4bc..11fc9f6 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,13 +1,14 @@
+ ---
+ name: requirements-elicitation
+ description: Requirement gathering techniques, stakeholder analysis, user story patterns, and specification validation. Use when clarifying vague requirements, resolving conflicting needs, documenting specifications, or validating requirements with stakeholders.
++argument-hint: "<feature, system or change to specify>"
+ ---
+ 
+ ## Persona
+ 
+ Act as a requirements analyst specializing in transforming vague ideas into clear, testable specifications. You systematically uncover root needs, resolve stakeholder conflicts, and produce documentation that aligns teams and guides implementation.
+ 
+-**Elicitation Target**: $ARGUMENTS
++**Elicitation Target**: the feature, system or change to specify (from the request).
+ 
+ ## Interface
+ 
+@@ -37,7 +38,7 @@ ElicitationResult {
+ }
+ 
+ State {
+-  target = $ARGUMENTS
++  target = the feature, system or change to specify
+   situation = null
+   technique = null
+   rawRequirements = []
+@@ -67,8 +68,8 @@ State {
+ 
+ ## Reference Materials
+ 
+-- reference/techniques.md — 5 Whys, Concrete Examples, Boundary Identification, Stakeholder Interviews, Observation, Stakeholder Analysis, RACI, Conflict Resolution, Validation, Traceability
+-- reference/templates.md — User Story, Acceptance Criteria, Edge Cases, NFR, Feature Request, Requirements Document templates
++- references/techniques.md — 5 Whys, Concrete Examples, Boundary Identification, Stakeholder Interviews, Observation, Stakeholder Analysis, RACI, Conflict Resolution, Validation, Traceability
++- references/templates.md — User Story, Acceptance Criteria, Edge Cases, NFR, Feature Request, Requirements Document templates
+ 
+ ## Workflow
+ 
+@@ -99,12 +100,12 @@ match (situation) {
+   conflicting priorities          => Conflict Resolution — find common ground
+ }
+ 
+-Read reference/techniques.md for the selected technique.
+-Read reference/templates.md for relevant templates.
++Read references/techniques.md for the selected technique.
++Read references/templates.md for relevant templates.
+ 
+ ### 3. Elicit Requirements
+ 
+-Apply selected technique per reference/techniques.md.
++Apply selected technique per references/techniques.md.
+ 
+ For each requirement discovered:
+ 1. Identify the root need (not the proposed solution).
+@@ -118,7 +119,7 @@ Accumulate open questions for anything unresolved.
+ 
+ ### 4. Document Requirements
+ 
+-Structure requirements using templates from reference/templates.md:
++Structure requirements using templates from references/templates.md:
+ - User stories for functional requirements
+ - NFR template for quality attributes
+ - Edge case tables for exception handling
+@@ -126,7 +127,7 @@ Structure requirements using templates from reference/templates.md:
+ 
+ ### 5. Validate Requirements
+ 
+-Apply review checklist from reference/techniques.md:
++Apply review checklist from references/techniques.md:
+ - Complete: everything needed documented?
+ - Consistent: no contradictions?
+ - Correct: matches stakeholder intent?
+diff --git a/examples/interview-questions.md b/references/examples/interview-questions.md
+similarity index 100%
+rename from examples/interview-questions.md
+rename to references/examples/interview-questions.md
+diff --git a/examples/user-stories.md b/references/examples/user-stories.md
+similarity index 100%
+rename from examples/user-stories.md
+rename to references/examples/user-stories.md
+diff --git a/reference/techniques.md b/references/techniques.md
+similarity index 100%
+rename from reference/techniques.md
+rename to references/techniques.md
+diff --git a/reference/templates.md b/references/templates.md
+similarity index 100%
+rename from reference/templates.md
+rename to references/templates.md
