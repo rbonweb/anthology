@@ -1098,6 +1098,159 @@
         "ref": "v1.3.0",
         "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
+    },
+    {
+      "name": "pricing",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/pricing",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/pricing",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        },
+        {
+          "patch": "vendor/patches/pricing.patch"
+        }
+      ]
+    },
+    {
+      "name": "onboarding",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/onboarding",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/onboarding",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "signup",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/signup",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/signup",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "referrals",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/referrals",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/referrals",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        },
+        {
+          "patch": "vendor/patches/referrals.patch"
+        }
+      ]
+    },
+    {
+      "name": "churn-prevention",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/churn-prevention",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/churn-prevention",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        },
+        {
+          "patch": "vendor/patches/churn-prevention.patch"
+        }
+      ]
+    },
+    {
+      "name": "offers",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/offers",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/offers",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "marketing-psychology",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/marketing-psychology",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/marketing-psychology",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "schema",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/schema",
+      "ref": "v2.14.59",
+      "commit": "0e8a5183e8c9837db26a5645cdb536912c548ceb",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/schema",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        }
+      ]
     }
   ]
 }
