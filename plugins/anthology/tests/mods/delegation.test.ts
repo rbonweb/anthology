@@ -875,13 +875,46 @@ test('the refusal names the agent the agent choice names first and the anthology
   engine(on)
   const code = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
   expect(code.deny).toContain(
-    "Dispatch the agent the session's agent choice names for this job, else anthology:implementer (anthology:debugger for a bug fix), with this change.",
+    "Dispatch the agent the session's agent choice names for this job, else anthology:implementer (anthology:debugger for a bug fix), and send this as it is:",
   )
   expect(code.deny).not.toContain("project's own matching agent")
   const md = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/docs/a.md`, content: 'x' })
-  expect(md.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:docs-writer, with this change.")
+  expect(md.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:docs-writer, and send this as it is:")
   const ui = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/web/a.css`, content: 'x' })
-  expect(ui.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:ui-designer, with this change.")
+  expect(ui.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:ui-designer, and send this as it is:")
+})
+
+// The refusal carries the dispatch itself, filled for the call it refused, so the lead hands the
+// change on at once instead of deciding what to send.
+test('the refusal carries the dispatch, filled with the agent, the file and the brief', async ($, on) => {
+  engine(on)
+  const r = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
+  expect(r.deny).toContain(
+    `\n  Agent({ subagent_type: "anthology:implementer", description: "Write ${SRC}", ` +
+      `prompt: "Write ${SRC} with exactly this text and nothing else: <the text the lead was about to write>. ` +
+      `Keep every other file as it is, run the checks that cover the file, then report." })\n`,
+  )
+  // the brief of an Edit says what to do with the edit the lead was about to make
+  const e = await edit($, SRC, lines(6), 'a')
+  expect(e.deny).toContain(`Agent({ subagent_type: "anthology:implementer", description: "Edit ${SRC}", prompt: "Make exactly this edit in ${SRC} and nothing else:`)
+  expect(e.deny).toContain('replace <the old text the lead was about to change> with <the new text it was about to send>.')
+  // the agent follows the file: a doc goes to the docs-writer, a notebook is a cell change
+  const md = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/docs/a.md`, content: 'x' })
+  expect(md.deny).toContain('Agent({ subagent_type: "anthology:docs-writer", description: "Write ')
+  const nb = await $.tool.call({ tool: 'NotebookEdit', notebook_path: `${ROOT}/n.ipynb`, new_source: 'x' })
+  expect(nb.deny).toContain(
+    `Agent({ subagent_type: "anthology:implementer", description: "Edit ${ROOT}/n.ipynb", ` +
+      `prompt: "Make exactly this cell change in ${ROOT}/n.ipynb and nothing else: <the new cell source the lead was about to set>.`,
+  )
+})
+
+// A path is the user's text: what would end or escape the snippet's string is escaped, on one line.
+test('a path holding a quote or a backslash cannot break the dispatch snippet', async ($, on) => {
+  engine(on)
+  const file = `${ROOT}/src/a"q\\b.ts`
+  const r = await $.tool.call({ tool: 'Write', file_path: file, content: 'x' })
+  expect(r.deny).toContain('description: "Write /work/repo/src/a\\"q\\\\b.ts"')
+  expect(r.deny.split('\n').filter(l => l.startsWith('  Agent({ '))).toHaveLength(1)
 })
 
 test('a dispatch to any agent is never refused or redirected', async ($, on) => {

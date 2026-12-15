@@ -14,7 +14,7 @@ anthology slop gate: the Write of docs/a.md was not applied. Its new text has th
 Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word; the lead is told about each one.
 ```
 
-The message lists at most 20 lines and then says `and N more`.
+The message shows one line per rule and phrase, naming every line it was found on (`lines 3, 9: text.ai-vocab "delve": …`), and lists at most 20 such lines before `and N more`.
 
 Four kinds of file are checked, matched by extension in any letter case:
 
@@ -119,11 +119,11 @@ An agent's worktree sits under `<repo>/.claude/worktrees/<id>/` and holds its ow
 The gate sees only the `Write`, `Edit` and `MultiEdit` tools. When a writing agent reports, the after-work mod (see [After-work check](mods.md#after-work-check)) also runs `anthology slop check --since <the main session's HEAD>` in the agent's worktree. That finds text that reached a file another way, such as a scaffolder or `sed` run through the shell, and it lists the waivers the agent added. It adds up to two gaps to the block under the report:
 
 ```text
-the agent's changes hold 2 AI tells (anthology slop check): docs/a.md:3: text.ai-vocab: "delve"; docs/a.md:9: text.chat-residue: "I hope this helps"; send it back to rewrite them
+the agent's changes hold 2 AI tells (anthology slop check): docs/a.md: text.ai-vocab (line 3), text.chat-residue (line 9); send it back once with all of them and have it rewrite each passage in plain, specific words (a synonym swap is not a fix)
 the agent added 1 slop waiver or ignore region: docs/b.md:7: slop-ok text.ai-vocab: the product is called Seamless Sync; confirm the user asked for that wording
 ```
 
-A gap names the first three lines. The lead can send the agent back to rewrite the passages, or resume it. The check adds nothing when the binary is not installed (the mod never downloads it), when the run times out or fails, or when the agent works in the main session's own folder.
+The tell gap names every tell, grouped by file and rule with its lines, so one send-back carries the whole list and the agent does not come back to the same gap a batch of tells later. The lead can send the agent back to rewrite the passages, or resume it. The check adds nothing when the binary is not installed (the mod never downloads it), when the run times out or fails, or when the agent works in the main session's own folder.
 
 ## Running it yourself
 

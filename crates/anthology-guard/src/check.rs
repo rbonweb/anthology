@@ -56,17 +56,20 @@ pub enum Verdict {
 /// (FW-H's id; not a policy rule, so [`Rule`] stays G1 to G7).
 pub const TOO_COMPLEX_ID: &str = "G0";
 
-/// The message of a [`Verdict::TooComplex`] block (FW-H's `TOO_COMPLEX`, verbatim).
+/// The message of a [`Verdict::TooComplex`] block (FW-H's `TOO_COMPLEX`, with the rewrite for a long
+/// inline script).
 pub const TOO_COMPLEX: &str = "this command is too complex to check safely; simplify it or split \
      it into smaller commands. A long inline script: write it to a file, then run the file in a \
-     separate command (to run it as written, the user can turn the guard off with \
+     separate command; for example, write the script to `scripts/<name>.sh` and run \
+     `bash scripts/<name>.sh` (to run it as written, the user can turn the guard off with \
      `/plugin disable anthology-guardrails@anthology`)";
 
 /// [`TOO_COMPLEX`] without its `/plugin disable` parenthetical, for a host that has no `/plugin`
 /// ([`crate::host::embedded`]). [`TOO_COMPLEX`] starts with this text.
 pub const TOO_COMPLEX_EMBEDDED: &str = "this command is too complex to check safely; simplify it or \
      split it into smaller commands. A long inline script: write it to a file, then run the file \
-     in a separate command";
+     in a separate command; for example, write the script to `scripts/<name>.sh` and run \
+     `bash scripts/<name>.sh`";
 
 /// The patterns a check compiles once per backtrack limit.
 struct Regexes {

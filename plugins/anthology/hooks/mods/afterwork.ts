@@ -311,10 +311,48 @@ function leadHead($: EngineInterface, lead: LeadHead): Promise<string | undefine
 }
 
 // The lines of `anthology slop check` (the CLI contract): one per unwaived finding, then one per
-// waiver or ignore region in the new text. Anything else on stdout is not counted.
-const SLOP_FINDING = /^.+:\d+: [a-z]+\.[a-z0-9-]+: "/
-const SLOP_WAIVER = /^.+:\d+: slop-(?:ok [a-z]+\.[a-z0-9-]+:|ignore region)/
+// waiver or ignore region in the new text. Anything else on stdout is not counted. The path is
+// everything before the line's own `:<digits>:` that a rule follows: a path may hold colons.
+const SLOP_FINDING = /^(.+):(\d+): ([a-z]+\.[a-z0-9-]+): "/
+const SLOP_WAIVER = /^(.+):(\d+): slop-(?:ok ([a-z]+\.[a-z0-9-]+):|ignore region)/
 const GIT_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+/** One unwaived tell: the file it is in, the line and the rule. */
+type Tell = { readonly file: string; readonly line: string; readonly rule: string }
+
+/**
+ * Every tell in one line, grouped by file and then by rule, with each rule's lines: `docs/a.md:
+ * text.ai-vocab (lines 3, 9), text.hype-cta (line 12); src/Hero.tsx: ui.gradient-text (line 4)`.
+ * The whole list is what a send-back needs: a gap that showed only a few tells cost the agent a
+ * rewrite round for each round of them, and the same rule often fires on many lines at once. The
+ * excerpt is left to the gate's own message, so a file with many tells still reads in one line.
+ * Files keep the order the check printed them in, and so do rules; a rule's lines are sorted.
+ */
+function tellsByFile(tells: readonly Tell[]): string {
+  const order: string[] = []
+  const byFile = new Map<string, Map<string, string[]>>()
+  for (const tell of tells) {
+    let rules = byFile.get(tell.file)
+    if (rules === undefined) {
+      rules = new Map()
+      byFile.set(tell.file, rules)
+      order.push(tell.file)
+    }
+    const lines = rules.get(tell.rule) ?? []
+    if (!lines.includes(tell.line)) lines.push(tell.line)
+    rules.set(tell.rule, lines)
+  }
+  return order
+    .map(file => {
+      const rules = byFile.get(file) as Map<string, string[]>
+      const parts = [...rules].map(([rule, lines]) => {
+        const sorted = [...lines].sort((a, b) => Number(a) - Number(b))
+        return `${rule} (${sorted.length === 1 ? 'line' : 'lines'} ${sorted.join(', ')})`
+      })
+      return `${file}: ${parts.join(', ')}`
+    })
+    .join('; ')
+}
 
 /**
  * Gaps from `anthology slop check --since <the lead's HEAD>` run in the agent's own worktree: at
@@ -322,8 +360,10 @@ const GIT_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
  * added. This is where text that reached a file by another route than Write, Edit or MultiEdit (a
  * scaffolder, `sed`) is seen; the PreToolUse gate never sees it. The agent's changes are those
  * since the merge-base of the lead's HEAD, which the binary works out. The sha must be a full hex
- * object name, so it can never read as an option. Each gap names the first three lines, with
- * control characters turned into spaces: the lines carry text from the agent's files.
+ * object name, so it can never read as an option. The tell gap names every tell, grouped by file
+ * and rule, so one send-back carries the whole list and the agent rewrites each passage once; the
+ * waiver gap names every waiver and region, with its reason. Control characters in those lines are
+ * turned into spaces: they carry text from the agent's files.
  * `[]` on any failure, so the rest of the check stands: the switch `ANTHOLOGY_SLOP_GATE=0`, no
  * folder of the agent's own, no git, no HEAD, no installed binary (nothing is downloaded), a
  * timeout, and any exit code but 0 (nothing unwaived) and 1 (some). Takes `$`, so it is a top-level
@@ -338,23 +378,29 @@ async function slopGaps($: EngineInterface, agentId: string, lead: LeadHead): Pr
     if (sha === undefined) return []
     const run = await runAnthology($, ['slop', 'check', '--root', dir, '--since', sha], '', SLOP_TIMEOUT_MS)
     if (run === undefined || (run.exitCode !== 0 && run.exitCode !== 1)) return []
-    const tells: string[] = []
+    const tells: Tell[] = []
     const waivers: string[] = []
     for (const raw of run.stdout.split('\n')) {
       const line = raw.replace(/\p{Cc}/gu, ' ')
-      if (SLOP_WAIVER.test(line)) waivers.push(line)
-      else if (SLOP_FINDING.test(line)) tells.push(line)
+      const waiver = SLOP_WAIVER.exec(line)
+      if (waiver !== null) waivers.push(line)
+      else {
+        const tell = SLOP_FINDING.exec(line)
+        if (tell !== null) tells.push({ file: tell[1] as string, line: tell[2] as string, rule: tell[3] as string })
+      }
     }
-    const first = (lines: string[]) => lines.slice(0, 3).join('; ')
     const gaps: string[] = []
     if (tells.length > 0) {
       const n = tells.length
-      gaps.push(`the agent's changes hold ${n} AI ${n === 1 ? 'tell' : 'tells'} (anthology slop check): ${first(tells)}; send it back to rewrite them`)
+      gaps.push(
+        `the agent's changes hold ${n} AI ${n === 1 ? 'tell' : 'tells'} (anthology slop check): ${tellsByFile(tells)}; ` +
+          `send it back once with all of them and have it rewrite each passage in plain, specific words (a synonym swap is not a fix)`,
+      )
     }
     if (waivers.length > 0) {
       const m = waivers.length
       const what = m === 1 ? 'waiver or ignore region' : 'waivers or ignore regions'
-      gaps.push(`the agent added ${m} slop ${what}: ${first(waivers)}; confirm the user asked for that wording`)
+      gaps.push(`the agent added ${m} slop ${what}: ${waivers.join('; ')}; confirm the user asked for that wording`)
     }
     return gaps
   } catch {
