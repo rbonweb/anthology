@@ -1,6 +1,6 @@
 ---
 name: experiment-readout
-description: Analyze a finished A/B test and recommend a decision — validity checks first (sample ratio mismatch, duration, exposure), then lift, confidence intervals and p-values from a bundled script, guardrails and pre-registered segments, and a ship / iterate / roll back call with a stakeholder summary and flag cleanup. Use when an experiment has ended, or when someone asks "did the test win?", "is this significant?", or to read A/B results.
+description: Analyze a finished A/B test and recommend a decision — validity checks first (sample ratio mismatch, duration, exposure), then lift, confidence intervals and p-values from the raw counts, guardrails and pre-registered segments, and a ship / iterate / roll back call with a stakeholder summary and flag cleanup. Use when an experiment has ended, or when someone asks "did the test win?", "is this significant?", or to read A/B results.
 ---
 
 # Experiment Readout
@@ -17,7 +17,7 @@ Get raw numbers per variant: users (randomization units) and conversions, or use
 
 Stop and report if a check fails. A result from an invalid test isn't weak evidence; it's no evidence.
 
-1. **Sample ratio mismatch (SRM).** Do the variant sizes match the planned split? The script below runs a chi-square test; p < 0.001 means assignment or exposure logging is broken (bots, redirects, a variant that crashes before logging). Find the cause; don't adjust the numbers.
+1. **Sample ratio mismatch (SRM).** Do the variant sizes match the planned split? Check them with a chi-square test; p < 0.001 means assignment or exposure logging is broken (bots, redirects, a variant that crashes before logging). Find the cause; don't adjust the numbers.
 2. **Duration.** Did the test run its planned duration, in whole weeks? Was it stopped early because it looked good?
 3. **Sample size.** Did it reach the planned sample? If not, it's underpowered and a non-significant result says little.
 4. **Stability.** Did anything change mid-test (allocation, targeting, variant code, an outage)? Data from before a change can't be pooled with data from after.
@@ -25,19 +25,16 @@ Stop and report if a check fails. A result from an invalid test isn't weak evide
 
 ## Phase 3: Compute
 
-Run the bundled script, in the `scripts/` folder next to this file:
+Compute the numbers from the raw counts or summaries, with the project's statistics tooling or by hand:
 
-```bash
-# Conversions: users and conversions per variant
-python3 scripts/readout.py --control 48210 5302 --treatment 48655 5598 --mde 0.05
+1. **SRM check:** run a chi-square goodness-of-fit test of the observed variant sizes against the planned split; p < 0.001 means assignment or exposure logging is broken.
+2. **Per variant:** report the rate (conversions / users) or the mean with its standard deviation.
+3. **Lift:** report the absolute difference and the relative lift with a 95 % confidence interval, plus the p-value for the difference; compare the interval with the MDE.
+4. **Verdict:** state whether the result clears the MDE, and check each guardrail the same way.
 
-# Continuous metric: users, mean and standard deviation per variant
-python3 scripts/readout.py --control-mean 48210 41.2 38.5 --treatment-mean 48655 42.0 39.1
-```
+Run this for the primary metric and for each guardrail.
 
-It prints the SRM check, each variant's rate or mean, the absolute and relative differences with 95 % confidence intervals, the p-value, and a verdict against the MDE. Run it for the primary metric and for each guardrail.
-
-For metrics whose unit differs from the randomization unit (revenue per order, clicks per session), this script underestimates the variance. Use the delta method or the experimentation platform's computation instead, and say so in the readout.
+For metrics whose unit differs from the randomization unit (revenue per order, clicks per session), a simple per-unit variance underestimates the uncertainty. Use the delta method or the experimentation platform's computation instead, and say so in the readout.
 
 ## Phase 4: Interpret
 

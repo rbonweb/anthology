@@ -8,4 +8,4 @@ This folder is a vendored copy of the `project-development` skill from Agent Ski
 
 ## Changes from upstream
 
-None to the upstream files. This `ATTRIBUTION.md` is the only file added.
+None to the upstream files. `scripts/` is not shipped (left out by the `drop-paths` transform). This `ATTRIBUTION.md` is the only file added.

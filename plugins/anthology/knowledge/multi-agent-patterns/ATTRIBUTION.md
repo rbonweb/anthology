@@ -8,4 +8,4 @@ This folder is a vendored copy of the `multi-agent-patterns` skill from Agent Sk
 
 ## Changes from upstream
 
-None to the upstream files. This `ATTRIBUTION.md` is the only file added.
+None to the upstream files. `scripts/` is not shipped (left out by the `drop-paths` transform). This `ATTRIBUTION.md` is the only file added.

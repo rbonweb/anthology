@@ -1,0 +1,34 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,6 +1,6 @@
+ ---
+ name: product-ab-test-design
+-description: Design an A/B test that can answer its question — hypothesis, one primary metric, guardrails, randomization unit, minimum detectable effect, sample size and duration with a bundled calculator — decide whether a test is worth running at all, and implement the variant behind the project's feature-flag tool (GrowthBook, LaunchDarkly, Statsig, PostHog, Optimizely, Unleash or in-house flags). Use when asked to A/B test, experiment, split test, or validate a change with data before rolling it out.
++description: Design an A/B test that can answer its question — hypothesis, one primary metric, guardrails, randomization unit, minimum detectable effect, sample size and duration — decide whether a test is worth running at all, and implement the variant behind the project's feature-flag tool (GrowthBook, LaunchDarkly, Statsig, PostHog, Optimizely, Unleash or in-house flags). Use when asked to A/B test, experiment, split test, or validate a change with data before rolling it out.
+ ---
+ 
+ # A/B Test Design
+@@ -31,19 +31,12 @@
+ 
+ ## Phase 4: Size it
+ 
+-Run the bundled calculator, in the `scripts/` folder next to this file:
++Size each variant by hand or with the project's statistics tooling. For a two-sided α = 0.05 test at 80 % power:
+ 
+-```bash
+-# Conversion metric: 12% baseline, detect a +10% relative lift, 3,000 eligible users a day
+-python3 scripts/sample_size.py --baseline 0.12 --mde 0.10 --daily-users 3000
++- **Conversion metric:** n per variant ≈ 16 · p(1 − p) / δ², where p is the baseline rate and δ is the absolute difference you want to detect (for example 12 % baseline and a +10 % relative lift: δ = 0.012, about 12,000 users per variant).
++- **Continuous metric:** n per variant ≈ 16 · σ² / δ², where σ is the standard deviation and δ the absolute difference in the mean.
+ 
+-# Continuous metric: standard deviation 40, detect +3 units
+-python3 scripts/sample_size.py --std 40 --mde-abs 3 --daily-users 3000
+-```
+-
+-It prints users per variant, the total, and the duration rounded up to whole weeks, because weekdays and weekends behave differently and a test should never stop mid-week. Defaults: α = 0.05 two-sided, 80 % power. With more than two variants it applies a Bonferroni correction; each extra variant costs traffic, so prefer two.
+-
+-Sanity check by hand for conversions: n per variant ≈ 16 · p(1 − p) / δ², where δ is the absolute difference.
++Total users = variants × n per variant. Divide the total by the eligible users per day and round the duration up to whole weeks, because weekdays and weekends behave differently and a test should never stop mid-week. With more than two variants apply a Bonferroni correction; each extra variant costs traffic, so prefer two.
+ 
+ The MDE is a business decision, not a statistical one: the smallest lift worth shipping and maintaining. If the answer is "any lift", no test will ever be big enough.
+ 

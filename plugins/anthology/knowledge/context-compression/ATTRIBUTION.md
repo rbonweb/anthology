@@ -8,4 +8,4 @@ This folder is a vendored copy of the `context-compression` skill from Agent Ski
 
 ## Changes from upstream
 
-None to the upstream files. `tests/` is not shipped (left out by the `drop-paths` transform). This `ATTRIBUTION.md` is the only file added.
+None to the upstream files. `tests/` and `scripts/` are not shipped (left out by the `drop-paths` transform). This `ATTRIBUTION.md` is the only file added.
