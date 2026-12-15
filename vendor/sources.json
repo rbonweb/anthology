@@ -1288,6 +1288,50 @@
           ]
         }
       ]
+    },
+    {
+      "name": "customer-research",
+      "repo": "https://github.com/coreyhaines31/marketingskills",
+      "path": "skills/customer-research",
+      "ref": "v2.14.29",
+      "commit": "2bf95edb4ebd37198ab7fd18b99ba95c2145ec64",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/customer-research",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "evals"
+          ]
+        },
+        {
+          "patch": "vendor/patches/customer-research.patch"
+        }
+      ]
+    },
+    {
+      "name": "superdesign",
+      "repo": "https://github.com/superdesigndev/superdesign-skill",
+      "path": "skills/superdesign",
+      "ref": "main",
+      "commit": "f9f05cd988c247dce6c072eaf9ac6b162f2ffc4b",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/superdesign",
+      "transform": [
+        {
+          "name": "drop-paths",
+          "paths": [
+            "agents",
+            "INIT.md",
+            "SUPERDESIGN.md"
+          ]
+        },
+        {
+          "patch": "vendor/patches/superdesign.patch"
+        }
+      ]
     }
   ]
 }
