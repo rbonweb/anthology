@@ -1,0 +1,39 @@
+diff --git a/SKILL.md b/SKILL.md
+index 8055b94..1cc1f9f 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: decision-memo
+ description: Writes a concise, human-readable decision brief summarizing the full validation analysis — including score, verdict, RAT experiment, pre-mortem, and tier-appropriate next actions. The document a founder actually acts on.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/ideas/<slug>/decision_memo.md -->
++<!-- version: 0.2.0 | outputs: ideas/<slug>/decision_memo.md in the project's notes folder -->
+ 
+ # Skill: decision-memo
+ 
+@@ -14,11 +14,11 @@ After all analysis is complete, produce a document the user can actually act on.
+ ## Input
+ 
+ - Idea slug
+-- `memory/ideas/<slug>/scores.json` (required — includes RAT)
+-- `memory/ideas/<slug>/weaknesses.json` (if available)
+-- `memory/ideas/<slug>/pivot_options.json` (if available and verdict is "pivot")
+-- All other available dimension files in `memory/ideas/<slug>/`
+-- `memory/user_profile.md` (for tier-appropriate recommendations)
++- `ideas/<slug>/scores.json` in the project's notes folder (required — includes RAT)
++- `ideas/<slug>/weaknesses.json` in the project's notes folder (if available)
++- `ideas/<slug>/pivot_options.json` in the project's notes folder (if available and verdict is "pivot")
++- All other available dimension files in the project's notes folder under `ideas/<slug>/`
++- `user_profile.md` in the project's notes folder (for tier-appropriate recommendations)
+ 
+ ## Writing Principles
+ 
+@@ -84,7 +84,7 @@ Instructions:
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/decision_memo.md`:
++Write to `ideas/<slug>/decision_memo.md` in the project's notes folder:
+ 
+ ```markdown
+ ---

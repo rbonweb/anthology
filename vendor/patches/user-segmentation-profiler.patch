@@ -1,0 +1,40 @@
+diff --git a/SKILL.md b/SKILL.md
+index e828246..c818bf0 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: user-segmentation-profiler
+ description: Classifies the user into an ICP tier (beginner/builder/growth) based on experience, constraints, and goals. Run once per user session before any workflow.
+ ---
+ 
+-<!-- version: 0.1.0 | outputs: memory/user_profile.md -->
++<!-- version: 0.1.0 | outputs: user_profile.md in the project's notes folder -->
+ 
+ # Skill: user-segmentation-profiler
+ 
+@@ -14,7 +14,7 @@ Classify the user into one of three ICP tiers and capture their constraints so a
+ ## Input
+ 
+ - Conversation history or direct user answers about experience, budget, time, and goals.
+-- Optional: existing `memory/user_profile.md` (update if already exists)
++- Optional: existing `user_profile.md` in the project's notes folder (update if already exists)
+ 
+ ## Process
+ 
+@@ -24,7 +24,7 @@ Classify the user into one of three ICP tiers and capture their constraints so a
+ 2. Ask about available time per week and budget for ads/tools.
+ 3. Ask about risk tolerance (need income vs. exploring).
+ 4. Score against the tier rubric below.
+-5. Write output to `memory/user_profile.md`.
++5. Write output to `user_profile.md` in the project's notes folder.
+ 
+ ### Tier Rubric
+ 
+@@ -36,7 +36,7 @@ Classify the user into one of three ICP tiers and capture their constraints so a
+ 
+ ## Output
+ 
+-Write to `memory/user_profile.md` (merge with existing if present):
++Write to `user_profile.md` in the project's notes folder (merge with existing if present):
+ 
+ ```json
+ {

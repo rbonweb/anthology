@@ -1,0 +1,65 @@
+diff --git a/SKILL.md b/SKILL.md
+index 8221cb2..8aea863 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: trend-to-product-mapper
+ description: Maps viral social content and trending topics to concrete app opportunities by extracting the underlying problem and validating monetization fit.
+ ---
+ 
+-<!-- version: 0.3.0 | outputs: memory/ideas/<slug>/idea.md (up to 10 per run) -->
++<!-- version: 0.3.0 | outputs: ideas/<slug>/idea.md in the project's notes folder (up to 10 per run) -->
+ 
+ # Skill: trend-to-product-mapper
+ 
+@@ -18,8 +18,8 @@ Before executing, clarify which niche to analyze. Use available context to sugge
+ **Step 1 — Infer candidates from context:**
+ 
+ Check in this order:
+-1. `memory/market_insights/` — list any existing trend-analysis files; extract niche names from filenames (e.g., `nutrition-tiktok-2026-04.md` → "nutrition")
+-2. `memory/user_profile.md` — check for `domain`, `interests`, or `background` fields
++1. The project's notes folder under `market_insights/` — list any existing trend-analysis files; extract niche names from filenames (e.g., `nutrition-tiktok-2026-04.md` → "nutrition")
++2. `user_profile.md` in the project's notes folder — check for `domain`, `interests`, or `background` fields
+ 3. The current conversation — did the user mention a topic or market earlier?
+ 
+ **Step 2 — Present options:**
+@@ -50,8 +50,8 @@ Once the user selects or describes a niche, confirm it back and proceed to Proce
+ ## Input
+ 
+ - Target niche (e.g., "nutrition", "fitness", "personal finance")
+-- `memory/market_insights/<niche>-<platform>-<YYYY>-<MM>.md` — one or more trend-analysis output files for the niche. Read the full narrative (Part 2) from each file; do not rely solely on the YAML frontmatter.
+-- `memory/user_profile.md` to filter for user's domain fit and constraints
++- `market_insights/<niche>-<platform>-<YYYY>-<MM>.md` in the project's notes folder — one or more trend-analysis output files for the niche. Read the full narrative (Part 2) from each file; do not rely solely on the YAML frontmatter.
++- `user_profile.md` in the project's notes folder to filter for user's domain fit and constraints
+ 
+ ## Pipeline
+ 
+@@ -73,17 +73,17 @@ Prefer signals that appear across **multiple platforms** — cross-platform reso
+ 
+ ## Process
+ 
+-1. Read available trend-analysis files relevant for the niche from `memory/market_insights/`.
++1. Read available trend-analysis files relevant for the niche from the project's notes folder under `market_insights/`.
+ 2. Scan the full narrative of each file and identify **distinct** product opportunities — different underlying problems, different audience segments, or different app categories count as distinct. Do not list variations of the same idea.
+ 3. Rank candidates by signal strength: weight cross-platform resonance and willingness-to-pay evidence most heavily. Drop candidates with no monetization signal.
+ 4. Take the top 5–10 candidates (only include as many as have genuine signal — do not pad to reach 10).
+ 5. For each candidate: extract the underlying problem (frustration or desire, not content topic), emotional trigger, audience vocabulary, app category, key features, key differentiator, and monetization evidence.
+ 6. Assign a slug to each idea (kebab-case, max 40 chars, derived from the app concept).
+-7. Write one `idea.md` per idea to its own directory: `memory/ideas/<slug>/idea.md`.
++7. Write one `idea.md` per idea to its own directory in the project's notes folder: `ideas/<slug>/idea.md`.
+ 
+ ## Output
+ 
+-For each identified opportunity, write to `memory/ideas/<slug>/idea.md`.
++For each identified opportunity, write to `ideas/<slug>/idea.md` in the project's notes folder.
+ 
+ The file uses YAML frontmatter for machine-readable metadata and a full narrative body for human readability and downstream skill consumption.
+ 
+@@ -95,7 +95,7 @@ idea_slug: <slug>
+ status: candidate
+ created_at: <ISO date>
+ source_niche: <niche>
+-source_files: []        # memory/market_insights/ filenames read
++source_files: []        # market_insights/ filenames read from the project's notes folder
+ platforms_covered: []   # e.g. ["tiktok", "reddit"]
+ trend_velocity: rising-fast | rising | stable | declining
+ cross_platform_resonance: true | false

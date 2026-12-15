@@ -1,0 +1,33 @@
+diff --git a/SKILL.md b/SKILL.md
+index 93149e9..8343ab6 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: retention-predictor
+ description: Predicts retention potential by evaluating usage frequency, habit formation mechanics, and churn risk factors for a B2C app idea.
+ ---
+ 
+-<!-- version: 0.1.0 | outputs: memory/ideas/<slug>/retention.json -->
++<!-- version: 0.1.0 | outputs: ideas/<slug>/retention.json in the project's notes folder -->
+ 
+ # Skill: retention-predictor
+ 
+@@ -15,8 +15,8 @@ Retention determines LTV. An app that churns users in week 1 can't build a busin
+ 
+ - Idea slug
+ - App concept description
+-- `memory/ideas/<slug>/desire_scores.json` (desire strength informs habit potential)
+-- `memory/ideas/<slug>/user_extraction.json` (usage frequency from pain map)
++- `ideas/<slug>/desire_scores.json` in the project's notes folder (desire strength informs habit potential)
++- `ideas/<slug>/user_extraction.json` in the project's notes folder (usage frequency from pain map)
+ 
+ ## Evaluation Factors
+ 
+@@ -42,7 +42,7 @@ Retention determines LTV. An app that churns users in week 1 can't build a busin
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/retention.json`:
++Write to `ideas/<slug>/retention.json` in the project's notes folder:
+ 
+ ```json
+ {

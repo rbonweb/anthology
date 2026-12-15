@@ -1,0 +1,53 @@
+diff --git a/SKILL.md b/SKILL.md
+index e1a1536..0c5bb63 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: user-background-interviewer
+ description: Conducts a deep background interview to understand what types of app ideas this specific user is most likely to succeed with based on their domain knowledge, networks, and skills.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/user_profile.md -->
++<!-- version: 0.2.0 | outputs: user_profile.md in the project's notes folder -->
+ 
+ # Skill: user-background-interviewer
+ 
+@@ -14,13 +14,13 @@ Understand what types of ideas this specific user is most likely to succeed with
+ ## Input
+ 
+ - Fresh conversation (no prior context needed)
+-- Optional: existing `memory/user_profile.md` to extend
++- Optional: existing `user_profile.md` in the project's notes folder to extend
+ 
+ ## Process
+ 
+ ### Step 0 — Check for Existing Profile
+ 
+-Before showing the opening message, check if `memory/user_profile.md` already exists.
++Before showing the opening message, check if `user_profile.md` already exists in the project's notes folder.
+ 
+ **If a profile exists**, present a summary and ask:
+ 
+@@ -94,7 +94,7 @@ Then proceed to the next skill in the workflow. Downstream skills will use defau
+ 
+ ### Browse Path (Topic Picker)
+ 
+-When the user has no idea what they want to build or prefers not to answer personal questions, present product domains they can browse and pick from. These domains are organized around core human desires (from `memory/extra-context/core-human-desires.md`) but presented as concrete, relatable product categories — not psychology theory.
++When the user has no idea what they want to build or prefers not to answer personal questions, present product domains they can browse and pick from. These domains are organized around core human desires (from `extra-context/core-human-desires.md` in the project's notes folder) but presented as concrete, relatable product categories — not psychology theory.
+ 
+ #### How it works
+ 
+@@ -350,7 +350,7 @@ Do not ask more than one follow-up per question. If the second attempt is still
+ 
+ ## Output
+ 
+-Write to `memory/user_profile.md`:
++Write to `user_profile.md` in the project's notes folder:
+ 
+ ```json
+ {
+@@ -374,4 +374,4 @@ Write to `memory/user_profile.md`:
+ - The `inner_circle_domains` field captures industries accessible through the user's personal network. This is a high-signal input for trend-to-product-mapper — domain access through a friend or relative who'd give honest feedback is nearly as valuable as direct experience.
+ - When `interview_mode` = "skipped", downstream skills should treat all profile-dependent adjustments as neutral (no domain fit bonus, no distribution advantage, no tier adjustment).
+ - When `interview_mode` = "browse", the `selected_interest_domains` field drives niche selection in trend-analysis and idea filtering in trend-to-product-mapper. The system trades domain-fit precision for user engagement — a user who actively chose "Personal Finance" and "Side Hustles" is more motivated than one assigned those niches by an algorithm.
+-- The browse path domains are derived from `memory/extra-context/core-human-desires.md` but reframed as consumer product categories. The underlying desires (survival, status, belonging, etc.) inform why people pay — the domain labels are how users naturally think about what interests them.
++- The browse path domains are derived from `extra-context/core-human-desires.md` in the project's notes folder but reframed as consumer product categories. The underlying desires (survival, status, belonging, etc.) inform why people pay — the domain labels are how users naturally think about what interests them.

@@ -1098,6 +1098,231 @@
         "ref": "v1.3.0",
         "commit": "b3693b49c56ce2bf8d6529600a8a586345a6f226"
       }
+    },
+    {
+      "name": "idea-scoring",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/idea-scoring",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/idea-scoring",
+      "transform": [
+        {
+          "patch": "vendor/patches/idea-scoring.patch"
+        }
+      ]
+    },
+    {
+      "name": "decision-memo",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/decision-memo",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/decision-memo",
+      "transform": [
+        {
+          "patch": "vendor/patches/decision-memo.patch"
+        }
+      ]
+    },
+    {
+      "name": "pivot-engine",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/pivot-engine",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/pivot-engine",
+      "transform": [
+        {
+          "patch": "vendor/patches/pivot-engine.patch"
+        }
+      ]
+    },
+    {
+      "name": "tam-sam-som-builder",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/tam-sam-som-builder",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/tam-sam-som-builder",
+      "transform": [
+        {
+          "patch": "vendor/patches/tam-sam-som-builder.patch"
+        }
+      ]
+    },
+    {
+      "name": "pricing-and-wtp",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/pricing-and-wtp",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/pricing-and-wtp",
+      "transform": [
+        {
+          "patch": "vendor/patches/pricing-and-wtp.patch"
+        }
+      ]
+    },
+    {
+      "name": "cac-modeler",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/cac-modeler",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/cac-modeler",
+      "transform": [
+        {
+          "patch": "vendor/patches/cac-modeler.patch"
+        }
+      ]
+    },
+    {
+      "name": "retention-predictor",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/retention-predictor",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/retention-predictor",
+      "transform": [
+        {
+          "patch": "vendor/patches/retention-predictor.patch"
+        }
+      ]
+    },
+    {
+      "name": "competitor-mapper",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/competitor-mapper",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/competitor-mapper",
+      "transform": [
+        {
+          "patch": "vendor/patches/competitor-mapper.patch"
+        }
+      ]
+    },
+    {
+      "name": "desire-evaluator",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/desire-evaluator",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/desire-evaluator",
+      "transform": [
+        {
+          "patch": "vendor/patches/desire-evaluator.patch"
+        }
+      ]
+    },
+    {
+      "name": "distribution-analysis",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/distribution-analysis",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/distribution-analysis",
+      "transform": [
+        {
+          "patch": "vendor/patches/distribution-analysis.patch"
+        }
+      ]
+    },
+    {
+      "name": "trend-analysis",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/trend-analysis",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/trend-analysis",
+      "transform": [
+        {
+          "patch": "vendor/patches/trend-analysis.patch"
+        }
+      ]
+    },
+    {
+      "name": "trend-to-product-mapper",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/trend-to-product-mapper",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/trend-to-product-mapper",
+      "transform": [
+        {
+          "patch": "vendor/patches/trend-to-product-mapper.patch"
+        }
+      ]
+    },
+    {
+      "name": "user-background-interviewer",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/user-background-interviewer",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/user-background-interviewer",
+      "transform": [
+        {
+          "patch": "vendor/patches/user-background-interviewer.patch"
+        }
+      ]
+    },
+    {
+      "name": "user-segmentation-profiler",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/user-segmentation-profiler",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/user-segmentation-profiler",
+      "transform": [
+        {
+          "patch": "vendor/patches/user-segmentation-profiler.patch"
+        }
+      ]
+    },
+    {
+      "name": "weakness-detection",
+      "repo": "https://github.com/MaxKmet/idea-validation-agents",
+      "path": "skills/weakness-detection",
+      "ref": "main",
+      "commit": "3a4c800a3022e73e9997533b603c79b60ee7597a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "target": "plugins/anthology/knowledge/weakness-detection",
+      "transform": [
+        {
+          "patch": "vendor/patches/weakness-detection.patch"
+        }
+      ]
     }
   ]
 }
