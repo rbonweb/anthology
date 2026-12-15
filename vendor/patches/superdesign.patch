@@ -1,0 +1,73 @@
+--- /dev/null
++++ b/LICENSE.txt
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 Superdesign (superdesign.dev)
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -23,17 +23,9 @@
+ 
+ # Step 0 — Environment preflight (BEFORE any CLI step)
+ 
+-Superdesign runs entirely through its CLI, so you must be able to execute shell commands. Confirm that capability first, before any CLI verification.
++Superdesign runs on the hosted Superdesign canvas (https://superdesign.dev) and needs a Superdesign account and paid generation credits. It runs entirely through its CLI, so you must be able to execute shell commands. Confirm that capability first, before any CLI verification.
+ 
+-If you have no way to run shell commands in this environment (no terminal/execution tool at all), OR your very first bare `npx --yes @superdesign/cli@latest` preflight attempt fails because command execution itself is unavailable (the harness reports it cannot run commands / there is no shell) then STOP. Do NOT keep retrying or improvise workarounds. Tell the user once, and pick the message that matches where you are running:
+-
+-- **Standard ChatGPT chat without Work Mode tools** — this exact copy, because the Work tab is the fix:
+-
+-  ```text
+-  Chat isn't supported by the Superdesign plugin. Please switch to the Work tab and paste this prompt in for the full experience.
+-  ```
+-
+-- **Any other harness** (a coding agent whose shell is unavailable or disabled) — do NOT send the ChatGPT copy; there is no Work tab to switch to. Say plainly that Superdesign drives its CLI over the shell, that this session cannot run shell commands, and that they can re-run it in a session with shell access or design in the web app at https://superdesign.dev.
++If you have no way to run shell commands in this environment (no terminal/execution tool at all), OR your very first bare `npx --yes @superdesign/cli@latest` preflight attempt fails because command execution itself is unavailable (the harness reports it cannot run commands / there is no shell) then STOP. Do NOT keep retrying or improvise workarounds. Tell the user once, plainly, that Superdesign drives its CLI over the shell, that this session cannot run shell commands, and that they can re-run it in a session with shell access or design in the web app at https://superdesign.dev.
+ 
+ # Step 1 — Is there a codebase to analyze?
+ 
+--- a/references/ASSET_GENERATION.md
++++ b/references/ASSET_GENERATION.md
+@@ -28,7 +28,7 @@
+ 
+ ### Image: prefer the host's native generator
+ 
+-If the host agent already has image generation (for example, the Codex harness), use it for ordinary image assets. It is the shortest path, avoids Superdesign generation credits, and gives the agent direct control over iteration. Import the selected result as project content:
++If the host agent already has image generation, use it for ordinary image assets. It is the shortest path, avoids Superdesign generation credits, and gives the agent direct control over iteration. Import the selected result as project content:
+ 
+ ```bash
+ npx --yes @superdesign/cli@latest upload-asset <file> \
+--- a/references/GRAPHIC.md
++++ b/references/GRAPHIC.md
+@@ -152,11 +152,9 @@
+ 
+ ### Visual self-review (one round)
+ 
+-Treat a generated graphic as unfinished until you have looked at the render yourself. In Codex Work environments a browser is always available for this:
++Treat a generated graphic as unfinished until you have looked at the render yourself.
+ 
+-- In ChatGPT Work Mode, always use the cloud browser available to that chat. If it is not initially visible, load the Browser skill and follow its setup instructions before concluding it is unavailable.
+-- In Codex Desktop, use `@Browser` and explicitly select the in-app surface with `agent.browsers.get("iab")`. Use Chrome only when the user asks for it, the task needs an existing Chrome tab/login/profile/extension, or the in-app Browser is unavailable or blocked.
+-- In other environments, use whatever your host provides (a sandboxed screenshot/preview tool, or a browser tool with vision). If you genuinely cannot see the render, skip the review and tell the user plainly that you have not visually verified it — do not imply you checked.
++- Use whatever your host provides (a sandboxed screenshot/preview tool, or a browser tool with vision). If you genuinely cannot see the render, skip the review and tell the user plainly that you have not visually verified it — do not imply you checked.
+ 
+ Open the draft's `preview` URL and judge it as a designer would: every copy string reproduced verbatim (headline, info lines, footer — no typos, no rewording), nothing overflowing the fixed canvas, text legible where it sits over the key visual, sensible image crop, and general layout/contrast/typography quality. If you spot concrete issues, follow [SUPERDESIGN.md](SUPERDESIGN.md) **CORRECTION METHOD ROUTING**: direct-edit exact copy/link/literal HTML-CSS defects, or run EXACTLY ONE `iterate-design-draft --mode replace` round when the fix requires visual judgment. Re-check once and never keep looping on your own.
+ 

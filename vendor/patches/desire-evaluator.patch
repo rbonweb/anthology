@@ -1,0 +1,33 @@
+diff --git a/SKILL.md b/SKILL.md
+index 96bc0bb..3115728 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: desire-evaluator
+ description: Scores the strength of core human desire motivations (survival, status, belonging, control, curiosity) for a given app idea to predict user pull and retention potential.
+ ---
+ 
+-<!-- version: 0.1.0 | outputs: memory/ideas/<slug>/desire_scores.json -->
++<!-- version: 0.1.0 | outputs: ideas/<slug>/desire_scores.json in the project's notes folder -->
+ 
+ # Skill: desire-evaluator
+ 
+@@ -15,8 +15,8 @@ Apps that tap into primal human desires outperform apps that only solve function
+ 
+ - Idea slug
+ - App concept description
+-- Optional: `memory/ideas/<slug>/user_extraction.json` (identity driver)
+-- Use this file as reference of what drives core human desires `memory/extra-context/core-human-desires.md`
++- Optional: `ideas/<slug>/user_extraction.json` in the project's notes folder (identity driver)
++- Use `extra-context/core-human-desires.md` in the project's notes folder as the reference for what drives core human desires.
+ 
+ ## Desire Dimensions
+ 
+@@ -40,7 +40,7 @@ Apps that tap into primal human desires outperform apps that only solve function
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/desire_scores.json`:
++Write to `ideas/<slug>/desire_scores.json` in the project's notes folder:
+ 
+ ```json
+ {

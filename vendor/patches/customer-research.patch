@@ -1,0 +1,20 @@
+--- a/references/source-guides.md
++++ b/references/source-guides.md
+@@ -282,7 +282,7 @@
+ 
+ Two cautions. The most-liked comments are the most agreeable or the funniest, not the most representative, so read past the top. And commenters are an audience, not a customer list: use what they say in aggregate, and don't collect who said it.
+ 
+-For pulling comments at volume, see the [ScrapeCreators guide](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/scrapecreators.md).
++For pulling comments at volume, the user can run a scraping tool such as ScrapeCreators and give you the export.
+ 
+ ### YouTube Comments (Consumer)
+ 
+@@ -354,7 +354,7 @@
+ - Skews English-language, US-centric
+ - Shows what audiences do, not why — pair with qualitative sources
+ 
+-See [tools/integrations/sparktoro.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/sparktoro.md) for full tool details and pricing.
++SparkToro is a paid web tool the user runs; ask for a report export instead of calling it yourself.
+ 
+ ---
+ 

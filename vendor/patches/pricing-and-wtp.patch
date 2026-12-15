@@ -1,0 +1,39 @@
+diff --git a/SKILL.md b/SKILL.md
+index b02e42b..69c8520 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: pricing-and-wtp
+ description: Models willingness to pay using Van Westendorp price sensitivity analysis, desire-premium multipliers, category benchmarks, and market_insights monetization signals. Recommends pricing model, freemium conversion estimate, and annual/monthly strategy.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/ideas/<slug>/pricing.json -->
++<!-- version: 0.2.0 | outputs: ideas/<slug>/pricing.json in the project's notes folder -->
+ 
+ # Skill: pricing-and-wtp
+ 
+@@ -14,11 +14,11 @@ Determine what users would actually pay, not what the developer hopes to charge.
+ ## Input
+ 
+ - Idea slug
+-- `memory/ideas/<slug>/idea.md` (app concept, key features)
+-- `memory/ideas/<slug>/user_extraction.json` (pain intensity)
+-- `memory/ideas/<slug>/competitors.json` (competitive pricing, pricing models in use)
+-- `memory/ideas/<slug>/desire_scores.json` (desire strength, primary/secondary drivers)
+-- `memory/market_insights/<niche>-*-<YYYY>-<MM>.md` (trend data — **use all available platform files**)
++- `ideas/<slug>/idea.md` in the project's notes folder (app concept, key features)
++- `ideas/<slug>/user_extraction.json` in the project's notes folder (pain intensity)
++- `ideas/<slug>/competitors.json` in the project's notes folder (competitive pricing, pricing models in use)
++- `ideas/<slug>/desire_scores.json` in the project's notes folder (desire strength, primary/secondary drivers)
++- `market_insights/<niche>-*-<YYYY>-<MM>.md` in the project's notes folder (trend data — **use all available platform files**)
+ 
+ ### Using Market Insights
+ 
+@@ -199,7 +199,7 @@ If B2B2C path exists:
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/pricing.json`:
++Write to `ideas/<slug>/pricing.json` in the project's notes folder:
+ 
+ ```json
+ {

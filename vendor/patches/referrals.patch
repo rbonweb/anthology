@@ -1,0 +1,45 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -261,17 +261,9 @@
+ 
+ ## Tool Integrations
+ 
+-For implementation, see the [tools registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md). Key tools for referral programs:
+-
+-| Tool | Fits | Guide |
+-|------|----------|-------|
+-| **Rewardful** | Stripe-native affiliate programs | [rewardful.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/rewardful.md) |
+-| **Tolt** | SaaS affiliate programs | [tolt.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/tolt.md) |
+-| **Mention Me** | Enterprise referral programs | [mention-me.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/mention-me.md) |
+-| **Dub.co** | Link tracking and attribution | [dub-co.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/dub-co.md) |
+-| **Stripe** | Payment processing (for commission tracking) | [stripe.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/stripe.md) |
+-| **Introw** | Channel partner programs with tiers, deal registration, QBRs | [introw.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/introw.md) |
+-| **PartnerStack** | Enterprise partner and affiliate programs | [partnerstack.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/partnerstack.md) |
++In Anthology, no paid keys, vendor CLIs or marketing-tool MCP servers: work from exports, screenshots or numbers the user gives, and name a paid tool only as an option the user runs.
++
++Referral and affiliate tools the user may already run: Rewardful (Stripe-native affiliate programs), Tolt (SaaS affiliate programs), Mention Me (enterprise referral programs), Dub.co (link tracking and attribution), Stripe (payment processing for commission tracking), Introw (channel partner programs with tiers, deal registration, QBRs) and PartnerStack (enterprise partner and affiliate programs).
+ 
+ ---
+ 
+--- a/references/review-programs.md
++++ b/references/review-programs.md
+@@ -88,7 +88,7 @@
+ 
+ ## Tools and Handoffs
+ 
+-For configured API access, consult [Trustpilot](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/trustpilot.md), [G2](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/g2.md), and the [tool registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md#reviews). These guides describe different capabilities; do not infer that a read API can create invitations or public replies. Dashboard workflows and a simple private spreadsheet can be sufficient. Do not require a paid tool for a single response.
++In Anthology, no paid keys, vendor CLIs or marketing-tool MCP servers: work from exports, screenshots or numbers the user gives, and name a paid tool only as an option the user runs. Trustpilot and G2 dashboard workflows and a simple private spreadsheet can be sufficient; do not infer that a read API can create invitations or public replies, and do not require a paid tool for a single response.
+ 
+ - **customer-research** — mine themes and language from existing reviews; do not turn research selection into invitation gating.
+ - **cro / copywriting** — present permissioned proof on conversion pages.
+--- a/references/affiliate-programs.md
++++ b/references/affiliate-programs.md
+@@ -138,7 +138,7 @@
+ - FirstPromoter — SaaS affiliate management
+ 
+ **Partner Relationship Management (PRM):**
+-- Introw — Full PRM with deal registration, commissions, tiers, QBRs, and partner engagement tracking ([integration guide](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/introw.md))
++- Introw — Full PRM with deal registration, commissions, tiers, QBRs, and partner engagement tracking
+ 
+ **Additional platforms:**
+ - Rewardful — Stripe-integrated affiliates

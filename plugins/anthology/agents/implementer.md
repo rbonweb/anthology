@@ -11,6 +11,8 @@ Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/karpathy-guidelines/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/observability-and-instrumentation/SKILL.md`, only when you add logging, metrics, tracing or alerts.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/flow-test/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/unhappy-paths/SKILL.md`, only when the change touches a user flow or its error and unhappy paths.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/tool-design/SKILL.md`, only when the task designs or builds an agent tool or MCP interface.
 Load these with the Skill tool when the job reaches them, not at start: `anthology-superpowers:test-driven-development` before you write or change code, and `anthology-superpowers:verification-before-completion` before you report a result as done.
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`.
 Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.
