@@ -51,12 +51,15 @@ impl Rule {
         }
     }
 
-    /// `guard_rules.MESSAGES[id]`, verbatim (GC-6).
+    /// `guard_rules.MESSAGES[id]`, verbatim except G3's pointer to the BrowserOS Neo MCP browser
+    /// tools (GC-6).
     pub fn message(self) -> &'static str {
         match self {
             Rule::G1 => "run it inside Docker (OrbStack); for browser work use BrowserOS Neo",
             Rule::G2 => "never launch Chrome on the host; use BrowserOS Neo",
-            Rule::G3 => "Chrome profiles are off-limits",
+            Rule::G3 => {
+                "Chrome profiles are off-limits; use the BrowserOS Neo MCP browser tools instead"
+            }
             Rule::G4 => "agent-browser is not used here; use the BrowserOS Neo MCP tools",
             Rule::G5 => "use the BrowserOS Neo MCP tools",
             Rule::G6 => "memory is committed to the repo; never store secrets there",

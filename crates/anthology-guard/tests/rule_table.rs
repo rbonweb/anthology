@@ -258,7 +258,10 @@ mod rule_table_test {
                     "run it inside Docker (OrbStack); for browser work use BrowserOS Neo"
                 ),
                 ("G2", "never launch Chrome on the host; use BrowserOS Neo"),
-                ("G3", "Chrome profiles are off-limits"),
+                (
+                    "G3",
+                    "Chrome profiles are off-limits; use the BrowserOS Neo MCP browser tools instead"
+                ),
                 (
                     "G4",
                     "agent-browser is not used here; use the BrowserOS Neo MCP tools"

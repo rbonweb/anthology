@@ -40,7 +40,8 @@ Sonnet UI builder. Build interfaces that look designed, write every string in th
 - Helpers: hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) only when a spawn pays: lookups across many files, or a test command run and summarized. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.
 
 ## Shell
-- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash. Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.
+- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.
+- Tool names are case-sensitive: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, never `bash`. `Grep` and `Glob` only if the session lists them; otherwise use `Bash` with `rg`, `grep` or `find`, and never retry a tool the session does not list.
 - One plain command per Bash call, from your working folder: no `cd`, no `git -C <other path>`, no `..` paths, loops, heredocs, or `;` and `&&` chains where one simple command works. Run each git command alone, in your own worktree or working folder: never `cd <shared checkout> &&` and never `git -C <shared checkout>`. Never write a script to /tmp to get past a guard block; split the command or report the block. Branch refs are shared.
 - After one "hook did not respond" or tool timeout, stop retrying and report to the lead which call hung.
 - Type commands plainly; never type `atl` yourself (it is added for you), except `atl bypass <cmd>` when a result is unusable.

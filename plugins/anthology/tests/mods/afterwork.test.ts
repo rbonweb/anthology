@@ -889,16 +889,19 @@ const slopWorld = (lines: readonly string[], exitCode = 1, calls: Run[] = []): W
 })
 const blockOf = (text: string | undefined) => text?.slice(FULL.length) ?? ''
 
-test('a writer whose changes hold tells gets a slop gap, from the lead HEAD and the agent folder', async ($, on) => {
+test('a writer whose changes hold tells gets a slop gap naming every tell, from the lead HEAD and the agent folder', async ($, on) => {
   const calls: Run[] = []
   engine(on, slopWorld([TELL_1, TELL_2, TELL_3, TELL_4], 1, calls))
   const r = await $.agent.report(report(FULL))
   expect(r.text?.startsWith(`${FULL}\n\n`)).toBe(true)
   expect(blockOf(r.text)).toContain(
-    `- the agent's changes hold 4 AI tells (anthology slop check): ${TELL_1}; ${TELL_2}; ${TELL_3}; send it back to rewrite them`,
+    `- the agent's changes hold 4 AI tells (anthology slop check): ` +
+      'docs/a.md: text.ai-vocab (line 3), text.stock-phrase (line 9); src/Hero.tsx: ui.purple-gradient (line 12); README.md: text.chat-residue (line 1); ' +
+      'send it back once with all of them and have it rewrite each passage in plain, specific words (a synonym swap is not a fix)',
   )
+  // every tell is named, the fourth too, grouped by file and rule
+  expect(blockOf(r.text)).toContain('README.md: text.chat-residue (line 1)')
   expect(blockOf(r.text).match(/^- /gm)).toHaveLength(1)
-  expect(blockOf(r.text)).not.toContain(TELL_4)
   expect(calls.map(c => [...c.argv])).toEqual([
     ['/usr/bin/git', 'rev-parse', 'HEAD'],
     [SLOP_BIN, 'slop', 'check', '--root', WORKTREE, '--since', HEAD],
@@ -911,14 +914,35 @@ test('a writer whose changes hold tells gets a slop gap, from the lead HEAD and 
 test('one tell reads in the singular', async ($, on) => {
   engine(on, slopWorld([TELL_1]))
   const r = await $.agent.report(report(FULL))
-  expect(blockOf(r.text)).toContain(`- the agent's changes hold 1 AI tell (anthology slop check): ${TELL_1}; send it back to rewrite them`)
+  expect(blockOf(r.text)).toContain(
+    `- the agent's changes hold 1 AI tell (anthology slop check): docs/a.md: text.ai-vocab (line 3); ` +
+      'send it back once with all of them and have it rewrite each passage in plain, specific words (a synonym swap is not a fix)',
+  )
+})
+
+// A rule that fires on many lines is one group with every line, not a truncated list: the send-back
+// carries the whole list, so the agent rewrites each passage once instead of a round per batch.
+test('every line of a rule and of a file is named, in one group each', async ($, on) => {
+  engine(on, slopWorld([TELL_1, TELL_2, TELL_4, 'docs/a.md:12: text.ai-vocab: "elevate"', 'docs/a.md:4: text.ai-vocab: "synergy"']))
+  const gap = blockOf((await $.agent.report(report(FULL))).text).match(/^- .*$/gm)?.[0] ?? ''
+  expect(gap).toContain('the agent\'s changes hold 5 AI tells')
+  // the file keeps the order the check printed it in; its rule groups keep theirs, and the lines sort
+  expect(gap).toContain(
+    'docs/a.md: text.ai-vocab (lines 3, 4, 12), text.stock-phrase (line 9); README.md: text.chat-residue (line 1)',
+  )
+})
+
+// The path is everything before the line's own `:<digits>:`: a colon in a folder name is not one.
+test('a path holding a colon is one file, not two', async ($, on) => {
+  engine(on, slopWorld(['docs/a:b.md:3: text.ai-vocab: "delve"']))
+  expect(blockOf((await $.agent.report(report(FULL))).text)).toContain('docs/a:b.md: text.ai-vocab (line 3)')
 })
 
 test('added waivers raise their own gap, with a clean check beside them', async ($, on) => {
   engine(on, slopWorld([WAIVER_1, WAIVER_2, WAIVER_3, WAIVER_4], 0))
   const r = await $.agent.report(report(FULL))
   expect(blockOf(r.text)).toContain(
-    `- the agent added 4 slop waivers or ignore regions: ${WAIVER_1}; ${WAIVER_2}; ${WAIVER_3}; confirm the user asked for that wording`,
+    `- the agent added 4 slop waivers or ignore regions: ${WAIVER_1}; ${WAIVER_2}; ${WAIVER_3}; ${WAIVER_4}; confirm the user asked for that wording`,
   )
   expect(blockOf(r.text)).not.toContain('AI tell')
   expect(blockOf(r.text).match(/^- /gm)).toHaveLength(1)
@@ -940,18 +964,21 @@ test('tells and waivers each count their own lines, tells first, after the dirty
   const gaps = blockOf((await $.agent.report(report(FULL))).text).match(/^- .*$/gm) ?? []
   expect(gaps).toEqual([
     "- 1 uncommitted change in the agent's worktree (git status)",
-    `- the agent's changes hold 2 AI tells (anthology slop check): ${TELL_1}; ${TELL_2}; send it back to rewrite them`,
+    "- the agent's changes hold 2 AI tells (anthology slop check): docs/a.md: text.ai-vocab (line 3), text.stock-phrase (line 9); send it back once with all of them and have it rewrite each passage in plain, specific words (a synonym swap is not a fix)",
     `- the agent added 3 slop waivers or ignore regions: ${WAIVER_1}; ${WAIVER_2}; ${WAIVER_3}; confirm the user asked for that wording`,
   ])
 })
 
 test('lines that are not findings or waivers are ignored, and control characters are not passed on', async ($, on) => {
-  engine(on, slopWorld(['warning: something', '', 'docs/a.md:x: text.ai-vocab: "no line"', `docs/a.md:3: text.ai-vocab: "a\u001b[31mred\u0007"`]))
+  engine(on, slopWorld(['warning: something', '', 'docs/a.md:x: text.ai-vocab: "no line"', 'docs/a.md:3: text.ai-vocab: "a\u001b[31mred\u0007"', 'docs/\u001b[31mb.md:4: text.ai-vocab: "x"']))
   const r = await $.agent.report(report(FULL))
-  expect(blockOf(r.text)).toContain(`the agent's changes hold 1 AI tell (anthology slop check): docs/a.md:3: text.ai-vocab: "a [31mred "; send`)
+  // the excerpt is left to the gate's own message; the path is named, its control character cut out
+  expect(blockOf(r.text)).toContain('the agent\'s changes hold 2 AI tells (anthology slop check):')
+  expect(blockOf(r.text)).toContain('docs/a.md: text.ai-vocab (line 3); docs/ [31mb.md: text.ai-vocab (line 4)')
   expect(r.text).not.toContain('\u001b')
   expect(r.text).not.toContain('\u0007')
   expect(r.text).not.toContain('warning: something')
+  expect(r.text).not.toContain('[31mred')
 })
 
 test('a clean check adds nothing', async ($, on) => {
