@@ -43,7 +43,7 @@ Sonnet: implementation, debugging, first reviews, UI, security code, research, a
 Fix rounds resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings.
 Haiku: lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files. Briefs: self-contained, end with a real check, never low effort. Keep Haiku prompts under 100K tokens.
 Escalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision.
-First reviews: Sonnet; no second review of a task without a fix in between (the final whole-branch review is not one). Opus only for the final review of a large or security-critical branch. No agent defaults to Opus (the lead's): pass `opus` for a large or open problem.
+First reviews: Sonnet; no second review of a task without a fix in between (the final whole-branch review is not one). Opus only for the final review of a large or security-critical branch. No agent defaults to Opus: pass `opus` for a large or open problem.
 Hand CI watching, merge pre-checks, merges, pushes and probes to `anthology:ops` or `scout`, not the lead.
 Project rules beat all skill text. Which agents to use: the agent choice after this guide (default Anthology's).
 No skill for a job: suggest `/anthology:skills find`; attach only when the user says so.
