@@ -3686,7 +3686,7 @@ mod guide_test {
             "\nFix rounds resume the original agent on its model; a fresh Haiku dispatch only in rounds 1-3 for 1-2 files and at most 2 findings.\n",
             "\nHaiku: lookups, fetching a known page, docs without design judgment, ops (merge, CI watch, bump), scoped re-reviews of non-security diffs under 4 files. Briefs: self-contained, end with a real check, never low effort. Keep Haiku prompts under 100K tokens.\n",
             "\nEscalate to Sonnet when: a check fails twice, turns pass 15, or 1.5x a budget the brief states, context nears 100K, it could not verify, or the task needs a design decision.\n",
-            "\nFirst reviews: Sonnet; no second review of a task without a fix in between (the final whole-branch review is not one). Opus only for the final review of a large or security-critical branch. No agent defaults to Opus (the lead's): pass `opus` for a large or open problem.\n",
+            "\nFirst reviews: Sonnet; no second review of a task without a fix in between (the final whole-branch review is not one). Opus only for the final review of a large or security-critical branch. No agent defaults to Opus: pass `opus` for a large or open problem.\n",
             // Pick by the job, not the word (lead, 2026-12-05): "research" often means look.
             "\nfind, check, read, fetch a known page|anthology:scout\nanalysis, audits, comparing options|anthology:researcher\n",
             "\nPick the agent by the job, not the user's word: \"research\" often means look.\n",

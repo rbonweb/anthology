@@ -1,2 +1,0 @@
-- Fix: the "too complex to check safely" (G0) refusal now names the ready-to-run rewrite: write the script to a file such as `scripts/<name>.sh`, then run `bash scripts/<name>.sh` in a separate call. Which commands are refused does not change.
-- Fix: the "Chrome profiles are off-limits" (G3) refusal now names the sanctioned alternative, the BrowserOS Neo MCP browser tools. Which paths are refused does not change. Both messages change the shipped binary.
