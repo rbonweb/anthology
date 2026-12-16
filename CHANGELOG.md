@@ -10,6 +10,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.14] - 2026-12-16
+
+- Change: the hook library quotes its `timeout` fetch word so it passes ShellCheck 0.12 without warnings. Hook behavior is unchanged.
+
 ### [0.6.13] - 2026-12-16
 
 - Fix: the 14 agents name tools case-sensitively (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, never `bash`), and in a session without `Grep` or `Glob` they use `Bash` with `rg`, `grep` or `find` instead of retrying the missing tool. A consuming project's session lost about 157 calls this way: `Grep` 132 times, `Glob` 12 and `bash` 13.
