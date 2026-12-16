@@ -379,7 +379,8 @@ type Pending = (Vec<String>, GroupId, bool, bool);
 /// PE-7: `quoted` is set when every byte of the word came from double quotes (`"cd $d"`, `"a""$b"`), so each
 /// `$` in the word's text is one the outer shell expands, and an expansion is spliced in as written (no word
 /// splitting, no glob); `literal_dollar` when a `\$` in it is an escaped dollar, which expands nothing and
-/// leaves a `$` in the text that is not an expansion.
+/// leaves a `$` in the text that is not an expansion; `arith` when the word held arithmetic expansion text
+/// (`$((...))`, `$[...]`), whose value is not in the word's text and so cannot be checked as a literal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Holder {
     pub(crate) index: usize,
@@ -391,6 +392,7 @@ pub(crate) struct Holder {
     pub(crate) prefix: Option<&'static str>,
     pub(crate) quoted: bool,
     pub(crate) literal_dollar: bool,
+    pub(crate) arith: bool,
 }
 
 struct Lexer<'t, 'a> {
@@ -484,6 +486,8 @@ struct Lexer<'t, 'a> {
     dq_whole: bool,
     /// PE-7: the word being built holds an escaped `\$`, which expands nothing (`Holder::literal_dollar`).
     literal_dollar: bool,
+    /// PE-7: the word being built holds arithmetic expansion text (`Holder::arith`).
+    arith_word: bool,
     /// The word being built holds an unquoted `{`, `}` or `,` (no `Holder::prefix` then).
     bare_braces: bool,
     /// The text of a `$((...))`: its own segments are arithmetic and run no program word
@@ -550,6 +554,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
             glob: false,
             dq_whole: true,
             literal_dollar: false,
+            arith_word: false,
             bare_braces: false,
             arith_text: false,
         }
@@ -583,6 +588,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
         // PE-7: the next word starts inside no quote and holds no escaped dollar
         let dq = std::mem::replace(&mut self.dq_whole, true);
         let literal_dollar = std::mem::take(&mut self.literal_dollar);
+        let arith = std::mem::take(&mut self.arith_word);
         // SH-F3 `held`: a word of the segment holds a `$(` or a backtick, whatever its role (a token, a redirect
         // target, a here-string, an array element)
         self.held |= !subs.is_empty();
@@ -631,6 +637,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                         prefix: None,
                         quoted: dq,
                         literal_dollar,
+                        arith,
                     });
                 } else if param || glob {
                     self.holders.push(Holder {
@@ -643,6 +650,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                         prefix,
                         quoted: dq,
                         literal_dollar,
+                        arith,
                     });
                 }
                 if self.tokens.is_empty() {
@@ -726,6 +734,8 @@ impl<'t, 'a> Lexer<'t, 'a> {
         self.has_word = false;
         self.quoted = false;
         self.dq_whole = true;
+        self.literal_dollar = false;
+        self.arith_word = false;
         self.array = Some(Vec::new());
         self.array_start = i + 1;
         i + 1
@@ -1165,6 +1175,9 @@ impl<'t, 'a> Lexer<'t, 'a> {
                         substitution(text, j, &mut self.memo, &mut self.sh.work)?;
                     if !arith {
                         self.subs.push(inner.to_string()); // F-8: the word holds a substitution
+                    } else {
+                        // PE-7: arithmetic text is not in the word's text; it cannot be spliced as a literal
+                        self.arith_word = true;
                     }
                     // as unquoted: a `$((...))` text is arithmetic (PE-2)
                     self.nested_text(&inner, Some(j), !arith, arith)?;
@@ -1186,6 +1199,7 @@ impl<'t, 'a> Lexer<'t, 'a> {
                     j = after;
                 }
                 b'$' if byte_at(text, j + 1) == Some(b'[') => {
+                    self.arith_word = true; // PE-7: arithmetic text (the token keeps it; still no literal fill)
                     let close = self.bracket_end(j)?;
                     self.note_arith(text.get(j + 2..close.unwrap_or(n)).unwrap_or(""))?;
                     if let Some(k) = close {
@@ -1291,7 +1305,11 @@ impl<'t, 'a> Lexer<'t, 'a> {
                 self.add(&decoded);
                 return Ok(end);
             }
-            Some(b'"') => return Ok(i + 1),
+            Some(b'"') => {
+                // PE-7: `$"..."` is a locale lookup, not one plain double-quoted region
+                self.dq_whole = false;
+                return Ok(i + 1);
+            }
             _ => {}
         }
         self.add("$");
@@ -1310,6 +1328,8 @@ impl<'t, 'a> Lexer<'t, 'a> {
             self.cur.clear();
             self.has_word = false;
             self.dq_whole = true;
+            self.literal_dollar = false;
+            self.arith_word = false;
         } else {
             self.end_word(); // `"2"<<`, `2>&1<<`: a word, a target
         }

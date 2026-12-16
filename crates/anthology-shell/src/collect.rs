@@ -3116,6 +3116,7 @@ impl<'a> Ctx<'a> {
                     && !h.glob
                     && h.quoted
                     && !h.literal_dollar
+                    && !h.arith
             });
             if !spliced {
                 continue;
@@ -4210,12 +4211,17 @@ const FILLED_SPECIALS: &[&str] = &[
     "FUNCNAME",
     "GROUPS",
     "DIRSTACK",
+    "dirstack",
     "HOSTNAME",
+    "HOST",
     "HOSTTYPE",
+    "VENDOR",
+    "CPUTYPE",
     "MACHTYPE",
     "OSTYPE",
     "SHELL",
     "USER",
+    "USERNAME",
     "LOGNAME",
     "REPLY",
     "reply",
@@ -4226,6 +4232,20 @@ const FILLED_SPECIALS: &[&str] = &[
     "history",
     "signals",
     "TTY",
+    // zsh's special tables (associative arrays)
+    "aliases",
+    "galiases",
+    "saliases",
+    "dis_aliases",
+    "dis_galiases",
+    "dis_saliases",
+    "commands",
+    "functions",
+    "dis_functions",
+    "nameddirs",
+    "userdirs",
+    "modules",
+    "builtins",
 ];
 
 /// PE-7: the plain literal assignments a command text makes before anything else, each with its value and how
