@@ -1013,9 +1013,7 @@ fn tls_config() -> rustls::ServerConfig {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let cert = pem_der(&std::fs::read_to_string(fixture("server.pem")).unwrap());
     let key = hex_decode(&std::fs::read_to_string(fixture("server-key.pkcs8.hex")).unwrap());
-    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
+    rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(cert)],

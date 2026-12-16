@@ -946,7 +946,7 @@ anth_fetch_run() {
             case $ANTH_DL_TOOL:$ANTH_DL_RC in
                 curl:28 | *:12[89] | *:1[3-9][0-9])
                     if [ "$ANTH_H" -gt "$_r_before" ]; then
-                        _r_word=timeout
+                        _r_word="timeout"
                     else
                         _r_word=offline
                     fi

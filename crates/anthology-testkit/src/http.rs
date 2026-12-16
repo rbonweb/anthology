@@ -250,10 +250,7 @@ pub fn test_root_store() -> rustls::RootCertStore {
 }
 
 fn server_config() -> rustls::ServerConfig {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("TLS versions")
+    rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(LEAF_DER.to_vec())],
@@ -443,10 +440,7 @@ pub fn raw_get(
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: testkit\r\n\r\n");
     let mut out = Vec::new();
     if server.is_tls() {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let cfg = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
+        let cfg = rustls::ClientConfig::builder()
             .with_root_certificates(roots.unwrap_or_else(test_root_store))
             .with_no_client_auth();
         let name = rustls::pki_types::ServerName::IpAddress(std::net::Ipv4Addr::LOCALHOST.into());
