@@ -883,6 +883,11 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.31] - 2026-12-16
+
+- Fix: the "too complex to check safely" (G0) refusal now names the ready-to-run rewrite: write the script to a file such as `scripts/<name>.sh`, then run `bash scripts/<name>.sh` in a separate call. Which commands are refused does not change.
+- Fix: the "Chrome profiles are off-limits" (G3) refusal now names the sanctioned alternative, the BrowserOS Neo MCP browser tools. Which paths are refused does not change. Both messages change the shipped binary.
+
 ### [0.2.30] - 2026-12-09
 
 - Fix: the plugin now pins `anthology-bin` 0.2.24, which removes the `anthology board github` command. The guardrail rules are unchanged.
