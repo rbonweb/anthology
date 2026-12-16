@@ -1,0 +1,59 @@
+diff --git a/SKILL.md b/SKILL.md
+index 60c1357..54c782d 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: cac-modeler
+ description: Models LTV, CAC by channel, LTV:CAC ratios, and payback period for an indie developer. Uses market_insights to calibrate channel CPMs and competitive intensity. Includes indie budget tier definitions and viability thresholds.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/ideas/<slug>/cac.json -->
++<!-- version: 0.2.0 | outputs: ideas/<slug>/cac.json in the project's notes folder -->
+ 
+ # Skill: cac-modeler
+ 
+@@ -14,12 +14,12 @@ Determine whether this indie developer can realistically acquire users profitabl
+ ## Input
+ 
+ - Idea slug
+-- `memory/user_profile.md` (budget constraint, ICP tier)
+-- `memory/ideas/<slug>/pricing.json` (target price → revenue per user)
+-- `memory/ideas/<slug>/retention.json` (D30 retention, churn risk → estimated lifespan)
+-- `memory/ideas/<slug>/distribution.json` (viable channels, k-factor, ASO opportunity, creator fit)
+-- `memory/ideas/<slug>/competitors.json` (competitor pricing and scale signals — optional)
+-- `memory/market_insights/<niche>-*-<YYYY>-<MM>.md` (trend data — **use all available platform files**)
++- `user_profile.md` in the project's notes folder (budget constraint, ICP tier)
++- `ideas/<slug>/pricing.json` in the project's notes folder (target price → revenue per user)
++- `ideas/<slug>/retention.json` in the project's notes folder (D30 retention, churn risk → estimated lifespan)
++- `ideas/<slug>/distribution.json` in the project's notes folder (viable channels, k-factor, ASO opportunity, creator fit)
++- `ideas/<slug>/competitors.json` in the project's notes folder (competitor pricing and scale signals — optional)
++- `market_insights/<niche>-*-<YYYY>-<MM>.md` in the project's notes folder (trend data — **use all available platform files**)
+ 
+ ### Using Market Insights
+ 
+@@ -92,7 +92,7 @@ Define the founder's budget context before estimating per-channel CAC:
+ | **Moderate** | $500–$2,000/mo | Growth-tier or funded builder | Can run proper paid campaigns with A/B testing on one platform. |
+ | **Serious** | > $2,000/mo | Rare for indie; growth stage | Multi-platform paid, retargeting, influencer budgets. |
+ 
+-Map from `user_profile.md`: `budget_constraint` = "low" → Bootstrap. "medium" → Lean. "high" → Moderate or Serious (ask if ambiguous).
++Map from `user_profile.md` in the project's notes folder: `budget_constraint` = "low" → Bootstrap. "medium" → Lean. "high" → Moderate or Serious (ask if ambiguous).
+ 
+ ### Channel CAC Estimation
+ 
+@@ -178,7 +178,7 @@ If market_insights show `trend_velocity` = "rising-fast", add a note that organi
+ 
+ ## Process
+ 
+-1. Load all inputs: `pricing.json`, `retention.json`, `distribution.json`, `competitors.json`, `user_profile.md`, and all matching `memory/market_insights/<niche>-*-<YYYY>-<MM>.md` files.
++1. Load all inputs: `pricing.json`, `retention.json`, `distribution.json`, `competitors.json`, `user_profile.md`, and all matching `market_insights/<niche>-*-<YYYY>-<MM>.md` files, all from the project's notes folder.
+ 2. Extract market_insights calibration signals (trend velocity, platform activity, monetization evidence, competitor ad activity).
+ 3. Determine founder's budget tier from `user_profile.md`.
+ 4. Compute LTV using the formula, pricing data, and retention data. Note confidence level.
+@@ -191,7 +191,7 @@ If market_insights show `trend_velocity` = "rising-fast", add a note that organi
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/cac.json`:
++Write to `ideas/<slug>/cac.json` in the project's notes folder:
+ 
+ ```json
+ {

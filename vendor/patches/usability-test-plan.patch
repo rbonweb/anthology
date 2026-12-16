@@ -1,0 +1,13 @@
+diff --git a/SKILL.md b/SKILL.md
+index 021cddc..d5682c9 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -62,7 +62,7 @@ Write down what people **did**, separately from what they **said**. When the two
+    - **Major** — causes a long delay, an error, or visible frustration.
+    - **Minor** — noticed and recovered from quickly.
+ 3. **Rank** issues by severity, then by frequency. One participant hitting a blocker is enough to fix it.
+-4. **Link each issue to a fix and an owner**: copy, layout, flow (`happy-path-audit`), error handling (`unhappy-paths`), or a hypothesis worth testing at scale (`ab-test-design`).
++4. **Link each issue to a fix and an owner**: copy, layout, flow (`happy-path-audit`), error handling (`unhappy-paths`), or a hypothesis worth testing at scale (`ab-testing`).
+ 5. **Note what worked**, so the next redesign doesn't break it.
+ 
+ ## Output

@@ -15,9 +15,10 @@ use repo_tests::repo;
 /// directory. The `plugins/*/.claude-plugin/types` row is the gitignore text itself (the mods'
 /// generated declarations, never committed); the walk matches names and exact paths only, so it
 /// does not prune them, but the declarations are never in a checkout the walk reads.
-const PRUNED: [&str; 10] = [
+const PRUNED: [&str; 11] = [
     ".git",
     ".claude/worktrees",
+    ".qoder",
     ".superpowers",
     ".vendor-cache",
     "__pycache__",
@@ -49,7 +50,7 @@ const PUBLIC_DOCS: [&str; 4] = [
 ];
 
 /// The pages the README links under Documentation: the detail the README leaves out.
-const DOC_PAGES: [&str; 13] = [
+const DOC_PAGES: [&str; 14] = [
     "docs/agents.md",
     "docs/atl.md",
     "docs/binary.md",
@@ -60,6 +61,7 @@ const DOC_PAGES: [&str; 13] = [
     "docs/inbox.md",
     "docs/memory.md",
     "docs/mods.md",
+    "docs/product-context.md",
     "docs/setup.md",
     "docs/skill-packs.md",
     "docs/slop-gate.md",

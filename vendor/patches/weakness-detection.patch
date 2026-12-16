@@ -1,0 +1,33 @@
+diff --git a/SKILL.md b/SKILL.md
+index 57412e7..8ac1e8e 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: weakness-detection
+ description: Analyzes idea-scoring output to identify the weakest dimensions, root causes of low scores, and probable failure modes if the idea were pursued as-is.
+ ---
+ 
+-<!-- version: 0.1.0 | outputs: memory/ideas/<slug>/weaknesses.json -->
++<!-- version: 0.1.0 | outputs: ideas/<slug>/weaknesses.json in the project's notes folder -->
+ 
+ # Skill: weakness-detection
+ 
+@@ -14,8 +14,8 @@ Before triggering the pivot engine, understand WHY dimensions are weak. A low di
+ ## Input
+ 
+ - Idea slug
+-- `memory/ideas/<slug>/scores.json` (required)
+-- All available dimension files in `memory/ideas/<slug>/`
++- `ideas/<slug>/scores.json` in the project's notes folder (required)
++- All available dimension files in the project's notes folder under `ideas/<slug>/`
+ 
+ ## Weakness Classification
+ 
+@@ -38,7 +38,7 @@ Before triggering the pivot engine, understand WHY dimensions are weak. A low di
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/weaknesses.json`:
++Write to `ideas/<slug>/weaknesses.json` in the project's notes folder:
+ 
+ ```json
+ {

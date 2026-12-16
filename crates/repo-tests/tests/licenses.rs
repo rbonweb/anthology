@@ -109,7 +109,7 @@ mod knowledge_license_test {
     #[test]
     fn test_every_knowledge_folder_has_a_license() {
         let folders = dirs_in(KNOWLEDGE);
-        assert_eq!(folders.len(), 64);
+        assert_eq!(folders.len(), 115);
         for folder in folders {
             assert!(
                 LICENSE_NAMES
@@ -123,7 +123,7 @@ mod knowledge_license_test {
     #[test]
     fn test_every_knowledge_source_ships_the_license_it_names() {
         let sources = knowledge_sources();
-        assert_eq!(sources.len(), 63);
+        assert_eq!(sources.len(), 108);
         for e in sources {
             let name = e.license_name();
             let shipped = format!("{}/{name}", e.target());
@@ -149,12 +149,22 @@ mod knowledge_license_test {
             assert_eq!(shipped, expected, "{}", e.name());
             checked += 1;
         }
-        assert_eq!(checked, 62);
+        assert_eq!(checked, 107);
     }
 
     #[test]
     fn test_the_fixed_text_ships_as_license_for_web_design_guidelines() {
         let e = source_named("web-design-guidelines");
+        assert!(matches!(e.get("license_file"), Some(Value::Null)));
+        assert_eq!(
+            read_bytes(&format!("{}/LICENSE", e.target())),
+            read_bytes("vendor/licenses/vercel-labs-agent-skills.txt")
+        );
+    }
+
+    #[test]
+    fn test_the_fixed_text_ships_as_license_for_react_best_practices() {
+        let e = source_named("react-best-practices");
         assert!(matches!(e.get("license_file"), Some(Value::Null)));
         assert_eq!(
             read_bytes(&format!("{}/LICENSE", e.target())),

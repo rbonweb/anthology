@@ -17,7 +17,9 @@ const SECTIONS: [&str; 8] = [
     "When blocked",
     "Report",
 ];
-const MAX_BODY_LINES: usize = 60;
+/// 61: the Shell tool-name rule (case-sensitive names, no retry of a missing tool) put the
+/// marketer and ui-designer bodies at 61 (consuming-project review, 2026-12: 157 wasted calls).
+const MAX_BODY_LINES: usize = 61;
 const BROWSER_AGENTS: [&str; 4] = ["ui-designer", "ui-reviewer", "researcher", "marketer"];
 const FRONTMATTER_KEYS: [&str; 9] = [
     "name",
@@ -630,7 +632,7 @@ mod roster_test {
     // counted or required wrongly. Always lines come first.
     #[test]
     fn test_startup_lines_follow_the_grammar() {
-        let path = r"`\$\{CLAUDE_PLUGIN_ROOT\}/knowledge/(design-skills/skills/)?[A-Za-z0-9_-]+/SKILL\.md`";
+        let path = r"`\$\{CLAUDE_PLUGIN_ROOT\}/knowledge/((design-skills|architecture-visualization)/skills/)?[A-Za-z0-9_-]+/SKILL\.md`";
         let always = Regex::new(&format!("^- {path}$")).unwrap();
         let conditional = Regex::new(&format!(
             "^- {path}((, | and ){path})*, only (when|for|to) [^`]+$"
@@ -698,6 +700,21 @@ mod roster_test {
         assert_eq!(on_disk.len(), 10);
         assert_eq!(
             on_disk.difference(&used_ds).collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+        let used_av: BTreeSet<String> = files
+            .iter()
+            .filter(|rel| rel.starts_with("knowledge/architecture-visualization/"))
+            .map(|rel| rel.split('/').nth(3).unwrap().to_string())
+            .collect();
+        let av_dir = format!("{}/architecture-visualization/skills", repo::KNOWLEDGE);
+        let on_disk: BTreeSet<String> = repo::list_dir(&av_dir)
+            .into_iter()
+            .filter(|n| repo::path(&format!("{av_dir}/{n}/SKILL.md")).exists())
+            .collect();
+        assert_eq!(on_disk.len(), 11);
+        assert_eq!(
+            on_disk.difference(&used_av).collect::<Vec<_>>(),
             Vec::<&String>::new()
         );
     }
@@ -1045,8 +1062,10 @@ mod roster_test {
             "Never write a script to /tmp to get past a guard block; split the command or report the block.",
             // One host hook timeout froze nine agents for 51 minutes while they retried (B3).
             "After one \"hook did not respond\" or tool timeout, stop retrying and report to the lead which call hung.",
-            // Some sessions have no Grep or Glob tool (B4).
-            "Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash.",
+            // Some sessions have no Grep or Glob tool (B4). A consuming project's session then
+            // lost about 157 calls: `Grep` 132 times, `Glob` 12 and lowercase `bash` 13 (review,
+            // 2026-12). Tool names are case-sensitive, and a missing tool is never retried.
+            "Tool names are case-sensitive: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, never `bash`. `Grep` and `Glob` only if the session lists them; otherwise use `Bash` with `rg`, `grep` or `find`, and never retry a tool the session does not list.",
         ] {
             assert!(shell.contains(needle), "Shell lacks {needle:?}");
         }

@@ -11,14 +11,14 @@ Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/frontend-design/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/avoid-ai-design/SKILL.md`
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-taste-frontend/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/landing-page/SKILL.md`, only when the UI is a website or a landing page.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-taste-frontend/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/landing-page/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/react-best-practices/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/frontend-patterns/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/responsive-design/SKILL.md`, only when the UI is a website or a landing page, or the work builds React or frontend UI patterns or responsive layouts.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/ui-taste/SKILL.md`, only for an app screen (web or iOS).
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/web-design-system/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-systems/SKILL.md`, only to build or extend a design system, tokens or shared components.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/web-design-system/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-systems/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-system-capture/SKILL.md`, only to build or extend a design system, tokens or shared components, or to capture a design system from existing UI.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/design-handoff/SKILL.md`, only when the brief asks for a handoff spec.
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/interaction-design/SKILL.md`, only for motion, forms, states or other interaction work.
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-elevation/SKILL.md`, only to restyle or polish an existing UI.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/interaction-design/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-elevation/SKILL.md`, only for motion, forms, states or other interaction work, or to restyle or polish an existing UI.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/website-clone/SKILL.md`, only when the brief is a clone or names a reference site; then follow it.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/ux-microcopy/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/dashboard-copy/SKILL.md`, only when the UI is a product, app or dashboard screen.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/superdesign/SKILL.md`, only when the user asks for Superdesign.
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`. Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.
 
 ## Role
@@ -40,7 +40,8 @@ Sonnet UI builder. Build interfaces that look designed, write every string in th
 - Helpers: hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) only when a spawn pays: lookups across many files, or a test command run and summarized. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.
 
 ## Shell
-- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Use the Grep and Glob tools only if the session lists them; otherwise use `grep` and `find` in Bash. Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.
+- The Bash tool runs zsh: write `${rev}:path`, never `$rev:path` (zsh reads `:a`, `:c` and `:p` as modifiers). Quote every glob and any URL with `?`. Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.
+- Tool names are case-sensitive: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, never `bash`. `Grep` and `Glob` only if the session lists them; otherwise use `Bash` with `rg`, `grep` or `find`, and never retry a tool the session does not list.
 - One plain command per Bash call, from your working folder: no `cd`, no `git -C <other path>`, no `..` paths, loops, heredocs, or `;` and `&&` chains where one simple command works. Run each git command alone, in your own worktree or working folder: never `cd <shared checkout> &&` and never `git -C <shared checkout>`. Never write a script to /tmp to get past a guard block; split the command or report the block. Branch refs are shared.
 - After one "hook did not respond" or tool timeout, stop retrying and report to the lead which call hung.
 - Type commands plainly; never type `atl` yourself (it is added for you), except `atl bypass <cmd>` when a result is unusable.
