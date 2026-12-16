@@ -285,11 +285,7 @@ fn pe7_a_literal_assignment_fills_a_double_quoted_script() {
     assert_eq!(entry(&a, "rm").args, strings(&["-f", "/tmp/x"]));
     // a quoted expansion inside the script keeps the script's own quoting
     assert_eq!(
-        entry(
-            &analyze("d=build; bash -c \"cd \\\"$d\\\"\"", HOME),
-            "cd"
-        )
-        .args,
+        entry(&analyze("d=build; bash -c \"cd \\\"$d\\\"\"", HOME), "cd").args,
         strings(&["build"])
     );
     // the value spells the name: it is a literal string, not a use of the variable

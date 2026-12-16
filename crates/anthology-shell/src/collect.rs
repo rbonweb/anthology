@@ -4288,11 +4288,17 @@ fn leading_assignments(text: &str) -> Vec<LiteralAssignment> {
 fn literal_statement(text: &str) -> Option<(String, String, usize)> {
     let b = text.as_bytes();
     let mut i = 0;
-    while b.get(i).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')) {
+    while b
+        .get(i)
+        .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+    {
         i += 1;
     }
     let name_start = i;
-    if !b.get(i).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+    if !b
+        .get(i)
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
         return None;
     }
     i += 1;
