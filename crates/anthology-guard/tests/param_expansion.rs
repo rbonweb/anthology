@@ -615,8 +615,84 @@ fn ordinary_commands_stay_allowed() {
             r#"eval "$(ssh-agent -s)""#,
             r#"f() { "$@"; }; f make test; f cargo build"#,
             r#"sh -c '"$1" --version' _ git"#,
+            // PE-7: a double-quoted script the outer shell fills from a literal assignment earlier in the text
+            r#"d=build; bash -c "cd $d && make""#,
+            r#"d=build; bash -c "cd ${d} && make""#,
+            r#"x=1; sh -c "echo $x""#,
+            r#"x=1; eval "echo $x""#,
+            r#"x=1; sh -c "echo $x" 2>&1"#,
+            r#"d=/tmp; trap "rm -f $d/x" EXIT"#,
+            r#"d=build; echo hi; bash -c "cd $d""#,
         ],
         Verdict::Allow,
+    );
+}
+
+/// PE-7 (the ruling after #159): a double-quoted inner script whose plain `$name` / `${name}` forms the outer
+/// shell fills from a literal assignment EARLIER IN THE SAME COMMAND TEXT is read as the text the outer shell
+/// makes of it, so the everyday `d=build; bash -c "cd $d && make"` no longer hits G0. Every gate below keeps
+/// the call too complex (fail closed: erring toward blocked is correct for a guard):
+///
+/// - the assignment is one plain top-level statement before anything else: inside a subshell, a pipeline
+///   element, a `&&`/`||` branch or a conditional or loop body it may not run, and one after the script, or as
+///   the script command's own temporary assignment, does not reach the expansion;
+/// - the name is set exactly once, by that statement, and used nowhere else: any other mention (a later
+///   assignment, `export`, `unset`, `read`, `printf -v`, `for`, `+=`, another word, a second script) may
+///   change it;
+/// - the value is non-empty and inside `literal_call_word`'s charset (no `$`, quote, glob or brace), the name
+///   is not one the shell keeps itself (`PATH`, `HOME`, `RANDOM`, `BASH_*`, `_*`, zsh's own);
+/// - the script holds no other form than those (`$(`, a backtick, `${d:-…}`, `${dx}`, a positional, a quoted or
+///   escaped `\$`), and the whole word is one double-quoted region, so an adjacent literal cannot extend a
+///   name.
+#[test]
+fn pe7_a_literal_assignment_fills_a_double_quoted_script() {
+    // the rules apply to the text the splice makes: `p=npx; bash -c "$p playwright install"` is G1
+    assert_eq!(
+        verdict(r#"p=npx; bash -c "$p playwright install""#),
+        Verdict::Block(anthology_guard::Rule::G1)
+    );
+    assert_all(
+        &[
+            // nothing in the text assigns the name, or its value is not a literal
+            r#"sh -c "echo $x""#,
+            r#"d=; bash -c "cd $d""#,
+            r#"d=$(f); bash -c "cd $d""#,
+            r#"d="a b"; bash -c "cd $d""#,
+            // a name the shell keeps itself
+            r#"PATH=/x; sh -c "echo $PATH""#,
+            r#"HOME=/x; bash -c "cd $HOME""#,
+            r#"RANDOM=1; sh -c "echo $RANDOM""#,
+            r#"_my=1; sh -c "echo ${_my}""#,
+            r#"BASH_ENV=/x; bash -c "echo $BASH_ENV""#,
+            // the assignment may not run at the use, or is not before it
+            r#"( d=build ); bash -c "cd $d""#,
+            r#"true && d=build; bash -c "cd $d""#,
+            r#"d=build | true; bash -c "cd $d""#,
+            r#"if true; then d=build; fi; bash -c "cd $d""#,
+            r#"for i in 1; do d=build; done; bash -c "cd $d""#,
+            r#"bash -c "cd $d"; d=build"#,
+            r#"d=build bash -c "cd $d""#,
+            // the name used anywhere else
+            r#"d=build; d=other; bash -c "cd $d""#,
+            r#"d=build; export d=other; bash -c "cd $d""#,
+            r#"d=build; unset d; bash -c "cd $d""#,
+            r#"d=build; read -r d < f; bash -c "cd $d""#,
+            r#"d=build; printf -v d %s x; bash -c "cd $d""#,
+            r#"d=build; for d in x; do :; done; bash -c "cd $d""#,
+            r#"d=build; bash -c "cd $d"; d+=x"#,
+            r#"d=build; echo $d; bash -c "cd $d""#,
+            r#"d=build; bash -c "cd $d"; bash -c "cd $d""#,
+            // the script holds another form, a name that only looks like it, or a literal dollar
+            r#"d=build; bash -c "cd $d; echo $x""#,
+            r#"d=build; bash -c "cd $d $(f)""#,
+            r#"d=build; bash -c "cd $dx""#,
+            r#"d=build; bash -c "cd ${dx}""#,
+            r#"d=build; bash -c "git ${d:-cl} status""#,
+            r#"d=build; bash -c "cd $d; echo \$d""#,
+            // the word is not one double-quoted region: `x` would extend `$d` into `$dx`
+            r#"d=build; bash -c "cd $d"x"#,
+        ],
+        Verdict::TooComplex,
     );
 }
 
@@ -631,7 +707,9 @@ fn hook(command: &str) -> anthology_guard::HookResult {
 
 #[test]
 fn a_double_quoted_script_expansion_suggests_single_quotes() {
-    for command in [r#"x=1; sh -c "echo $x""#, r#"x=1; eval "echo $x""#] {
+    // PE-7: a name a literal assignment earlier in the command text fills is read now (`x=1; sh -c "echo $x"`
+    // runs `echo 1`), so the hint is pinned on a name nothing in the text assigns
+    for command in [r#"sh -c "echo $x""#, r#"eval "echo $x""#] {
         let out = hook(command);
         assert_eq!(out.code, 2, "{command}");
         assert!(out.stderr.contains("(G0)"), "{}", out.stderr);
@@ -645,6 +723,13 @@ fn a_double_quoted_script_expansion_suggests_single_quotes() {
         let out = hook(command);
         assert!(out.stderr.contains("(G0)"), "{}", out.stderr);
         assert!(!out.stderr.contains("single quotes"), "{}", out.stderr);
+    }
+    // PE-7: the literal-filled scripts are allowed, so the hook says nothing about them
+    for command in [r#"x=1; sh -c "echo $x""#, r#"x=1; eval "echo $x""#] {
+        assert_eq!(verdict(command), Verdict::Allow, "{command}");
+        let out = hook(command);
+        assert_eq!(out.code, 0, "{command}: {}", out.stderr);
+        assert!(out.stderr.is_empty(), "{command}: {}", out.stderr);
     }
 }
 
@@ -670,10 +755,12 @@ fn a_lone_backtick_in_double_quotes_suggests_single_quotes() {
         );
     }
     // another G0 gets no hint, nor does a pair of backticks that closes (a substitution that is read)
+    // (PE-7: the third command names a variable nothing earlier assigns, since `x=1; sh -c "echo $x"` is
+    // read now and allowed)
     for command in [
         "x=npx; $x playwright install",
         r#"x=npx; $x run "a `b` c""#,
-        r#"x=1; sh -c "echo $x""#,
+        r#"sh -c "echo $x""#,
     ] {
         let out = hook(command);
         assert!(out.stderr.contains("(G0)"), "{command}: {}", out.stderr);

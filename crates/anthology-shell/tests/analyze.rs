@@ -258,6 +258,91 @@ fn opaque_shell_script_from_expansion() {
     ));
 }
 
+/// PE-7: a double-quoted inner script whose plain `$name` forms the outer shell fills from a literal
+/// assignment earlier in the same command text is read as the text the outer shell makes of it, so every rule
+/// applies to it and the analysis is complete.
+#[test]
+fn pe7_a_literal_assignment_fills_a_double_quoted_script() {
+    let a = analyze("d=build; bash -c \"cd $d && make\"", HOME);
+    assert!(!a.incomplete);
+    assert_eq!(entry(&a, "bash").args, strings(&["-c", "cd $d && make"]));
+    assert!(!has(&a, "bash", Opaque::ShellScriptFromExpansion));
+    assert_eq!(entry(&a, "cd").args, strings(&["build"]));
+    assert_eq!(progs(&a), ["", "bash", "cd", "make"]);
+    // `${name}`, several assignments before the script, and `eval`/`trap`, which fill the same way
+    assert_eq!(
+        entry(&analyze("d=build; bash -c \"cd ${d}\"", HOME), "cd").args,
+        strings(&["build"])
+    );
+    let a = analyze("x=1\ny=2\nsh -c \"echo $x $y\"", HOME);
+    assert!(!a.incomplete);
+    assert_eq!(entry(&a, "echo").args, strings(&["1", "2"]));
+    let a = analyze("x=1; eval \"echo $x\"", HOME);
+    assert!(!a.incomplete);
+    assert_eq!(entry(&a, "echo").args, strings(&["1"]));
+    let a = analyze("d=/tmp; trap \"rm -f $d/x\" EXIT", HOME);
+    assert!(!a.incomplete);
+    assert_eq!(entry(&a, "rm").args, strings(&["-f", "/tmp/x"]));
+    // a quoted expansion inside the script keeps the script's own quoting
+    assert_eq!(
+        entry(&analyze("d=build; bash -c \"cd \\\"$d\\\"\"", HOME), "cd").args,
+        strings(&["build"])
+    );
+    // the value spells the name: it is a literal string, not a use of the variable
+    assert_eq!(
+        entry(&analyze("d=d-build; bash -c \"cd $d\"", HOME), "cd").args,
+        strings(&["d-build"])
+    );
+    // a statement between the assignment and the script is fine: the assignment still runs first
+    let a = analyze("d=build; echo hi; bash -c \"cd $d\"", HOME);
+    assert!(!a.incomplete);
+    assert_eq!(entry(&a, "cd").args, strings(&["build"]));
+    // a script with no expansion at all is read as it stands, as before
+    assert!(!analyze("d=build; bash -c 'cd $d'", HOME).incomplete);
+}
+
+/// PE-7's gates: the script stays unread (too complex) unless the assignment is one plain literal at the top
+/// level of the text, before the script, and the name is used nowhere else.
+#[test]
+fn pe7_the_gates_keep_the_script_unread() {
+    for command in [
+        // unbound, empty, not a literal, or a name the shell keeps itself
+        "sh -c \"echo $x\"",
+        "d=; bash -c \"cd $d\"",
+        "d=$(f); bash -c \"cd $d\"",
+        "d='a b'; bash -c \"cd $d\"",
+        "PATH=/x; sh -c \"echo $PATH\"",
+        // not the first statement: a subshell, a pipeline, a branch, a conditional body, after the use, a
+        // temporary assignment of the command itself
+        "( d=build ); bash -c \"cd $d\"",
+        "true && d=build; bash -c \"cd $d\"",
+        "d=build | true; bash -c \"cd $d\"",
+        "if true; then d=build; fi; bash -c \"cd $d\"",
+        "bash -c \"cd $d\"; d=build",
+        "d=build bash -c \"cd $d\"",
+        // the name used anywhere else: another assignment, a setter, an append, another word, a second script
+        "d=build; d=other; bash -c \"cd $d\"",
+        "d=build; export d=other; bash -c \"cd $d\"",
+        "d=build; unset d; bash -c \"cd $d\"",
+        "d=build; read -r d < f; bash -c \"cd $d\"",
+        "d=build; bash -c \"cd $d\"; d+=x",
+        "d=build; echo $d; bash -c \"cd $d\"",
+        "d=build; bash -c \"cd $d\"; bash -c \"cd $d\"",
+        // the script holds another form, a name that only looks like it, or a quoted/escaped dollar
+        "d=build; bash -c \"cd $d; echo $x\"",
+        "d=build; bash -c \"cd $d $(f)\"",
+        "d=build; bash -c \"cd $dx\"",
+        "d=build; bash -c \"cd ${dx}\"",
+        "d=build; bash -c \"git ${d:-cl} status\"",
+        "d=build; bash -c \"cd $d; echo \\$d\"",
+        // the whole word is not one double-quoted region: a literal byte would extend a name
+        "d=build; bash -c \"cd $d\"x",
+    ] {
+        let a = analyze(command, HOME);
+        assert!(a.incomplete, "{command}: {:?}", progs(&a));
+    }
+}
+
 #[test]
 fn opaque_eval_and_source() {
     assert!(has(&analyze("eval ls", HOME), "eval", Opaque::Eval));
