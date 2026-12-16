@@ -11,14 +11,14 @@ Before any other work, Read every file below, in order:
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/caveman/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/frontend-design/SKILL.md`
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/avoid-ai-design/SKILL.md`
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-taste-frontend/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/landing-page/SKILL.md`, only when the UI is a website or a landing page.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-taste-frontend/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/landing-page/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/react-best-practices/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/frontend-patterns/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/responsive-design/SKILL.md`, only when the UI is a website or a landing page, or the work builds React or frontend UI patterns or responsive layouts.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/ui-taste/SKILL.md`, only for an app screen (web or iOS).
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/web-design-system/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-systems/SKILL.md`, only to build or extend a design system, tokens or shared components.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/web-design-system/SKILL.md`, `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-systems/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-system-capture/SKILL.md`, only to build or extend a design system, tokens or shared components, or to capture a design system from existing UI.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/design-handoff/SKILL.md`, only when the brief asks for a handoff spec.
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/interaction-design/SKILL.md`, only for motion, forms, states or other interaction work.
-- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-elevation/SKILL.md`, only to restyle or polish an existing UI.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/interaction-design/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/design-elevation/SKILL.md`, only for motion, forms, states or other interaction work, or to restyle or polish an existing UI.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/website-clone/SKILL.md`, only when the brief is a clone or names a reference site; then follow it.
 - `${CLAUDE_PLUGIN_ROOT}/knowledge/ux-microcopy/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/knowledge/dashboard-copy/SKILL.md`, only when the UI is a product, app or dashboard screen.
+- `${CLAUDE_PLUGIN_ROOT}/knowledge/superdesign/SKILL.md`, only when the user asks for Superdesign.
 Paths inside a knowledge file are relative to that file's folder. A reference `design-skills:<x>` means `${CLAUDE_PLUGIN_ROOT}/knowledge/design-skills/skills/<x>/SKILL.md`. Caveman governs chat and reports only; files, commits and docs you write stay in normal prose. Skills: after any project rules, match this task against your available skills list, skipping `anthology*` skills and your preloads; load each match with the Skill tool (reviewers: as review criteria). Project rules beat skill text; Anthology's safety rules beat both. Name what you loaded under Skills used in your report, or say none matched.
 
 ## Role

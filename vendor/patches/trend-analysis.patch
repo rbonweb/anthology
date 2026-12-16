@@ -1,0 +1,94 @@
+diff --git a/SKILL.md b/SKILL.md
+index c57131a..f91b088 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,9 +1,9 @@
+ ---
+ name: trend-analysis
+-description: Analyzes market trends across platforms (TikTok, Reddit, App Store, Google Trends) for a given topic or category. Writes a new file to memory/market_insights/.
++description: Analyzes market trends across platforms (TikTok, Reddit, App Store, Google Trends) for a given topic or category. Writes a new file to the project's notes folder under market_insights/.
+ ---
+ 
+-<!-- version: 0.1.0 | outputs: memory/market_insights/<niche>-<platform>-<YYYY>-<MM>.md | prompts: skills/trend-analysis/prompts/ -->
++<!-- version: 0.1.0 | outputs: market_insights/<niche>-<platform>-<YYYY>-<MM>.md in the project's notes folder | references: references/ -->
+ 
+ # Skill: trend-analysis
+ 
+@@ -14,7 +14,7 @@ Build a comprehensive, multi-platform view of what is trending in a market categ
+ ## Input
+ 
+ - Topic or category to analyze (e.g., "nutrition apps", "personal finance", "fitness")
+-- Platform prompt templates from `skills/trend-analysis/prompts/` (see Prompts section below)
++- Platform prompt templates from `references/` (see References section below)
+ 
+ ## User Interaction
+ 
+@@ -35,19 +35,19 @@ Wait for the user's selection. Accept answers like "1, 3", "TikTok and Reddit",
+ 
+ If the user selects multiple platforms, run each one sequentially and produce a separate output file per platform. Do not combine platforms into a single file unless explicitly asked.
+ 
+-## Prompts Directory
++## References Directory
+ 
+-Per-platform analyst prompt templates live in `skills/trend-analysis/prompts/`. Each contains a structured research brief with source tiers, output sections, and a `[NICHE]` or `[CATEGORY]` placeholder to fill before invoking:
++Per-platform analyst prompt templates live in `references/`. Each contains a structured research brief with source tiers, output sections, and a `[NICHE]` or `[CATEGORY]` placeholder to fill before invoking:
+ 
+ | File | Platform | Placeholder |
+ |---|---|---|
+-| `prompts/tiktok.md` | TikTok hashtag & trend analysis | `[NICHE]` |
+-| `prompts/reddit.md` | Reddit community & pain-point analysis | `[NICHE]` |
+-| `prompts/apps.md` | App Store & web app category analysis | `[CATEGORY]` |
+-| `prompts/web-search.md` | Google/SEO keyword trend analysis | `[NICHE]` |
+-| `prompts/x-twitter.md` | X/Twitter public trend and conversation analysis | `[NICHE]` |
++| `references/tiktok.md` | TikTok hashtag & trend analysis | `[NICHE]` |
++| `references/reddit.md` | Reddit community & pain-point analysis | `[NICHE]` |
++| `references/apps.md` | App Store & web app category analysis | `[CATEGORY]` |
++| `references/web-search.md` | Google/SEO keyword trend analysis | `[NICHE]` |
++| `references/x-twitter.md` | X/Twitter public trend and conversation analysis | `[NICHE]` |
+ 
+-Completed analyses are stored as individual files in `memory/market_insights/` following the naming convention `<niche>-<platform>-<YYYY>-<MM>.md`. See `memory/market_insights/README.md` for the full schema.
++Completed analyses are stored as individual files in the project's notes folder under `market_insights/` following the naming convention `<niche>-<platform>-<YYYY>-<MM>.md`. See `market_insights/README.md` in the project's notes folder for the full schema.
+ 
+ ## Platform Coverage
+ 
+@@ -61,17 +61,17 @@ Completed analyses are stored as individual files in `memory/market_insights/` f
+ 
+ ## Process
+ 
+-1. Load the platform prompt from `prompts/<platform>.md` and replace `[NICHE]` / `[CATEGORY]` with the target topic.
++1. Load the platform prompt from `references/<platform>.md` and replace `[NICHE]` / `[CATEGORY]` with the target topic.
+ 2. Execute the prompt: research the platform using the source tiers and output structure defined in the prompt.
+ 3. Score trend velocity: rising-fast / rising / stable / declining.
+ 4. Identify the strongest creator/content angle and any monetization evidence.
+-5. Write findings to a new file: `memory/market_insights/<niche>-<platform>-<YYYY>-<MM>.md`.
++5. Write findings to a new file, `market_insights/<niche>-<platform>-<YYYY>-<MM>.md`, in the project's notes folder.
+ 
+ One file per platform run. To cover all platforms, run this skill once per platform and produce four files.
+ 
+ ## Output
+ 
+-Write to `memory/market_insights/<niche>-<platform>-<YYYY>-<MM>.md`.
++Write to `market_insights/<niche>-<platform>-<YYYY>-<MM>.md` in the project's notes folder.
+ 
+ The file has two parts:
+ 
+diff --git a/prompts/apps.md b/references/apps.md
+similarity index 100%
+rename from prompts/apps.md
+rename to references/apps.md
+diff --git a/prompts/reddit.md b/references/reddit.md
+similarity index 100%
+rename from prompts/reddit.md
+rename to references/reddit.md
+diff --git a/prompts/tiktok.md b/references/tiktok.md
+similarity index 100%
+rename from prompts/tiktok.md
+rename to references/tiktok.md
+diff --git a/prompts/web-search.md b/references/web-search.md
+similarity index 100%
+rename from prompts/web-search.md
+rename to references/web-search.md
+diff --git a/prompts/x-twitter.md b/references/x-twitter.md
+similarity index 100%
+rename from prompts/x-twitter.md
+rename to references/x-twitter.md

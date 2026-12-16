@@ -26,6 +26,20 @@ const DESIGN_SKILLS: [&str; 10] = [
     "ux-writing",
 ];
 
+const ARCHITECTURE_VISUALIZATION_SKILLS: [&str; 11] = [
+    "architecture-communicator",
+    "architecture-health",
+    "c4model",
+    "dependency-impact-analyzer",
+    "deployment-topology-analyzer",
+    "evolution-planner",
+    "flow-visualizer",
+    "graphviz",
+    "legacy-system-visualizer",
+    "risk-quality-reviewer",
+    "system-modeler",
+];
+
 fn read_json(rel: &str) -> Value {
     let text = repo::read(rel);
     json::loads(&text).unwrap_or_else(|e| panic!("{rel}: {}", e.py_str(&text)))
@@ -359,6 +373,14 @@ mod unchanged_copies_test {
     fn test_design_skills_resolve() {
         for name in DESIGN_SKILLS {
             let (meta, _) = frontmatter::load(&repo::knowledge_path(&format!("ds/{name}")));
+            assert_eq!(meta["name"].as_str(), Some(name));
+        }
+    }
+
+    #[test]
+    fn test_architecture_visualization_skills_resolve() {
+        for name in ARCHITECTURE_VISUALIZATION_SKILLS {
+            let (meta, _) = frontmatter::load(&repo::knowledge_path(&format!("av/{name}")));
             assert_eq!(meta["name"].as_str(), Some(name));
         }
     }

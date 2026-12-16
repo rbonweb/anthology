@@ -210,13 +210,13 @@ fn present() -> BTreeSet<String> {
         .collect()
 }
 
-/// `skill_files(folder)`: the SKILL.md files of a folder; design-skills is a repo of skills; a
-/// support folder holds none.
+/// `skill_files(folder)`: the SKILL.md files of a folder; design-skills and
+/// architecture-visualization are bundles of skills; a support folder holds none.
 fn skill_files(folder: &str) -> Vec<PathBuf> {
     if repo::SUPPORT_KNOWLEDGE.contains(&folder) {
         return Vec::new();
     }
-    if folder == "design-skills" {
+    if matches!(folder, "design-skills" | "architecture-visualization") {
         let skills = format!("{}/{folder}/skills", repo::KNOWLEDGE);
         let mut found: Vec<PathBuf> = repo::list_dir(&skills)
             .into_iter()
@@ -266,7 +266,7 @@ mod knowledge_folders_test {
     #[test]
     fn test_expected_set_is_the_22_plus_the_other_seven() {
         assert_eq!(repo::stripped_knowledge().len(), 22);
-        assert_eq!(repo::expected_knowledge().len(), 64);
+        assert_eq!(repo::expected_knowledge().len(), 115);
     }
 
     /// Every `target` of `vendor/sources.json` that is a folder directly under the knowledge folder.

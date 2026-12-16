@@ -285,16 +285,22 @@ fn grader_tools(g: &Yaml) -> Vec<Option<&str>> {
 }
 
 fn slug_of(r: &str) -> String {
-    match r.strip_prefix("ds/") {
-        Some(rest) => format!("ds-{rest}"),
-        None => r.to_string(),
+    if let Some(rest) = r.strip_prefix("ds/") {
+        format!("ds-{rest}")
+    } else if let Some(rest) = r.strip_prefix("av/") {
+        format!("av-{rest}")
+    } else {
+        r.to_string()
     }
 }
 
 fn path_regex_of(r: &str) -> String {
-    match r.strip_prefix("ds/") {
-        Some(rest) => format!(r"knowledge/design-skills/skills/{rest}/SKILL\.md"),
-        None => format!(r"knowledge/{r}/SKILL\.md"),
+    if let Some(rest) = r.strip_prefix("ds/") {
+        format!(r"knowledge/design-skills/skills/{rest}/SKILL\.md")
+    } else if let Some(rest) = r.strip_prefix("av/") {
+        format!(r"knowledge/architecture-visualization/skills/{rest}/SKILL\.md")
+    } else {
+        format!(r"knowledge/{r}/SKILL\.md")
     }
 }
 
@@ -398,13 +404,17 @@ fn startup_refs(text: &str) -> Option<Vec<String>> {
         Some(n) => &rest[..n.start()],
         None => rest,
     };
-    let prefix = "design-skills/skills/";
     let refs = Regex::new(r"knowledge/([A-Za-z0-9_./-]+?)/SKILL\.md")
         .unwrap()
         .captures_iter(section)
-        .map(|c| match c[1].strip_prefix(prefix) {
-            Some(rest) => format!("ds/{rest}"),
-            None => c[1].to_string(),
+        .map(|c| {
+            if let Some(rest) = c[1].strip_prefix("design-skills/skills/") {
+                format!("ds/{rest}")
+            } else if let Some(rest) = c[1].strip_prefix("architecture-visualization/skills/") {
+                format!("av/{rest}")
+            } else {
+                c[1].to_string()
+            }
         })
         .collect();
     Some(refs)

@@ -48,11 +48,17 @@ pub const KNOWLEDGE: &str = "plugins/anthology/knowledge";
 pub const SUPERPOWERS: &str = "plugins/anthology-superpowers";
 
 /// `x` is `knowledge/x/SKILL.md`; `ds/x` is `knowledge/design-skills/skills/x/SKILL.md`
+/// and `av/x` is `knowledge/architecture-visualization/skills/x/SKILL.md`
 /// (repo-relative, `/`-separated).
 pub fn knowledge_path(reference: &str) -> String {
     match reference.strip_prefix("ds/") {
         Some(name) => format!("{KNOWLEDGE}/design-skills/skills/{name}/SKILL.md"),
-        None => format!("{KNOWLEDGE}/{reference}/SKILL.md"),
+        None => match reference.strip_prefix("av/") {
+            Some(name) => {
+                format!("{KNOWLEDGE}/architecture-visualization/skills/{name}/SKILL.md")
+            }
+            None => format!("{KNOWLEDGE}/{reference}/SKILL.md"),
+        },
     }
 }
 
@@ -121,7 +127,15 @@ pub const UNCHANGED_KNOWLEDGE: [&str; 3] =
 
 /// Knowledge folders written by hand in this repo: no `vendor/sources.json` entry targets them,
 /// `anthology-dev vendor` never touches them, and `knowledge.rs` guards the list.
-pub const FIRST_PARTY_KNOWLEDGE: [&str; 1] = ["dashboard-copy"];
+pub const FIRST_PARTY_KNOWLEDGE: [&str; 7] = [
+    "dashboard-copy",
+    "on-page-seo",
+    "responsive-design",
+    "design-system-capture",
+    "design-debt-review",
+    "component-library-alignment",
+    "architecture-visualization",
+];
 
 /// The seven general engineering skills vendored from addyosmani/agent-skills (MIT), one source
 /// entry each in `vendor/sources.json`. Each folder is `skills/<name>` of the upstream repo.
@@ -139,9 +153,12 @@ pub const AGENT_SKILLS_KNOWLEDGE: [&str; 7] = [
 /// have no `SKILL.md` and no agent reads them, a skill links into them.
 pub const SUPPORT_KNOWLEDGE: [&str; 1] = ["blog"];
 
-/// `test_knowledge.EXPECTED_KNOWLEDGE`: the stripped 22, the unchanged 3, seven more, and the
+/// `test_knowledge.EXPECTED_KNOWLEDGE`: the stripped 22, the unchanged 3, seven more, the
 /// copy and marketing folders (14 marketingskills names, `brand-review`,
-/// `landing-page-copywriter`, `ux-microcopy`, the 7 blog names and `dashboard-copy`).
+/// `landing-page-copywriter`, `ux-microcopy`, the 7 blog names), the seven agent-skills packs,
+/// the architecture-visualization bundle, the first-party packs, and the 50 packs ported from
+/// rbonweb/agents (15 validation-chain, 12 product, 9 marketing, 2 misc, 6 context-engineering
+/// and 6 frontend).
 pub fn expected_knowledge() -> BTreeSet<String> {
     let mut set: BTreeSet<String> = stripped_knowledge()
         .into_iter()
@@ -191,6 +208,67 @@ pub fn expected_knowledge() -> BTreeSet<String> {
     );
     set.extend(AGENT_SKILLS_KNOWLEDGE.iter().map(|s| (*s).to_string()));
     set.extend(FIRST_PARTY_KNOWLEDGE.iter().map(|s| (*s).to_string()));
+    set.extend(
+        [
+            // Validation chain (rbonweb/agents).
+            "idea-scoring",
+            "decision-memo",
+            "pivot-engine",
+            "tam-sam-som-builder",
+            "pricing-and-wtp",
+            "cac-modeler",
+            "retention-predictor",
+            "competitor-mapper",
+            "desire-evaluator",
+            "distribution-analysis",
+            "trend-analysis",
+            "trend-to-product-mapper",
+            "user-background-interviewer",
+            "user-segmentation-profiler",
+            "weakness-detection",
+            // Product and requirements.
+            "requirements-elicitation",
+            "feature-prioritization",
+            "feature-brief",
+            "happy-path-audit",
+            "unhappy-paths",
+            "usability-test-plan",
+            "launch-review",
+            "flow-test",
+            "ux-review",
+            "product-ab-test-design",
+            "experiment-readout",
+            "instrument-feature",
+            // Marketing.
+            "pricing",
+            "onboarding",
+            "signup",
+            "referrals",
+            "churn-prevention",
+            "offers",
+            "marketing-psychology",
+            "schema",
+            // Misc.
+            "customer-research",
+            "superdesign",
+            // Context engineering.
+            "context-fundamentals",
+            "context-compression",
+            "multi-agent-patterns",
+            "evaluation",
+            "project-development",
+            "tool-design",
+            // Frontend.
+            "react-best-practices",
+            "frontend-patterns",
+            "on-page-seo",
+            "responsive-design",
+            "design-system-capture",
+            "design-debt-review",
+            "component-library-alignment",
+        ]
+        .map(String::from),
+    );
     set
 }
 
@@ -237,6 +315,23 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "research-synthesis",
                 "ds/ux-research",
                 "ds/journey-mapping",
+                "customer-research",
+                "user-background-interviewer",
+                "user-segmentation-profiler",
+                "idea-scoring",
+                "decision-memo",
+                "pivot-engine",
+                "weakness-detection",
+                "desire-evaluator",
+                "tam-sam-som-builder",
+                "pricing-and-wtp",
+                "cac-modeler",
+                "retention-predictor",
+                "competitor-mapper",
+                "distribution-analysis",
+                "trend-analysis",
+                "trend-to-product-mapper",
+                "evaluation",
             ],
         ),
         spec(
@@ -250,6 +345,23 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "security-and-hardening",
                 "api-and-interface-design",
                 "documentation-and-adrs",
+                "context-fundamentals",
+                "context-compression",
+                "multi-agent-patterns",
+                "evaluation",
+                "project-development",
+                "tool-design",
+                "av/system-modeler",
+                "av/c4model",
+                "av/flow-visualizer",
+                "av/dependency-impact-analyzer",
+                "av/deployment-topology-analyzer",
+                "av/evolution-planner",
+                "av/legacy-system-visualizer",
+                "av/risk-quality-reviewer",
+                "av/architecture-health",
+                "av/architecture-communicator",
+                "av/graphviz",
             ],
         ),
         spec(
@@ -259,7 +371,12 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             true,
             vec![],
             vec!["karpathy-guidelines"],
-            vec!["observability-and-instrumentation"],
+            vec![
+                "observability-and-instrumentation",
+                "flow-test",
+                "unhappy-paths",
+                "tool-design",
+            ],
         ),
         spec(
             "specialist",
@@ -296,6 +413,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "observability-and-instrumentation",
                 "brand-review",
                 "copy-editing",
+                "ux-review",
             ],
         ),
         spec("scout", "haiku", "no", false, vec![], vec![], vec![]),
@@ -324,15 +442,20 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             vec![
                 "design-taste-frontend",
                 "landing-page",
+                "react-best-practices",
+                "frontend-patterns",
+                "responsive-design",
                 "ui-taste",
                 "web-design-system",
                 "ds/design-systems",
+                "design-system-capture",
                 "design-handoff",
                 "ds/interaction-design",
                 "ds/design-elevation",
                 "website-clone",
                 "ux-microcopy",
                 "dashboard-copy",
+                "superdesign",
             ],
         ),
         spec(
@@ -348,7 +471,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "ds/accessibility-audit",
                 "avoid-ai-design",
             ],
-            vec![],
+            vec!["design-debt-review", "component-library-alignment"],
         ),
         spec(
             "product-planner",
@@ -364,6 +487,21 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "ds/ux-strategy",
                 "ds/design-ops",
                 "humanizer",
+                "requirements-elicitation",
+                "feature-prioritization",
+                "feature-brief",
+                "happy-path-audit",
+                "unhappy-paths",
+                "usability-test-plan",
+                "launch-review",
+                "idea-scoring",
+                "decision-memo",
+                "pivot-engine",
+                "weakness-detection",
+                "tam-sam-som-builder",
+                "trend-to-product-mapper",
+                "user-background-interviewer",
+                "user-segmentation-profiler",
             ],
         ),
         spec(
@@ -377,9 +515,16 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "humanizer",
                 "copywriting",
                 "landing-page-copywriter",
+                "pricing",
+                "offers",
+                "marketing-psychology",
                 "copy-editing",
                 "emails",
                 "email-sequence",
+                "onboarding",
+                "signup",
+                "referrals",
+                "churn-prevention",
                 "social",
                 "ad-creative",
                 "launch",
@@ -387,12 +532,23 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "cro",
                 "ab-testing",
                 "analytics",
+                "product-ab-test-design",
+                "experiment-readout",
+                "instrument-feature",
                 "seo-audit",
                 "programmatic-seo",
                 "ai-seo",
+                "schema",
+                "on-page-seo",
                 "content-strategy",
                 "content-creation",
                 "campaign-plan",
+                "competitor-mapper",
+                "tam-sam-som-builder",
+                "pricing-and-wtp",
+                "cac-modeler",
+                "retention-predictor",
+                "distribution-analysis",
             ],
         ),
         spec(
@@ -442,10 +598,11 @@ mod tests {
     fn the_roster_data_matches_tests_repo_py() {
         assert_eq!(expected_roster().len(), 14);
         assert_eq!(stripped_knowledge().len(), 22);
-        assert_eq!(expected_knowledge().len(), 64);
+        assert_eq!(expected_knowledge().len(), 115);
         assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
-        assert_eq!(roster_agent("ui-designer").conditional.len(), 11);
+        assert_eq!(roster_agent("ui-designer").conditional.len(), 16);
         assert!(knowledge_path("ds/x").ends_with("design-skills/skills/x/SKILL.md"));
+        assert!(knowledge_path("av/x").ends_with("architecture-visualization/skills/x/SKILL.md"));
     }
 
     #[test]

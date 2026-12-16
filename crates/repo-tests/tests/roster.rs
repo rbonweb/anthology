@@ -632,7 +632,7 @@ mod roster_test {
     // counted or required wrongly. Always lines come first.
     #[test]
     fn test_startup_lines_follow_the_grammar() {
-        let path = r"`\$\{CLAUDE_PLUGIN_ROOT\}/knowledge/(design-skills/skills/)?[A-Za-z0-9_-]+/SKILL\.md`";
+        let path = r"`\$\{CLAUDE_PLUGIN_ROOT\}/knowledge/((design-skills|architecture-visualization)/skills/)?[A-Za-z0-9_-]+/SKILL\.md`";
         let always = Regex::new(&format!("^- {path}$")).unwrap();
         let conditional = Regex::new(&format!(
             "^- {path}((, | and ){path})*, only (when|for|to) [^`]+$"
@@ -700,6 +700,21 @@ mod roster_test {
         assert_eq!(on_disk.len(), 10);
         assert_eq!(
             on_disk.difference(&used_ds).collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+        let used_av: BTreeSet<String> = files
+            .iter()
+            .filter(|rel| rel.starts_with("knowledge/architecture-visualization/"))
+            .map(|rel| rel.split('/').nth(3).unwrap().to_string())
+            .collect();
+        let av_dir = format!("{}/architecture-visualization/skills", repo::KNOWLEDGE);
+        let on_disk: BTreeSet<String> = repo::list_dir(&av_dir)
+            .into_iter()
+            .filter(|n| repo::path(&format!("{av_dir}/{n}/SKILL.md")).exists())
+            .collect();
+        assert_eq!(on_disk.len(), 11);
+        assert_eq!(
+            on_disk.difference(&used_av).collect::<Vec<_>>(),
             Vec::<&String>::new()
         );
     }

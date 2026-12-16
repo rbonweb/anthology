@@ -1,0 +1,49 @@
+diff --git a/SKILL.md b/SKILL.md
+index 8b78d14..4bf4e47 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: distribution-analysis
+ description: Evaluates organic reach potential, paid feasibility, platform distribution advantages, creator economy fit, and founder edge for a B2C app idea. Includes viral coefficient estimation, ASO scoring rubric, and tier-adjusted verdicts.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/ideas/<slug>/distribution.json -->
++<!-- version: 0.2.0 | outputs: ideas/<slug>/distribution.json in the project's notes folder -->
+ 
+ # Skill: distribution-analysis
+ 
+@@ -14,9 +14,9 @@ Distribution is the most underestimated factor in indie app success. A mediocre
+ ## Input
+ 
+ - Idea slug
+-- `memory/user_profile.md` (ICP tier, distribution advantages, budget constraint)
+-- `memory/ideas/<slug>/idea.md` (app concept, key features, differentiator)
+-- Optional: `memory/ideas/<slug>/competitors.json` (competitor distribution signals)
++- `user_profile.md` in the project's notes folder (ICP tier, distribution advantages, budget constraint)
++- `ideas/<slug>/idea.md` in the project's notes folder (app concept, key features, differentiator)
++- Optional: `ideas/<slug>/competitors.json` in the project's notes folder (competitor distribution signals)
+ 
+ ## Distribution Dimensions
+ 
+@@ -132,7 +132,7 @@ If `budget_constraint` from user profile is "low", cap paid feasibility at "marg
+ 
+ ### Step 5 — Founder Distribution Edge
+ 
+-Cross-reference `user_profile.md` to identify whether the founder has a pre-existing distribution advantage:
++Cross-reference `user_profile.md` in the project's notes folder to identify whether the founder has a pre-existing distribution advantage:
+ 
+ | Advantage type | Impact |
+ |---|---|
+@@ -165,11 +165,11 @@ The same distribution profile means different things to different founders. Appl
+ | **builder** | No adjustment. Builders can execute most channels with some learning curve. Flag paid channels > $500/mo as risky given typical builder budgets. |
+ | **growth** | Upgrade verdict by one level if paid channels are viable and the founder has optimization experience. Growth-tier founders can unlock channels that are traps for beginners. |
+ 
+-If `user_profile.md` is unavailable, skip tier adjustment and note it as a gap.
++If `user_profile.md` is unavailable in the project's notes folder, skip tier adjustment and note it as a gap.
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/distribution.json`:
++Write to `ideas/<slug>/distribution.json` in the project's notes folder:
+ 
+ ```json
+ {

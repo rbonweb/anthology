@@ -1,0 +1,33 @@
+diff --git a/SKILL.md b/SKILL.md
+index 71c7552..9b0a48b 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: competitor-mapper
+ description: Maps the full competitive landscape — direct, indirect, substitute, and emerging competitors — with positioning gap analysis, review mining, and market_insights-calibrated saturation scoring. Feeds into idea-scoring, cac-modeler, pricing-and-wtp, and tam-sam-som-builder.
+ ---
+ 
+-<!-- version: 0.2.0 | outputs: memory/ideas/<slug>/competitors.json -->
++<!-- version: 0.2.0 | outputs: ideas/<slug>/competitors.json in the project's notes folder -->
+ 
+ # Skill: competitor-mapper
+ 
+@@ -14,8 +14,8 @@ Understand what the user is actually competing against — not just other apps,
+ ## Input
+ 
+ - Idea slug
+-- `memory/ideas/<slug>/idea.md` (app concept, key features, differentiator)
+-- `memory/market_insights/<niche>-*-<YYYY>-<MM>.md` (trend analysis files — **use all available platform files for this niche**)
++- `ideas/<slug>/idea.md` in the project's notes folder (app concept, key features, differentiator)
++- `market_insights/<niche>-*-<YYYY>-<MM>.md` in the project's notes folder (trend analysis files — **use all available platform files for this niche**)
+ 
+ ### Using Market Insights
+ 
+@@ -181,7 +181,7 @@ Saturation reflects how crowded the space is and how difficult it will be to get
+ 
+ ## Output
+ 
+-Write to `memory/ideas/<slug>/competitors.json`:
++Write to `ideas/<slug>/competitors.json` in the project's notes folder:
+ 
+ ```json
+ {
