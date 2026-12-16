@@ -893,6 +893,12 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.32] - 2026-12-16
+
+- Fix: the "too complex to check safely" (G0) refusal no longer fires on a double-quoted inner script (`bash -c "cd $d && make"`) whose `$name` or `${name}` the same command text fills from one plain literal assignment earlier in it (`d=build`); the guard reads the filled script and checks it as written. The name must be set once by a plain top-level statement before the script, used nowhere else, and carry one non-empty literal value, and the script may hold no other `$` form (substitution, `${d:-…}`, positional, escaped `\$`, arithmetic): anything else stays G0.
+- Fix: the shell analyzer no longer treats arithmetic expansion text (`$((…))`, `$[…]`) or a `$"…"` string as a literal-filled word, and knows zsh's own special variables and tables (`HOST`, `USERNAME`, `VENDOR`, `CPUTYPE`, `aliases`, `commands`, `functions`, `dirstack`, …) the way it knows `PATH`, so a script naming them is not read as literal text.
+- Change: the hook library quotes its `timeout` fetch word so it passes ShellCheck 0.12 without warnings. Hook behavior is unchanged.
+
 ### [0.2.31] - 2026-12-16
 
 - Fix: the "too complex to check safely" (G0) refusal now names the ready-to-run rewrite: write the script to a file such as `scripts/<name>.sh`, then run `bash scripts/<name>.sh` in a separate call. Which commands are refused does not change.

@@ -1,1 +1,0 @@
-- Change: the hook library quotes its `timeout` fetch word so it passes ShellCheck 0.12 without warnings. Hook behavior is unchanged.
