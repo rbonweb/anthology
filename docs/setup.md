@@ -124,7 +124,7 @@ The Opus advisor works on the Anthropic API directly. Behind an LLM gateway (`AN
 
 ## One-step repo approval
 
-The preview's `memory.repo` says `approved: false` for a repo you have not approved, and shows `approval_command`: `anthology setup approve --cwd <path>`. That command calls Anthology's existing generic repo-approval mechanism once, with the repo at `<path>`: it records the approval, lifts the note exclusion and adds the union merge attributes. It does not implement any `anthology-mem` command, and it changes nothing outside that repo. Doctor's `repo_approval` check prints the same one-step command while the repo is unapproved; once approved, the check reports it and the command is no longer shown. See [Doctor](doctor.md#one-step-repo-approval).
+The preview's `memory.repo` says `approved: false` for a repo you have not approved, and shows `approval_command`: `anthology setup approve --cwd <path>`. That command calls Anthology's existing generic repo-approval mechanism once, with the repo at `<path>`: it records the approval, lifts the note exclusion and adds the union merge attributes. It does not implement any `anthology-mem` command, and it changes nothing outside that repo. Doctor's `repo_approval` check prints the same one-step command while the repo is unapproved; once approved, the check reports it and the command is no longer shown. See [Doctor](doctor.md#repo-approval-repo_approval).
 
 You can also let the full `/anthology:setup` apply approve the repo as part of its memory step. `anthology setup approve` is for the case where you only want that one step, for example after a doctor message in a repo where the rest of setup is already in place.
 

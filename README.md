@@ -78,6 +78,8 @@ See [Removing](docs/setup.md#removing) for what it keeps and what to delete by h
 ## Documentation
 
 - [Setup, updating and removing](docs/setup.md): what `/anthology:setup` changes, what happens at session start, project rules and the agent choice, replacing the official superpowers and design-skills.
+- [Doctor](docs/doctor.md): the compatibility checks, guardrails and wrapper version drift, repo approval, and the generic CI runner tool preflight.
+- [Task control](docs/tasks.md): `anthology tasks`, `anthology stop-all`, and `anthology watch --timeout` for background work.
 - [Agents, commands and working rules](docs/agents.md): model roles, the roster, the commands and host mode.
 - [Helper](docs/helper.md): the optional helper that runs jobs on your own OpenCode key or Go plan, with its setup, roles, quotas and per-repo switch.
 - [Skill packs](docs/skill-packs.md): attaching and detaching skill plugins, what `attach` asks first, and how project rules rank against skill text.
