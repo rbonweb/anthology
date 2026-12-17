@@ -23,7 +23,7 @@
 // Likewise `session.append` belongs to the masking feature alone (`registerMasking`). `prompt.submit`
 // is shared (quiet check and the parallel work reminder), registered below.
 import type { Register } from 'claude-code'
-import { afterworkReport } from './afterwork.ts'
+import { afterworkReport, captureFinalText } from './afterwork.ts'
 import { alertsReport, alertsSpawn, registerAlerts } from './alerts.tsx'
 import { registerDelegation } from './delegation.ts'
 import { GUARD_FAILED, registerDispatchCheck, spawnGuard } from './dispatchcheck.ts'
@@ -58,6 +58,14 @@ export const register: Register = on => {
     await isolated(() => alertsSpawn($, guarded.input, started), undefined)
     return started
   }).catch(($, e, next) => (next.called || e.parentAgentId === undefined ? next(e) : { deny: GUARD_FAILED }))
+
+  // Keep each subagent's final text before it reports. An agent that ends without a
+  // SubagentHandback call gets only the engine's note; afterworkReport uses this to put the text in
+  // the report the parent reads instead of losing it. The main session has no agentId to keep.
+  on('turn.complete', async ($, e, next) => {
+    await isolated(() => (e.agentId === undefined ? undefined : captureFinalText($, e.agentId, e.answer)), undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // Shared: the after-work check and the parallel work reminder (each changes the text, in that
   // order) and the status pane (tracks the run).

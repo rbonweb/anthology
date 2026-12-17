@@ -149,6 +149,49 @@ const CLEANED = new RegExp(
 const NO_COMMIT = 'no commit sha or "committed" in the report'
 const NO_TEST = 'nothing about what was tested'
 
+// A commit the report says was pushed, in either word order, and a pull request it names. CI tests a
+// push or a PR, so "what was tested" is not news for them; it is still news for unverified local work.
+const SHA_PUSHED = /\b(?:push(?:ed|ing)?|force[- ]?push(?:ed|ing)?)\b[^.\n]{0,60}?\b([0-9a-f]{7,40})\b/gi
+const PUSHED_SHA = /\b([0-9a-f]{7,40})\b[^.\n]{0,60}?\bpush(?:ed)?\b/gi
+const PUSHED_PR =
+  /\b(?:push(?:ed|ing)?|open(?:ed|ing)?|creat(?:ed|ing)|fil(?:ed|ing)|rais(?:ed|ing)|submit(?:ted|ting)|merg(?:ed|ing))\b[^.\n]{0,60}?\b(?:pr|pull request)s?\b/i
+const PR_REFERENCE = /\b(?:pr|pull request)s?\s*#?\s*\d+\b/i
+
+/** A sha the report calls pushed, or undefined; a number alone is not a sha (see `SHA`). */
+function pushedSha(text: string): string | undefined {
+  for (const re of [SHA_PUSHED, PUSHED_SHA]) {
+    for (const m of text.matchAll(re)) {
+      const sha = m[1]
+      if (sha !== undefined && SHA.test(sha)) return sha.toLowerCase()
+    }
+  }
+  return undefined
+}
+
+/** True when the report names a pushed commit or a pull request: CI checks both. */
+function pushedOrPr(text: string): boolean {
+  return pushedSha(text) !== undefined || PUSHED_PR.test(text) || PR_REFERENCE.test(text)
+}
+
+/** Whether a full worktree HEAD and a pushed sha name the same commit (either may be abbreviated). */
+function sameCommit(head: string, sha: string): boolean {
+  const a = head.toLowerCase()
+  const b = sha.toLowerCase()
+  return a.startsWith(b) || b.startsWith(a)
+}
+
+// The engine's note when an agent owed a `SubagentHandback` call and made none. Its final text is
+// not in the note, so the `turn.complete` hook stores it (see captureFinalText) for delivery here.
+const NO_HANDBACK = /subagent ended without delivering a report through SubagentHandback/i
+/** The store key of one agent's unsent final text; the store is this plugin's own. */
+const handbackKey = (agentId: string) => `handback:${agentId}`
+
+/** Stores a subagent's final text so a report that owes a handback can still deliver it. */
+export async function captureFinalText($: EngineInterface, agentId: string, answer: string): Promise<void> {
+  if (agentId === '' || answer.trim() === '') return
+  await $.store.set(handbackKey(agentId), answer)
+}
+
 function without(text: string, res: readonly RegExp[]): string {
   return res.reduce((t, re) => t.replace(re, ' '), text)
 }
@@ -173,7 +216,8 @@ export function check(
   if (!outsideRepo && !SHA.test(commitText) && !SHA_WORDED.test(commitText) && !COMMITTED.test(commitText)) {
     gaps.push(NO_COMMIT)
   }
-  if (!outsideRepo && !TESTED.test(without(text, NOT_TESTED))) gaps.push(NO_TEST)
+  // A pushed commit or a PR is checked by CI: no test evidence in the report is not news then.
+  if (!outsideRepo && !pushedOrPr(text) && !TESTED.test(without(text, NOT_TESTED))) gaps.push(NO_TEST)
   if (ATTRIBUTION.test(text)) {
     gaps.push('the report carries attribution lines (Co-Authored-By / Generated with); commits and PRs must not')
   }
@@ -553,23 +597,50 @@ export async function afterworkReport($: EngineInterface, e: AgentReportInput, r
   if (e.parentAgentId !== undefined || e.status !== 'completed' || !WRITERS.has(e.subagentType)) return r
   if (r.text.trim() === '') return r
   if ((await modsOff($)) || (await $.env.get('ANTHOLOGY_AFTERWORK')) === '0') return r
-  const mapExists = await mapIsThere($, e.agentId, r.text)
-  let result = check(r.text, e.subagentType, mapExists)
+
+  // An agent that made no SubagentHandback call gets the engine's note instead of a report, and its
+  // final text is not shown. Put the text we kept at `turn.complete` in the channel the parent reads
+  // (the delivered report), so the work is not lost, and raise a gap so the lead knows it happened.
+  let text = r.text
+  const missingHandback = NO_HANDBACK.test(r.text)
+  let hadUnsent = false
+  if (missingHandback) {
+    const key = handbackKey(e.agentId)
+    const held = await $.store.get(key)
+    await $.store.delete(key)
+    if (typeof held === 'string' && held.trim() !== '') {
+      hadUnsent = true
+      text = `${text}\n\n${held}`
+    }
+  }
+
+  const mapExists = await mapIsThere($, e.agentId, text)
+  let result = check(text, e.subagentType, mapExists)
   // Asked only when a gap stands: edits outside any git repo have no commit and no test to report.
-  if (result.gaps.length > 0 && (await editsOnlyOutsideRepo($, e.agentId, r.text))) {
-    result = check(r.text, e.subagentType, mapExists, true)
+  if (result.gaps.length > 0 && (await editsOnlyOutsideRepo($, e.agentId, text))) {
+    result = check(text, e.subagentType, mapExists, true)
   }
   const { reminders } = result
   let { gaps } = result
+  if (missingHandback) {
+    gaps.push(
+      hadUnsent
+        ? 'the agent ended without SubagentHandback: its unsent final text is delivered below'
+        : 'the agent ended without SubagentHandback: no report was delivered; ask it to deliver its report',
+    )
+  }
   const lead: LeadHead = {}
   const [tree, slop] = await Promise.all([worktreeState($, e.agentId), slopGaps($, e.agentId, lead)])
   if (tree?.dirty !== undefined) {
-    gaps.push(tree.dirty)
+    // A pushed commit is the deliverable: leftover changes under it are not a gap. An unpushed HEAD
+    // leaves the dirty-files gap standing, since the lead still has to get those changes in.
+    const pushed = pushedSha(text)
+    if (pushed === undefined || tree.head === undefined || !sameCommit(tree.head, pushed)) gaps.push(tree.dirty)
   } else if (
     tree?.head !== undefined &&
     tree.top !== undefined &&
     (gaps.includes(NO_COMMIT) || gaps.includes(NO_TEST)) &&
-    (await namesOnlyInside($, r.text, tree.top, tree.dir))
+    (await namesOnlyInside($, text, tree.top, tree.dir))
   ) {
     // A clean linked worktree of the agent's own, and the report names nothing outside it: nothing
     // is left to commit. Still at the lead's HEAD: nothing changed, so nothing to test. Not known
@@ -585,5 +656,5 @@ export async function afterworkReport($: EngineInterface, e: AgentReportInput, r
     ...reminders.map(m => `Reminder: ${m}`),
   ].join('\n')
   // Keep core's review and warning: they describe the report as the agent wrote it.
-  return { ...r, text: `${r.text}\n\n${block}` }
+  return { ...r, text: `${text}\n\n${block}` }
 }

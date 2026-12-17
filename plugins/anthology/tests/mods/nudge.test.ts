@@ -120,9 +120,10 @@ test('a_task_the_ledger_completes_twice_counts_once', async ($, on) => {
   expect((await $.agent.report(report())).text).toBe(`Reviewed: no findings.\n\n${REMINDER}`)
 })
 
-test('silent_with_three_running', async ($, on) => {
+test('many_running_agents_do_not_hold_a_startable_task_back', async ($, on) => {
   engine(on, { agents: [...RUNNING_TWO, ['a4', 'waiting']] })
-  expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+  const r = await $.agent.report(report())
+  expect(r.text).toContain('Anthology reminder: 3 agent(s) running, 1 task(s) of plan.md not started.')
 })
 
 test('silent_when_every_pending_task_has_an_agent', async ($, on) => {
@@ -171,8 +172,8 @@ test('a_ledger_just_inside_six_hours_still_nudges', async ($, on) => {
   expect((await $.agent.report(report())).text).toContain('Anthology reminder:')
 })
 
-test('rate_limits_and_serial_opt_out', async ($, on) => {
-  // One other agent runs, so down to three tasks left there is one that could start.
+test('one_reminder_per_task_count_with_no_time_or_session_cap', async ($, on) => {
+  // One other agent runs, so down to two tasks left there is still one that could start.
   const { clock, world } = engine(on, { agents: [['a1', 'running'], ['a2', 'running']] })
   const nudged = async () => ((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')
   expect(await nudged()).toBe(true)
@@ -180,15 +181,11 @@ test('rate_limits_and_serial_opt_out', async ($, on) => {
   expect(await nudged()).toBe(false)
   await clock.advance(25 * MINUTE)
   expect(await nudged()).toBe(false)
-  // A task finished, so the count moved. The last reminder is 25 minutes old: it shows, once.
+  // A task finished, so the count moved: the reminder shows again, however soon.
   world.ledger = ledgerWith('- Task 0: complete', '- Task 1: complete')
   expect(await nudged()).toBe(true)
-  expect(await nudged()).toBe(false)
-  // The count moved again, but the last reminder is under 20 minutes old.
+  // The count moved again, still inside twenty minutes: it shows again.
   world.ledger = ledgerWith('- Task 0: complete', '- Task 1: complete', '- Task 2: complete')
-  await clock.advance(19 * MINUTE)
-  expect(await nudged()).toBe(false)
-  await clock.advance(2 * MINUTE)
   expect(await nudged()).toBe(true)
   // A Serial line ends it, whatever the count.
   world.ledger = ledgerWith('- Task 0: complete', 'Serial: every task edits the same file')
@@ -196,7 +193,7 @@ test('rate_limits_and_serial_opt_out', async ($, on) => {
   expect(await nudged()).toBe(false)
 })
 
-test('a_reminder_about_another_ledger_does_not_rate_limit_this_one', async ($, on) => {
+test('a_reminder_about_another_ledger_does_not_silence_this_one', async ($, on) => {
   const { world } = engine(on)
   const nudged = async () => ((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')
   expect(await nudged()).toBe(true)
@@ -225,47 +222,36 @@ test('an_error_leaves_the_report_as_it_was', async ($, on) => {
 })
 
 // Without a ledger (session audit 2, task I2): leads kept theirs in a temp folder or a gitignored
-// plan, and the reminder never fired in a whole build. After a few reports in one session, with at
-// most two other agents running, the reminder asks the lead to start what can start. Quiet when a
+// plan, and the reminder never fired in a whole build. After a few reports in one session the
+// reminder asks the lead to start what can start, however many agents already run. Quiet when a
 // ledger rules it out (a `Serial:` line, or every task has an agent).
 const IDLE =
   `Anthology reminder: 2 agent(s) running. If any task already has its inputs, start one agent per task ` +
   `now (large-builds, Start early). If none can start, name what each one waits on in your next report.`
 
-test('without_a_ledger_the_third_report_nudges_once_per_twenty_minutes', async ($, on) => {
+test('without_a_ledger_the_third_report_nudges_once_for_the_session', async ($, on) => {
   const { clock } = engine(on, { hasSdd: false })
   const text = async () => (await $.agent.report(report())).text
   expect(await text()).toBe('Reviewed: no findings.')
   expect(await text()).toBe('Reviewed: no findings.')
   expect(await text()).toBe(`Reviewed: no findings.\n\n${IDLE}`)
-  // the same session, the same build: not again within twenty minutes
+  // the same session, the same build: one reminder, however long it has been
   expect(await text()).toBe('Reviewed: no findings.')
   await clock.advance(19 * MINUTE)
   expect(await text()).toBe('Reviewed: no findings.')
-  await clock.advance(2 * MINUTE)
-  expect(await text()).toBe(`Reviewed: no findings.\n\n${IDLE}`)
+  await clock.advance(20 * MINUTE)
+  expect(await text()).toBe('Reviewed: no findings.')
 })
 
-test('a_session_gets_at_most_three_report_reminders', async ($, on) => {
-  const { clock } = engine(on, { hasSdd: false })
+test('there_is_no_session_cap_on_ledger_reminders', async ($, on) => {
+  const { world } = engine(on, { agents: [['a1', 'running']] })
   let reminders = 0
   for (let i = 0; i < 12; i++) {
-    await clock.advance(21 * MINUTE)
+    // one more task finished each time, so a new count is due again right away
+    world.ledger = ledgerWith(...Array.from({ length: i }, (_, n) => `- Task ${n}: complete`))
     if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
   }
-  expect(reminders).toBe(3)
-})
-
-test('the_cap_counts_ledger_reminders_too', async ($, on) => {
-  const { clock, world } = engine(on)
-  let reminders = 0
-  for (let i = 0; i < 12; i++) {
-    // one more task finished each time, so the ledger reminder is due again
-    world.ledger = ledgerWith(...Array.from({ length: i % 3 }, (_, n) => `- Task ${n}: complete`))
-    await clock.advance(21 * MINUTE)
-    if (((await $.agent.report(report())).text ?? '').includes('Anthology reminder:')) reminders += 1
-  }
-  expect(reminders).toBe(3)
+  expect(reminders).toBe(5) // every new count with tasks left, no time window or session cap
 })
 
 test('the_cap_does_not_stop_the_reminder_for_an_owners_ask', async ($, on) => {
@@ -277,9 +263,12 @@ test('the_cap_does_not_stop_the_reminder_for_an_owners_ask', async ($, on) => {
   expect((await $.prompt.submit(submit('use more agents'))).context).toEqual([ASK])
 })
 
-test('without_a_ledger_it_is_quiet_while_more_than_two_others_run', async ($, on) => {
+test('without_a_ledger_many_running_agents_do_not_hold_the_reminder_back', async ($, on) => {
   engine(on, { hasSdd: false, agents: [...RUNNING_TWO, ['a4', 'running']] })
-  for (let i = 0; i < 5; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+  for (let i = 0; i < 2; i++) expect((await $.agent.report(report())).text).toBe('Reviewed: no findings.')
+  const r = await $.agent.report(report())
+  expect(r.text).toContain('Anthology reminder: 3 agent(s) running.')
+  expect(r.text).toContain('start one agent per task now')
 })
 
 test('without_a_ledger_a_stale_one_counts_as_none', async ($, on) => {
