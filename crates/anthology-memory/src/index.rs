@@ -25,8 +25,10 @@ use std::path::{Path, PathBuf};
 
 use anthology_core::Env;
 use anthology_core::clock::{Date, today_local};
+use anthology_core::fsx;
 use anthology_core::git::{Git, RealGit};
 use anthology_core::repos::{REPO_SCAN_CAP, repos_below};
+use anthology_core::state;
 use anthology_pycompat::argparse::{self, Arg, Nargs, Spec, Subcommands, Type};
 use anthology_pycompat::json::{self, Int, Map, Value};
 use anthology_pycompat::pyerr::PyExc;
@@ -37,6 +39,7 @@ use sha2::{Digest, Sha256};
 
 pub use crate::{approve, notes, repo, save};
 
+use crate::render;
 use notes::NoteInfo;
 use save::{SaveError, Saved};
 
@@ -1543,7 +1546,8 @@ fn repo_approved(root: &Path, env: &Env, deps: &MemDeps) -> bool {
 
 /// Writes the refusal to `out` and says so when `root` is not an approved repo: repo memory
 /// (`.claude/memory`) belongs to approved repos only, since its notes would not load elsewhere and
-/// are committed with the repo.
+/// are committed with the repo. `save --repo` degrades to agent scope instead ([`save_degraded_note`]);
+/// this stays the refusal for `reindex --repo|--all`, which has no agent scope to fall back to.
 fn refuse_unapproved_repo(approved: bool, out: &mut Out) -> bool {
     if !approved {
         out.err(
@@ -1555,12 +1559,237 @@ fn refuse_unapproved_repo(approved: bool, out: &mut Out) -> bool {
     !approved
 }
 
-/// The warnings after a save into a repo's memory. In a repo that is not approved only agent notes
-/// get here (`--repo` was refused, and the save checked beforehand that the repo's `info/exclude`
-/// verifiably holds the exclusion, see `run_save`): new notes are kept out of every commit. The
-/// exclusion does not cover a file git already tracks, which gets its own warning. In an approved
-/// repo a git-ignored folder is named, because `git add` skips it and the notes would never be
-/// committed.
+/// The agent-memory folder a `--repo` save degrades to in a repo that setup has not approved. A
+/// repo-scoped note would not load there and would be committed with the repo; an agent note needs
+/// no approval, and the unapproved repo keeps it out of git through its own `info/exclude`.
+const DEGRADED_AGENT_DIR: &str = "anthology-main";
+
+/// The `state.json` key of the bounded "repo not approved" warning marker.
+const WARNED_REPOS_KEY: &str = "unapproved_repo_warned";
+/// The most repo keys that marker keeps. Older ones are dropped first, so it cannot grow without
+/// bound over a long run of one-off repos.
+const WARNED_REPOS_CAP: usize = 64;
+
+/// The soft "repo not approved" line. `degraded` says a `--repo` save was written into agent scope
+/// rather than refused, and names the one step that enables repo notes.
+fn unapproved_repo_warning(degraded: bool) -> String {
+    if degraded {
+        "anthology-mem: warning: this repo is not approved in /anthology:setup, so the note was \
+         saved as an agent note instead (agent notes need no approval) and kept out of git; run \
+         /anthology:setup to approve the repo and save repo notes"
+            .to_string()
+    } else {
+        "anthology-mem: warning: this repo is not approved in /anthology:setup, so new agent \
+         notes are kept out of git (a line in the repo's info/exclude) and `git add` skips them; \
+         agent notes need no approval. Run /anthology:setup to commit them"
+            .to_string()
+    }
+}
+
+/// Write `message` only the first time `key` is seen, remembering the key in a bounded marker in
+/// `state.json` so a long session does not repeat the same warning on every save. A marker that
+/// cannot be written never fails the save: the worst case is a repeated warning.
+fn warn_unapproved_once(env: &Env, key: &str, message: &str, out: &mut Out) {
+    let mut seen: Vec<String> = state::read(env)
+        .get(WARNED_REPOS_KEY)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if seen.iter().any(|s| s == key) {
+        return;
+    }
+    seen.push(key.to_string());
+    if seen.len() > WARNED_REPOS_CAP {
+        seen.remove(0);
+    }
+    let marker = Value::Array(seen.into_iter().map(Value::Str).collect());
+    let _ = state::write(env, vec![(WARNED_REPOS_KEY.to_string(), marker)]);
+    out.err(message);
+}
+
+/// Make `path` a real folder below `root`, creating it if absent, never through a symlink. The
+/// check follows `save`'s own folder rule; it is repeated here because this degraded save writes
+/// into a folder `save`'s roster check will not build for us.
+fn ensure_note_dir(path: &Path, root: &Path) -> Result<(), SaveError> {
+    let shown = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    if fs::symlink_metadata(path).is_err() {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(SaveError(format!("could not create {shown}: {e}"))),
+        }
+    }
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) || !path.is_dir() {
+        return Err(SaveError(format!(
+            "refusing to write: {shown} is a symlink or not a folder"
+        )));
+    }
+    Ok(())
+}
+
+/// A private, empty folder under the system temp folder for the checked note. `tempfile` is a
+/// dev-dependency of this crate, so the CLI makes its own unique name and creates it exclusively
+/// (mode 0700); the caller removes it when done.
+fn scratch_dir() -> Result<PathBuf, SaveError> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base =
+        std::env::temp_dir().join(format!("anthology-mem-save-{}-{stamp}", std::process::id()));
+    for n in 0..100u32 {
+        let path = if n == 0 {
+            base.clone()
+        } else {
+            base.with_extension(n.to_string())
+        };
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(SaveError(format!("could not prepare the save: {e}"))),
+        }
+    }
+    Err(SaveError(
+        "could not prepare the save: no free temp folder".to_string(),
+    ))
+}
+
+/// Save a note into agent scope when `--repo` was asked for in an unapproved repo. The note text
+/// is validated by `save::save_repo_note_with` in a scratch folder, so the type, slug, secret,
+/// privacy and body checks are exactly those of any other save; nothing is written into this
+/// repo's `.claude/memory`, which is reserved for approved repos. The checked file is then moved
+/// into `<repo>/.claude/agent-memory/anthology-main/`, its index rebuilt, and the union rule
+/// settled. `run_save` has already made sure the repo's `info/exclude` verifiably keeps that
+/// folder out of git before this is called.
+fn save_degraded_note(
+    root: &Path,
+    kind: &str,
+    slug: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+    replace: bool,
+    env: &Env,
+    deps: &MemDeps,
+) -> Result<Saved, SaveError> {
+    let scratch = scratch_dir()?;
+    let wrote = (|| -> Result<Saved, SaveError> {
+        let checked = save::save_repo_note_with(
+            &scratch,
+            kind,
+            slug,
+            name,
+            description,
+            body,
+            replace,
+            None,
+            env,
+            &save::SaveDeps::default(),
+        )?;
+        let bytes = fs::read(checked.path())
+            .map_err(|e| SaveError(format!("could not read the saved note: {e}")))?;
+        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let claude = root.join(".claude");
+        let agents = claude.join("agent-memory");
+        let dir = agents.join(DEGRADED_AGENT_DIR);
+        for d in [&claude, &agents, &dir] {
+            ensure_note_dir(d, &root)?;
+        }
+        let file = Path::new(&checked.relative)
+            .file_name()
+            .ok_or_else(|| SaveError("refusing to write: the note has no file name".to_string()))?;
+        let relative = format!(
+            ".claude/agent-memory/{DEGRADED_AGENT_DIR}/{}",
+            file.to_string_lossy()
+        );
+        let path = dir.join(file);
+        let mut action = "created";
+        match fs::symlink_metadata(&path) {
+            Ok(m) if !m.file_type().is_file() => {
+                return Err(SaveError(format!(
+                    "refusing to write: {relative} is a symlink or not a regular file"
+                )));
+            }
+            Ok(_) if !replace => {
+                return Err(SaveError(format!(
+                    "{relative} already exists; pass --replace to overwrite it"
+                )));
+            }
+            Ok(_) => action = "replaced",
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(SaveError(format!(
+                    "refusing to write: {relative} is a symlink or not a regular file"
+                )));
+            }
+        }
+        if replace {
+            fsx::atomic_write(&path, &bytes, 0o644, ".tmp-", ".part")
+                .map_err(|e| SaveError(format!("could not write {relative}: {}", e.py_str())))?;
+        } else {
+            fsx::create_excl(&path, &bytes, 0o644, true)
+                .map_err(|e| SaveError(format!("could not write {relative}: {}", e.py_str())))?;
+        }
+        let index_warning =
+            render::regenerate_index(&dir, render::DEFAULT_BUDGET, notes::REPO_EXCLUDE)
+                .err()
+                .map(|e| e.py_str());
+        approve::settle_union_rule(&root, &dir, env, deps.git);
+        Ok(Saved {
+            action: action.to_string(),
+            relative,
+            root,
+            index_warning,
+            similar: Vec::new(),
+        })
+    })();
+    let _ = fs::remove_dir_all(&scratch);
+    wrote
+}
+
+/// A note that has grown into a long, log-style entry is better updated than duplicated. The
+/// nudge is generic: it counts bytes and list/heading-like lines, with no project-specific words.
+const NUDGE_BYTES: usize = 8_000;
+const NUDGE_ENTRIES: usize = 40;
+
+/// The concise `--replace` nudge for a note that is already long, or `None` for a short one.
+fn replace_nudge(saved: &Saved) -> Option<String> {
+    let bytes = fs::read(saved.path()).ok()?;
+    let entries = String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            line.starts_with("- ")
+                || line.starts_with("* ")
+                || line.starts_with("#")
+                || line
+                    .split_once('.')
+                    .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .count();
+    (bytes.len() >= NUDGE_BYTES || entries >= NUDGE_ENTRIES).then(|| {
+        format!(
+            "anthology-mem: long log-style note ({} bytes, {} entries); use --replace to update \
+             it instead of adding another",
+            bytes.len(),
+            entries
+        )
+    })
+}
+
+/// The warnings after a save. In an unapproved repo the note is kept out of every commit: the save
+/// checked beforehand that the repo's `info/exclude` verifiably holds the exclusion (see
+/// `run_save`), and the "not approved" line is emitted once per repo by [`warn_unapproved_once`].
+/// The exclusion does not cover a file git already tracks, which gets its own warning. In an
+/// approved repo a git-ignored folder is named, because `git add` skips it and the notes would
+/// never be committed.
 fn commit_warnings(
     root: &Path,
     relative: &str,
@@ -1570,12 +1799,6 @@ fn commit_warnings(
 ) -> Vec<String> {
     let mut out = Vec::new();
     if !approved {
-        out.push(
-            "anthology-mem: warning: this repo is not approved in /anthology:setup, so new agent \
-             notes are kept out of git (a line in the repo's info/exclude) and `git add` skips \
-             them. Run /anthology:setup to commit them"
-                .to_string(),
-        );
         let tracked = deps
             .git
             .run(env, root, &["ls-files", "--", ".claude/agent-memory"])
@@ -1662,10 +1885,12 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
     if p.flag("repo") && refuse_home_repo(&root, env, &mut out) {
         return out.done(1);
     }
-    let approved = repo_approved(&root, env, deps);
-    if p.flag("repo") && refuse_unapproved_repo(approved, &mut out) {
-        return out.done(1);
-    }
+    let key = repo::repo_key(&root, env, deps.git);
+    let approved = approve::is_approved(&key, env);
+    // A `--repo` save in a repo setup has not approved is not a refusal: repo memory would neither
+    // load nor be safe to commit there, so the note is written into agent scope instead. That
+    // scope needs no approval, but these notes are still kept out of git below.
+    let degraded = p.flag("repo") && !approved;
     // An explicit `--slug` is used as given (even an empty one, which `save` refuses); without
     // one the slug comes from the name.
     let slug = match p.os_str("slug") {
@@ -1695,8 +1920,10 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
     if approved {
         // A pair left from before the repo was approved would still hide the notes.
         let _ = approve::lift_agent_memory_exclude(&root, env, deps.git);
-    } else if !p.flag("repo") && !approve::ensure_agent_memory_excluded(&root, env, deps.git) {
-        // Before anything is written: a note that cannot be kept out of git is not saved.
+    } else if !approve::ensure_agent_memory_excluded(&root, env, deps.git) {
+        // Before anything is written: a note that cannot be kept out of git is not saved. This
+        // applies to the degraded `--repo` save too, so it keeps the same safety rule as any
+        // other note in an unapproved repo.
         out.err(
             "anthology-mem: refusing to save: this repo is not approved in /anthology:setup, and \
              its info/exclude could not be updated (or git could not find it), so the note could \
@@ -1705,7 +1932,19 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
         );
         return out.done(1);
     }
-    let saved: Result<Saved, SaveError> = if p.flag("repo") {
+    let saved: Result<Saved, SaveError> = if degraded {
+        save_degraded_note(
+            &root,
+            &arg_str(p, "type"),
+            &slug,
+            &arg_str(p, "name"),
+            &arg_str(p, "description"),
+            &body,
+            p.flag("replace"),
+            env,
+            deps,
+        )
+    } else if p.flag("repo") {
         save::save_repo_note_with(
             &root,
             &arg_str(p, "type"),
@@ -1758,8 +1997,14 @@ fn run_save(p: &argparse::Parsed, env: &Env, deps: &MemDeps) -> Output {
             "anthology-mem: note saved, but MEMORY.md was not regenerated: {w}"
         ));
     }
+    if !approved {
+        warn_unapproved_once(env, &key, &unapproved_repo_warning(degraded), &mut out);
+    }
     for w in commit_warnings(&root, &saved.relative, approved, env, deps) {
         out.err(&w);
+    }
+    if let Some(nudge) = replace_nudge(&saved) {
+        out.err(&nudge);
     }
     if !saved.similar.is_empty() {
         out.err(&format!(
