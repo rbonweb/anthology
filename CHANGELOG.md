@@ -897,6 +897,10 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.2.33] - 2026-12-17
+
+- Fix: the G0 "too complex to check safely" refusal now names the exact offending fragment when it can be identified and keeps the copyable "write the script to a file, then run it" hint. A narrow, literal-only allowlist covers safe single-purpose pipelines; quoted and heredoc bodies in tool-input code keys are read as literal data. Every dynamic program word and neighboring dynamic form still fails closed as G0.
+
 ### [0.2.32] - 2026-12-16
 
 - Fix: the "too complex to check safely" (G0) refusal no longer fires on a double-quoted inner script (`bash -c "cd $d && make"`) whose `$name` or `${name}` the same command text fills from one plain literal assignment earlier in it (`d=build`); the guard reads the filled script and checks it as written. The name must be set once by a plain top-level statement before the script, used nowhere else, and carry one non-empty literal value, and the script may hold no other `$` form (substitution, `${d:-…}`, positional, escaped `\$`, arithmetic): anything else stays G0.
