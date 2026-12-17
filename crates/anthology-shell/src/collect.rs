@@ -609,6 +609,105 @@ const QUIET_PROGRAMS: &[&str] = &[
     "sort", "uniq", "wc", "tr", "date", "curl", "true", "sleep",
 ];
 
+/// Audit `g0-fragment`: the reason a `data_words` command stays too complex, and the exact source word
+/// that carries the subscript shape, when one can be named. The reason feeds `Analysis::named_stop`;
+/// the fragment feeds `Analysis::stop_fragment` for the block line. Additive: nothing else reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Stop {
+    pub(crate) cause: String,
+    pub(crate) fragment: Option<String>,
+}
+
+/// Audit `g0-fragment`: a narrow, literal-only allowlist for a read-only filter pipeline whose only
+/// subscript-shaped arguments are single-quoted data given to a search program (`grep 'a[$(id)]' *.rs |
+/// sed 's/a/b/' | head -20`). In single quotes `$(…)` and backticks are literal data, not a shell
+/// substitution, so such a word cannot carry a value into a place the shell evaluates. Every gate here
+/// fails closed: any dynamic program word, unquoted `$(`, backtick, write, compound, extra separator or an
+/// unsafe `sed` script keeps the command too complex. No shell semantics are broadened for commands in
+/// general: this only lets `data_words_blocker` treat one fully literal pipeline as data.
+const SAFE_FILTERS: &[&str] = &[
+    "grep", "egrep", "fgrep", "rg", "sed", "head", "tail", "cut", "sort", "uniq", "wc", "tr", "cat",
+    "ls",
+];
+
+/// The allowlist gate itself. See [`SAFE_FILTERS`] for the rules; `entries` and `alternates` are every
+/// reading of the command, so a wrapper's other reading cannot slip a program past the gate.
+fn safe_data_pipeline(command: &str, entries: &[Entry], alternates: &[Entry]) -> bool {
+    if command.is_empty() {
+        return false;
+    }
+    // A single line, no assignment, no redirection and no separator other than `|`. Anything outside
+    // single quotes that can hide a value, a program or a second command refuses the allowance.
+    let mut single = false;
+    let mut double = false;
+    for c in command.chars() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            // an expansion or an escape outside single quotes may carry a value or run a command,
+            // including inside double quotes: only a single-quoted body is literal data here
+            '$' | '`' if !single => return false,
+            '\\' | '(' | ')' | '{' | '}' | ';' | '&' | '<' | '>' | '\n' | '\r' | '!' if !single => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    if single || double {
+        return false; // an unclosed quote: nothing about the reading is certain
+    }
+    // `|` outside quotes separates the pipeline; an unquoted glob (`*.rs`) is a file name argument, but
+    // never a program word. Each entry must be a bare literal filter.
+    for e in entries.iter().chain(alternates) {
+        if e.prog.is_empty() || !SAFE_FILTERS.contains(&e.prog.as_str()) || e.prog_path != e.prog {
+            return false;
+        }
+        if sed_unsafe_script(e).is_some() {
+            return false;
+        }
+    }
+    true
+}
+
+/// `Some(())` when an entry's `sed` script can run a command or write a file (`e`, `w`, `W`, `R`, a
+/// substitution's `e`/`w` flags, or anything but a plain `s///`, `Np` / `N,Mp` range or `-n`). A `sed`
+/// script that is not a literal word is refused too: the guard cannot see what it will run.
+fn sed_unsafe_script(e: &Entry) -> Option<()> {
+    if e.prog != "sed" {
+        return None;
+    }
+    let mut script = None;
+    for (k, word) in e.raw.iter().enumerate() {
+        if k == 0 || word == "-n" {
+            continue;
+        }
+        if script.is_some() || !e.single.get(k).copied().unwrap_or(false) {
+            return Some(());
+        }
+        script = Some(word.as_str());
+    }
+    let script = script?;
+    // execution / file-write commands and flags; a plain substitution or line range has neither
+    if script.contains(['e', 'w', 'W', 'R']) {
+        return Some(());
+    }
+    let substitution = script.starts_with("s/")
+        && script.matches('/').count() >= 2
+        && script.rsplit('/').next().is_some_and(|flags| {
+            flags
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'g' | b'i' | b'I' | b'm' | b'M' | b'p'))
+        });
+    let range = script
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'p' | b'$' | b'^'));
+    if substitution || range {
+        None
+    } else {
+        Some(())
+    }
+}
+
 /// G0-FP (audit C): what keeps a command whose only subscript shapes are in the arguments of `DATA_PROGRAMS`
 /// programs (`Ctx::data_words`) too complex, named for the block line, or `None` when nothing in it can carry
 /// such a word into a place the shell evaluates. The carriers are `$_` and the variable `_` (the last
@@ -627,8 +726,25 @@ pub(crate) fn data_words_blocker(
     alternates: &[Entry],
     arith: bool,
     substituted: bool,
-) -> Option<String> {
-    let found = |what: &str| Some(what.to_string());
+) -> Option<Stop> {
+    // Audit `g0-fragment`: a fully literal, read-only filter pipeline is the one shape whose subscript
+    // text is data, not a carrier. Check it before every other gate so a quoted `$(…)` in such a word
+    // is not mistaken for a substitution; nothing else about shell reading is changed.
+    if safe_data_pipeline(command, entries, alternates) {
+        return None;
+    }
+    let found = |what: &str| {
+        Some(Stop {
+            cause: what.to_string(),
+            fragment: None,
+        })
+    };
+    let found_word = |what: &str, word: &str| {
+        Some(Stop {
+            cause: what.to_string(),
+            fragment: Some(word.to_string()),
+        })
+    };
     if arith {
         return found("arithmetic (`$((...))`, `((...))`, `let` or `$[...]`)");
     }
@@ -678,7 +794,7 @@ pub(crate) fn data_words_blocker(
         for word in before.iter().chain(exported) {
             match assignment_parts(word) {
                 Some((name, _)) if !plain_assignment(word) => {
-                    return Some(format!("the assignment to `{name}`"));
+                    return found_word(&format!("the assignment to `{name}`"), word);
                 }
                 Some(_) => {}
                 None if prog.is_empty() || prog == "export" => {
@@ -696,7 +812,22 @@ pub(crate) fn data_words_blocker(
                 _ => QUIET_PROGRAMS.contains(&prog),
             };
         if !quiet {
-            return Some(format!("the command `{}`", e.prog_path));
+            // `Entry.raw` is after quote removal; put single quotes back on the words written that way
+            // so the fragment is the text the reader sees in the command.
+            let segment = e
+                .raw
+                .iter()
+                .enumerate()
+                .map(|(k, w)| {
+                    if e.single.get(k).copied().unwrap_or(false) {
+                        format!("'{w}'")
+                    } else {
+                        w.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            return found_word(&format!("the command `{}`", e.prog_path), &segment);
         }
     }
     None
@@ -1833,6 +1964,10 @@ pub(crate) struct Ctx<'a> {
     /// Why the analysis halted, for a halt that leaves no mark on an entry (`Analysis.halt_cause`); set
     /// just before the halt (`name_cause`).
     pub(crate) halt_cause: Option<Opaque>,
+    /// Audit `g0-fragment`: the exact source word that made the command too complex, when one can be
+    /// named (a program word, a here-doc body or an assignment). Additive like `halt_cause`: only the
+    /// guard's block-line hint reads it (`Analysis::stop_fragment`).
+    pub(crate) stop_fragment: Option<String>,
     /// `_Context.seen`: (depth, cwd at the end) for every text analyzed in this pass.
     seen: HashMap<SeenKey, (usize, Option<String>)>,
     /// `_Entry.stdin_runs`, by entry index.
@@ -1952,6 +2087,7 @@ impl<'a> Ctx<'a> {
             work,
             halted: false,
             halt_cause: None,
+            stop_fragment: None,
             seen: HashMap::new(),
             stdin_runs: HashMap::new(),
             launchers: HashSet::new(),
@@ -2021,6 +2157,16 @@ impl<'a> Ctx<'a> {
     /// one that names the cause.
     fn name_cause(&mut self, reason: Opaque) {
         self.halt_cause = Some(reason);
+    }
+
+    /// Record the exact source word behind a G0 stop, once: the first one named is the one the block
+    /// line shows. Text only; no verdict reads it.
+    fn name_fragment(&mut self, fragment: &str) {
+        if fragment.is_empty() {
+            return;
+        }
+        self.stop_fragment
+            .get_or_insert_with(|| fragment.to_string());
     }
 
     /// Spend `n` of the Rust-only budget.
@@ -2556,6 +2702,7 @@ impl<'a> Ctx<'a> {
             {
                 // `curl x | sh`: the script is what another command prints
                 self.name_cause(Opaque::StdinShellUnreadable);
+                self.name_fragment(&self.entries[shell].raw.join(" "));
                 self.halt();
                 return;
             }
@@ -2582,6 +2729,7 @@ impl<'a> Ctx<'a> {
             if shell.is_some() && texts.iter().any(|t| only_substitution(t)) {
                 // `sh <<< "$(f)"`: the text is what a command prints (the lexer leaves `""` for it)
                 self.name_cause(Opaque::StdinShellUnreadable);
+                self.name_fragment(&self.entries[shell.expect("shell is Some")].raw.join(" "));
                 self.halt();
                 return;
             }
@@ -3211,8 +3359,13 @@ impl<'a> Ctx<'a> {
         let mut program_unknown = false;
         let result = resolve_holders(&tokens, &holders, &mut self.work, &mut program_unknown);
         if program_unknown {
-            // `$(echo ls) a`: the program is what a command prints
+            // `$(echo ls) a`: the program is what a command prints. The word itself is empty once the
+            // substitution is removed, so name the substitution text the lexer kept in its holder.
             self.name_cause(Opaque::DynamicCommandWord);
+            match holders.iter().find(|h| h.index == 0 && h.subst) {
+                Some(h) => self.name_fragment(&format!("$({})", h.body)),
+                None => self.name_fragment(tokens.first().map_or("", String::as_str)),
+            }
         }
         let resolved = self.take(result)?;
         let words = resolved.as_deref().unwrap_or(tokens.as_slice());
@@ -3375,6 +3528,7 @@ impl<'a> Ctx<'a> {
                     .get_or_insert_with(|| format!("the assignment to `{name}`"));
                 if INTEGER_SPECIALS.contains(&name) {
                     integer_unproven = true;
+                    self.name_fragment(word);
                     self.integer_stop
                         .get_or_insert_with(|| format!("the assignment to `{name}`"));
                 }
@@ -3391,6 +3545,7 @@ impl<'a> Ctx<'a> {
                     words.len() != tokens.len() || held_at.contains(&(program_at + 1 + j));
                 if dynamic || INTEGER_SPECIALS.contains(&name) {
                     integer_unproven = true;
+                    self.name_fragment(&prog);
                     self.integer_stop.get_or_insert_with(|| {
                         if dynamic {
                             format!("the command `{prog}` setting a name from an expansion")

