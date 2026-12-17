@@ -136,3 +136,17 @@ Each job starts from an empty workspace: a job-started hook (`ci/runner/job-star
 A cache is only speed. If one goes bad or the disk fills, remove the volume (`docker volume rm`) and the next job rebuilds it. Watch the disk with the `status` command.
 
 Eight runners keep eight target volumes on one 100 GB disk, and a debug build with full debug info grew each one past 30 GB (the first four-runner run failed with "No space left on device"). Two things keep that in check. The runner container sets `CARGO_PROFILE_DEV_DEBUG=0`, which `scripts/rust-test.sh` passes on to cargo, so the target folders hold no debug info. And the job-started hook removes this runner's own idle build volumes whenever less than 25 GB of the disk is free (`ANTHOLOGY_RUNNER_MIN_FREE_GB`): the two named by the checksum of the runner's own workspace path (`anthology-rust-target-<n>` and `anthology-shims-target-<n>`, as `scripts/rust-test.sh` and `ci/jobs/shims-distros.sh` name them). It never removes another runner's volume, which has no container on it between two docker runs of a job that is still live, nor the atl volumes that every runner shares. A removed build folder only costs its next job a rebuild; the registry, toolchain and sccache volumes are never removed.
+
+## CI runner tool preflight
+
+A project can list the tools a CI run needs in its own `.claude/anthology.json`, under `ci_tools`:
+
+```json
+{
+  "ci_tools": ["<tool-one>", "<tool-two>"]
+}
+```
+
+`anthology doctor --ci-runners` reads that list from the git root of the working folder and looks up each name on `PATH`. It reports the tools that are missing and exits 1 when any is absent or a name is not a plain tool name. It never runs the tools, never installs them, and never names a tool of its own: the list belongs to the project, so a repository that needs a different tool adds it there without a change to Anthology. With no list, an empty list or an unreadable file, the check is `n/a` and the exit code is 0. With `--json` the report has one `ci_runners` check.
+
+This is separate from the dedicated runners above. It is a local preflight you can run before pushing, or as an early CI step, so a build fails with the names of the tools to install instead of a tool-not-found error deep in a job. The full list of doctor checks and the meaning of each result are in [Doctor](doctor.md#ci-runner-tool-preflight).

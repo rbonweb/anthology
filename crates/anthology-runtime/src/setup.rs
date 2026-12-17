@@ -1343,6 +1343,239 @@ fn repo_reverts_value(reverts: &[RepoRevert]) -> Value {
     )
 }
 
+// --- command preflight and bounded approval cache --------------------------------------------
+
+/// The state.json key holding the bounded approval cache the preflight keeps.
+pub const PREFLIGHT_CACHE_KEY: &str = "perm_approval_cache";
+/// Most command shapes the cache keeps. Once full, the oldest entry is dropped so the file stays
+/// small; a later identical shape starts a fresh entry.
+pub const PREFLIGHT_CACHE_CAP: usize = 64;
+/// Delete verbs the classifier recognizes. These are shell vocabulary, not a project's tools: a
+/// delete is the one shape where a broad allow rule is unsafe, so the preflight offers a narrow
+/// rule naming only the literal paths instead.
+pub const DELETE_VERBS: [&str; 3] = ["rm", "rmdir", "unlink"];
+/// Path fragments and flags whose presence marks a line as likely to meet a built-in Claude Code
+/// deny. They are generic safety markers, not names of a project's CI tools. A shape that carries
+/// one of these is never cached and never offered a shim.
+pub const DENIAL_MARKERS: [&str; 8] = [
+    ".ssh/", ".aws/", ".gnupg/", "/etc/shadow", "id_rsa", ".env", "--force", "| sh",
+];
+
+/// What the preflight makes of a command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPreflight {
+    /// `"delete"`, `"denial"` or `"other"`: the class of the line.
+    pub kind: &'static str,
+    /// A stable key for this shape (the first 16 hex digits of its sha256).
+    pub shape: String,
+    /// The narrow, literal-path permission rule for a delete; `None` for every other class.
+    pub shim: Option<String>,
+    /// The reason shown in the result.
+    pub detail: String,
+    /// Whether this shape may be put in the approval cache. Denials and deletes with a
+    /// non-literal target are never cached.
+    pub cacheable: bool,
+}
+
+/// Characters that make a path non-literal: a glob, a variable, a command substitution, a tilde,
+/// a brace or a backslash. A shim is only offered for paths built from plain text.
+fn non_literal(ch: char) -> bool {
+    matches!(ch, '*' | '?' | '$' | '`' | '~' | '{' | '}' | '[' | ']' | '\\')
+}
+
+/// Normalizes a command line to a stable shape: leading and repeated whitespace collapse, but the
+/// words and their order are kept. The shape is hashed so the cache never stores the raw line.
+fn shape_key(line: &str) -> String {
+    let normalized: Vec<&str> = line.split_whitespace().collect();
+    let digest = sha256(&normalized.join(" "));
+    digest[..16].to_string()
+}
+
+/// Whether a token is a literal path a shim may name. Options (including combined short flags)
+/// are skipped, `--` ends option parsing, and anything with a wildcard, variable or substitution
+/// is refused.
+fn literal_path(token: &str) -> bool {
+    !token.is_empty() && !token.starts_with('-') && !token.chars().any(non_literal)
+}
+
+/// [`classify_command`] for a line already split into words. The first word may be a path to a
+/// delete program; only its file name is compared.
+fn classify_words(words: &[&str]) -> CommandPreflight {
+    let shape = shape_key(&words.join(" "));
+    let line = words.join(" ");
+    let lower = pystr::lower(&line);
+    let marker = DENIAL_MARKERS.iter().find(|m| lower.contains(**m));
+    let verb = words
+        .first()
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .unwrap_or_default();
+    let is_delete = DELETE_VERBS.contains(&verb);
+    if let Some(m) = marker {
+        return CommandPreflight {
+            kind: "denial",
+            shape,
+            shim: None,
+            detail: format!(
+                "this line matches a built-in Claude Code deny marker ({m}); it is never \
+                 approved by the preflight and never cached"
+            ),
+            cacheable: false,
+        };
+    }
+    if is_delete {
+        let operands: Vec<&str> = words
+            .iter()
+            .skip(1)
+            .scan(false, |ended, w| {
+                if *ended {
+                    Some(Some(*w))
+                } else if *w == "--" {
+                    *ended = true;
+                    Some(None)
+                } else if w.starts_with('-') {
+                    Some(None)
+                } else {
+                    Some(Some(*w))
+                }
+            })
+            .flatten()
+            .collect();
+        if operands.is_empty() {
+            return CommandPreflight {
+                kind: "denial",
+                shape,
+                shim: None,
+                detail: "a delete with no literal target is likely to be denied; nothing is \
+                         offered or cached"
+                    .into(),
+                cacheable: false,
+            };
+        }
+        if operands.iter().all(|p| literal_path(p)) {
+            let shim = format!("Bash({verb} -- {})", operands.join(" "));
+            return CommandPreflight {
+                kind: "delete",
+                shape,
+                shim: Some(shim.clone()),
+                detail: format!(
+                    "a delete of literal paths only; a narrow rule ({shim}) is offered instead of \
+                     a broad permission"
+                ),
+                cacheable: true,
+            };
+        }
+        return CommandPreflight {
+            kind: "denial",
+            shape,
+            shim: None,
+            detail: "a delete with a glob, variable or substitution is likely to be denied; no \
+                     narrow rule can be built from it and it is never cached"
+                .into(),
+            cacheable: false,
+        };
+    }
+    CommandPreflight {
+        kind: "other",
+        shape,
+        shim: None,
+        detail: "no approval decision: the line is not a delete and matches no deny marker"
+            .into(),
+        cacheable: false,
+    }
+}
+
+/// [`classify_command`] for one command line. The classifier is pure and reads nothing: it sees
+/// only the shape of the line, never the machine or the repo.
+pub fn classify_command(line: &str) -> CommandPreflight {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    classify_words(&words)
+}
+
+/// The bounded approval cache in state.json. A missing, unreadable or oddly shaped cache is empty;
+/// the next approval rewrites it.
+pub fn approval_cache(env: &Env) -> Map {
+    let st = state::read(env);
+    let Some(Value::Object(cache)) = st.get(PREFLIGHT_CACHE_KEY) else {
+        return Map::new();
+    };
+    cache.clone()
+}
+
+/// Whether a shape is already in the cache: the approval was recorded once and need not be asked
+/// again in bypass or auto mode. The count is kept so a repeated approval does not grow a single
+/// entry without bound.
+pub fn is_cached(env: &Env, shape: &str) -> bool {
+    approval_cache(env).contains_key(shape)
+}
+
+/// Adds a shape to the cache with [`PREFLIGHT_CACHE_CAP`] as its hard limit. The entries map to
+/// the number of times the approval was confirmed; the oldest entry is dropped when the cache is
+/// full. Returns the new cache.
+pub fn record_shape(env: &Env, shape: &str) -> Map {
+    let mut cache = approval_cache(env);
+    let count = cache
+        .get(shape)
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    cache.insert(shape.into(), Value::Int(json::Int::Small(count.min(127))));
+    while cache.len() > PREFLIGHT_CACHE_CAP {
+        let oldest = cache.iter().next().map(|(k, _)| k.to_string());
+        if let Some(first) = oldest {
+            cache.remove(&first);
+        }
+    }
+    cache
+}
+
+/// The preflight's answer for one command line: its class, whether an approval is already cached,
+/// and the narrow rule offered for a delete. With `record`, a cacheable shape is written to
+/// state.json, bounded by [`PREFLIGHT_CACHE_CAP`]. Nothing is ever cached for a denial.
+pub fn preflight(
+    env: &Env,
+    deps: &SetupDeps<'_>,
+    line: &str,
+    mode: &str,
+    record: bool,
+) -> Result<Value, PyExc> {
+    let result = classify_command(line);
+    let cached = is_cached(env, &result.shape);
+    if record && result.cacheable {
+        let cache = record_shape(env, &result.shape);
+        (deps.state_write)(env, vec![(PREFLIGHT_CACHE_KEY.into(), Value::Object(cache))])?;
+    }
+    // A cached approval answers only in the modes where the engine would otherwise ask again.
+    let approved = cached && matches!(mode, "bypass" | "auto");
+    Ok(obj(vec![
+        ("kind", s(result.kind)),
+        ("shape", s(&result.shape)),
+        ("cached", Value::Bool(cached)),
+        ("approved", Value::Bool(approved)),
+        ("shim", opt_str(result.shim)),
+        ("detail", s(&result.detail)),
+    ]))
+}
+
+/// The one-step approval for an unapproved repo: the generic approval mechanism, with the repo
+/// at `cwd` resolved by setup's own seam. Nothing about memory notes is implemented here.
+pub fn approve_repo(cwd: Option<&Path>, env: &Env, deps: &SetupDeps<'_>) -> Result<Value, PyExc> {
+    let cwd = effective_cwd(cwd).map_err(PyExc::ValueError)?;
+    let Some((root, _)) = repo_info(&cwd, env, deps) else {
+        return Ok(obj(vec![
+            ("ok", Value::Bool(false)),
+            ("error", s("not a git repo; there is nothing to approve")),
+        ]));
+    };
+    match (deps.memory.approve)(&root, env) {
+        Ok(key) => Ok(obj(vec![
+            ("ok", Value::Bool(true)),
+            ("root", s(&pstr(&root))),
+            ("approved_key", s(&key)),
+        ])),
+        Err(e) => Err(e),
+    }
+}
+
 // --- commands -------------------------------------------------------------------------------
 
 /// The result for an exception that reached the top: what `main` prints.
@@ -1396,16 +1629,31 @@ fn try_preview(
             fields.extend(repos_below_fields(&cwd));
             obj(fields)
         }
-        Some((root, key)) => obj(vec![
-            ("root", s(&pstr(root))),
-            ("key", s(key)),
-            (
-                "approved",
-                Value::Bool(memory_approve::is_approved(key, env)),
-            ),
-            ("union_attrs", union_attrs_preview(root)),
-            ("auto_memory", repo_settings_preview(root, env)),
-        ]),
+        Some((root, key)) => {
+            let approved = memory_approve::is_approved(key, env);
+            let mut fields = vec![
+                ("root", s(&pstr(root))),
+                ("key", s(key)),
+                ("approved", Value::Bool(approved)),
+                ("union_attrs", union_attrs_preview(root)),
+                ("auto_memory", repo_settings_preview(root, env)),
+            ];
+            // The one-step path from a setup (or doctor) message to the generic approval
+            // mechanism. Shown only while the repo is unapproved.
+            if !approved {
+                let root_arg = pstr(root);
+                let cwd_arg = cwd
+                    .as_os_str()
+                    .to_str()
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(root_arg.as_str());
+                fields.push((
+                    "approval_command",
+                    s(&format!("anthology setup approve --cwd {cwd_arg}")),
+                ));
+            }
+            obj(fields)
+        }
     };
     let rules_preview = info.as_ref().map(|(root, _)| project_rules_preview(root));
     let legacy = info
@@ -2423,15 +2671,44 @@ fn parser() -> Spec {
                 .store_true()
                 .help("write nothing; show what remove would change"),
         );
+    let preflight = common(Spec::command())
+        .arg(
+            Arg::option(&["--line"])
+                .required()
+                .metavar("LINE")
+                .help("the command line to classify"),
+        )
+        .arg(
+            Arg::option(&["--mode"])
+                .choices(&["default", "auto", "bypass"])
+                .default(argparse::Value::Str("default".into()))
+                .help("the permission mode the line will run in"),
+        )
+        .arg(
+            Arg::option(&["--record"])
+                .store_true()
+                .help("record a cacheable approval in state.json (bounded)"),
+        );
+    let approve = common(Spec::command());
     Spec::new("anthology setup")
-        .description("/anthology:setup: preview, apply and remove")
+        .description("/anthology:setup: preview, apply, remove, preflight and approve")
         .subcommands(
             Subcommands::new()
                 .dest("command")
                 .required()
                 .parser("preview", None, common(Spec::command()))
                 .parser("apply", None, apply)
-                .parser("remove", None, remove),
+                .parser("remove", None, remove)
+                .parser(
+                    "preflight",
+                    Some("classify a command and consult the bounded approval cache"),
+                    preflight,
+                )
+                .parser(
+                    "approve",
+                    Some("approve the current repo for Anthology memory in one step"),
+                    approve,
+                ),
         )
 }
 
@@ -2516,6 +2793,18 @@ pub fn main(argv: &[String], env: &Env, deps: &SetupDeps) -> (i32, String, Strin
             }
             applied
         }
+        Some("preflight") => preflight(
+            env,
+            deps,
+            &parsed
+                .str("line")
+                .map(str::to_string)
+                .unwrap_or_default(),
+            parsed.str("mode").unwrap_or("default"),
+            parsed.flag("record"),
+        )
+        .unwrap_or_else(|e| refused(&raised(e))),
+        Some("approve") => approve_repo(cwd.as_deref(), env, deps).unwrap_or_else(|e| refused(&raised(e))),
         _ => remove(
             &root,
             cwd.as_deref(),
