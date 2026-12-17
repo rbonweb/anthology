@@ -20,6 +20,7 @@ pub mod setup;
 pub mod skills;
 pub mod slop;
 pub mod switch;
+pub mod tasks;
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -80,6 +81,9 @@ commands:
   check-repo [--json] [--opened] [--no-tools] [--all] [--rev REV] [--into DIR] PATH|URL
   helper run|connections|setup|report …
   inbox add|list|answer|close|seen|hook
+  tasks [--json] [--cwd DIR]
+  stop-all [--task ID] [--cwd DIR]
+  watch --timeout DUR -- COMMAND [ARGS...]
   --version
 ";
 
@@ -122,6 +126,7 @@ pub fn dispatch(args: &[OsString], stdin: &mut dyn Read) -> Output {
         Some("slop") => slop::run(rest, stdin),
         Some("privacy") => privacy::run(rest, stdin),
         Some("check-repo") => check_repo::run(rest, stdin),
+        Some("tasks") | Some("stop-all") | Some("watch") => tasks::run(args, stdin),
         _ => Output::usage(&format!("unknown command: {}", first.to_string_lossy())),
     }
 }
