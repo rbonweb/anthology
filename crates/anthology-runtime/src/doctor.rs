@@ -1370,10 +1370,10 @@ fn installed_wrapper_versions(env: &Env) -> Vec<String> {
                 continue;
             }
             let wrapper = entry.path().join("anthology");
-            if fs::metadata(&wrapper).is_ok_and(|m| m.is_file() && m.len() > 0) {
-                if let Some(name) = entry.file_name().to_str() {
-                    versions.push(name.to_string());
-                }
+            if fs::metadata(&wrapper).is_ok_and(|m| m.is_file() && m.len() > 0)
+                && let Some(name) = entry.file_name().to_str()
+            {
+                versions.push(name.to_string());
             }
         }
     }
@@ -1476,7 +1476,7 @@ fn check_guardrails_version(
 pub fn approve_repo(env: &Env, cwd: &Path) -> Result<String, PyExc> {
     let top = compat::repo_top(cwd).ok_or_else(|| {
         PyExc::Other(
-            "NotARepo".into(),
+            "NotARepo",
             "the working folder is not in a git repo".into(),
         )
     })?;
