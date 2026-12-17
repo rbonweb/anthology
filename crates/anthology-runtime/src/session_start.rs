@@ -210,7 +210,7 @@ pub const DEADLINE: f64 = 50.0;
 /// The atl check is skipped when less than this is left of [`DEADLINE`].
 pub const ATL_MIN_REMAINING: f64 = 40.0;
 /// Code points of `additionalContext`.
-pub const CONTEXT_BUDGET: usize = 9000;
+pub const CONTEXT_BUDGET: usize = 11000;
 /// Code points of `systemMessage`.
 pub const MESSAGE_CAP: usize = 2000;
 /// `BOOTSTRAP_BUDGET` (GC-7): seconds per download.

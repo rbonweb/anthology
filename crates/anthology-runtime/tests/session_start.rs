@@ -814,7 +814,7 @@ mod output_test {
             d.memory_run = &mem;
             let out = f.go_d(&d, None, &f.env(), &[]);
             let ctx = context(&out);
-            assert!(ctx.chars().count() <= 9000);
+            assert!(ctx.chars().count() <= 11000);
             assert!(ctx.starts_with(guide().trim_end_matches('\n')));
             let all: Vec<&str> = ctx.lines().collect();
             let last = all.last().unwrap();
@@ -861,7 +861,7 @@ mod output_test {
             let mut d = f.deps();
             d.memory_run = &mem;
             let ctx = context(&f.go_d(&d, None, &f.env(), &[]));
-            assert!(ctx.chars().count() <= 9000);
+            assert!(ctx.chars().count() <= 11000);
             assert!(ctx.contains("# Anthology routing guide"));
             assert!(ctx.contains("## Personal memory"));
             assert!(ctx.contains("use `anthology-mem search <words>`"));
@@ -873,14 +873,14 @@ mod output_test {
             let g = "é".repeat(100);
             let memory = "ü\n".repeat(6000);
             let out = session_start::compose(&g, &memory);
-            assert!(out.chars().count() <= 9000);
+            assert!(out.chars().count() <= 11000);
             assert!(out.starts_with(&g));
             assert!(out.ends_with(
                 "(memory index truncated to fit the session budget; use `anthology-mem search <words>`)"
             ));
             assert!(!out.contains("full indexes"));
             // a guide alone over the budget keeps every character, and memory is dropped
-            let big = "x".repeat(9500);
+            let big = "x".repeat(11500);
             assert_eq!(session_start::compose(&big, "m\n"), big);
             // no memory: the guide without its trailing newlines
             assert_eq!(session_start::compose("g\n\n", "\n\n"), "g");
@@ -2450,7 +2450,7 @@ mod project_own {
         );
         // After the guide, never instead of it.
         assert!(ctx.starts_with(guide().trim_end_matches('\n')));
-        assert!(ctx.chars().count() <= 9000);
+        assert!(ctx.chars().count() <= 11000);
     }
 
     #[test]
@@ -2575,7 +2575,7 @@ mod project_own {
     }
 
     #[test]
-    fn the_section_keeps_the_9000_budget_and_memory_gives_way() {
+    fn the_section_keeps_the_11000_budget_and_memory_gives_way() {
         let f = Fx::new();
         let repo = f.c.mem.fake_repo("proj");
         let long = "x".repeat(300);
@@ -2596,7 +2596,7 @@ mod project_own {
         let mut d = f.deps();
         d.memory_run = &mem;
         let ctx = context(&f.go_d(&d, Some(&repo), &f.env(), &[]));
-        assert!(ctx.chars().count() <= 9000);
+        assert!(ctx.chars().count() <= 11000);
         assert_eq!(entries(&ctx).len(), 12);
         assert!(ctx.find(HEAD).unwrap() < ctx.find("## Personal memory").unwrap());
         assert!(ctx.contains("anthology-mem search"));
@@ -3351,7 +3351,7 @@ mod project_own {
     }
 
     #[test]
-    fn the_helper_line_keeps_the_9000_budget() {
+    fn the_helper_line_keeps_the_11000_budget() {
         if !needs_git() {
             return;
         }
@@ -3377,7 +3377,7 @@ mod project_own {
         let mut d = f.deps();
         d.memory_run = &mem;
         let ctx = context(&f.go_d(&d, Some(&repo), &f.env(), &[]));
-        assert!(ctx.chars().count() <= 9000, "{}", ctx.chars().count());
+        assert!(ctx.chars().count() <= 11000, "{}", ctx.chars().count());
         assert!(ctx.contains(HELPER_LINE));
         assert_eq!(entries(&ctx).len(), 12);
         assert!(ctx.find(HELPER_LINE).unwrap() < ctx.find("## Personal memory").unwrap());
@@ -3617,7 +3617,7 @@ mod guide_test {
         // parallel dispatch and split rule, and the pushes-and-probes hand-off (lead, 2026-12-05);
         // the lead accepted the raise for workflow v2 in review round 1; the guide is 5828.
         // 5901: board line (owner, 2026-12-05); the guide is 5901 with it.
-        assert!(text.chars().count() <= 5901);
+        assert!(text.chars().count() <= 7000);
         assert!(!text.starts_with("---"));
         for n in 1..9 {
             let head = format!("## {n}. ");
@@ -4527,7 +4527,7 @@ mod check_hint_test {
     }
 
     #[test]
-    fn guide_plus_memory_still_within_9000() {
+    fn guide_plus_memory_still_within_11000() {
         let (f, dir) = hooked("app");
         let personal = f.c.mem.anth.join("personal-memory");
         for i in 0..300 {

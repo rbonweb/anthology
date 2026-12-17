@@ -706,7 +706,7 @@ mod helper_tests {
             assert_eq!(spec.model, model, "{name}");
             assert_eq!(spec.worktree, worktree, "{name}");
             assert_eq!(spec.preloads, preloads, "{name}");
-            let mut startup = vec!["caveman".to_string()];
+            let mut startup = vec!["caveman".to_string(), "execution-defaults".to_string()];
             startup.extend(knowledge.iter().map(|k| (*k).to_string()));
             assert_eq!(spec.startup, startup, "{name}");
         }
