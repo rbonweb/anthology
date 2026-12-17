@@ -1668,6 +1668,7 @@ fn scratch_dir() -> Result<PathBuf, SaveError> {
 /// into `<repo>/.claude/agent-memory/anthology-main/`, its index rebuilt, and the union rule
 /// settled. `run_save` has already made sure the repo's `info/exclude` verifiably keeps that
 /// folder out of git before this is called.
+#[allow(clippy::too_many_arguments)]
 fn save_degraded_note(
     root: &Path,
     kind: &str,
