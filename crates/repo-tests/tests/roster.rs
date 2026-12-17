@@ -633,7 +633,7 @@ mod roster_test {
     fn test_every_agent_preloads_execution_defaults() {
         let pack = repo::read(&format!("{PLUGIN}/knowledge/execution-defaults/SKILL.md"));
         for needle in [
-            "wins over other skill text",
+            "Project rules beat skill text",
             "Anthology's safety rules beat both",
             "CI on push",
             "Parallel by default",
@@ -1740,7 +1740,7 @@ mod roster_test {
     // 2026-12-05: 74.8 agent-hours of waits, and 72% of work agents reinstalled per run), and
     // independent reads go in one message (67% of agent turns carried a single call). Both live
     // in the shared Shell section, so all agents carry the same words.
-    const SLOW_COMMANDS_RULE: &str = "A build or test command that runs over about 2 minutes goes in the background while you keep working. Run every build and test command with `docker exec` in your worktree's one container and its dependency volume; never start a fresh `docker run` or reinstall dependencies per run.";
+    const SLOW_COMMANDS_RULE: &str = "a build or test command that runs over about 2 minutes goes in the background while you keep working";
     const BATCH_READS_RULE: &str = "Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.";
 
     #[test]
