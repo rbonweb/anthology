@@ -1,23 +1,26 @@
 ---
 name: test-driven-development
-description: Use when implementing any feature or bugfix, before writing implementation code
+description: Use for a reproducible regression once the feature exists — write the failing test that reproduces it before the fix; for a new feature, build first and test the finished tree
 ---
 
 # Test-Driven Development (TDD)
 
 ## Overview
 
-Write the test first. Watch it fail. Write minimal code to pass.
+For a reproducible regression, write the test that reproduces it first. Watch it fail. Write the fix. For a new feature, build the feature first, then test the finished tree.
 
-**Core principle:** If you didn't watch the test fail, you don't know if it tests the right thing.
+**Core principle:** For a regression, if you didn't watch the test fail, you don't know if it reproduces the bug. New features are built first and verified on the finished tree.
 
 **Violating the letter of the rules is violating the spirit of the rules.**
 
 ## When to Use
 
-**Always:**
+**Use for reproducible regressions:**
+- Bug fixes, once the bug is reproduced
+- A past failure you can replay
+
+**Build first, then test the finished tree:**
 - New features
-- Bug fixes
 - Refactoring
 - Behavior changes
 
@@ -28,13 +31,17 @@ Write the test first. Watch it fail. Write minimal code to pass.
 
 Thinking "skip TDD just this once"? Stop. That's rationalization.
 
-## The Iron Law
+## The Iron Law (regressions only)
 
 ```
-NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST
+NO FIX WITHOUT A FAILING TEST THAT REPRODUCES THE BUG FIRST
 ```
 
-Write code before the test? Delete it. Start over.
+This applies once the feature exists and the bug is reproducible. For a new
+feature there is no bug to reproduce: build it first, then test the finished
+tree in one covering pass.
+
+Wrote the fix before the reproducing test? For a regression, delete it. Start over.
 
 **No exceptions:**
 - Don't keep it as "reference"
@@ -42,7 +49,7 @@ Write code before the test? Delete it. Start over.
 - Don't look at it
 - Delete means delete
 
-Implement fresh from tests. Period.
+Implement fresh from the reproduction. Period.
 
 ## Red-Green-Refactor
 
@@ -293,7 +300,7 @@ Extract validation for multiple fields if needed.
 
 ## Verification Checklist
 
-Before marking work complete:
+Before marking a regression fix complete:
 
 - [ ] Every new function/method has a test
 - [ ] Watched each test fail before implementing
@@ -324,8 +331,8 @@ Never fix bugs without a test.
 ## Final Rule
 
 ```
-Production code → test exists and failed first
-Otherwise → not TDD
+Regression fix → reproducing test exists and failed first
+New feature → built first, finished tree verified in one covering pass
 ```
 
 No exceptions without your human partner's permission.

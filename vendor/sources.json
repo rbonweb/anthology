@@ -17,6 +17,9 @@
         },
         {
           "patch": "vendor/patches/superpowers.patch"
+        },
+        {
+          "patch": "vendor/patches/superpowers-execution-defaults.patch"
         }
       ],
       "plugin_version": "0.2.5",
