@@ -10,6 +10,14 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.15] - 2026-12-17
+
+- Fix: every Anthology agent now preloads one global execution-defaults pack: implement the full feature first, then one final verification pass; CI on push is the verifier, with no CI polling; launch all independent work in one parallel block, no waves; "proceed" means decide with a recorded ruling and execute without re-asking; work at machine speed, with event-driven waits rather than sleep loops. A multi-hour build may keep the one scheduled `[anthology:quiet-check]` check. Repository-specific preferences stay in that repository's memory or rules, never hard-coded in Anthology core.
+- Fix: the delegation and afterwork mods no longer cap edits per turn or suppress reminders on a 20-minute/3-fire timer, and a delegated agent that produced files or text without `SubagentHandback` is now reported instead of silently discarded. Ops work defaults to `git -C <path>` instead of asking for `EnterWorktree`.
+- Add: `anthology tasks`, `anthology stop-all` and `anthology watch --timeout <dur> -- <command>` give a generalized, session-scoped way to see, stop and wait for background work; the watcher has exit status 8 on timeout and no polling loop.
+- Fix: `anthology-mem save --repo` in an unapproved repo now degrades to an agent note instead of exiting 1, still keeps repo notes out of git, warns once per repo, and nudges `--replace` for long log-style notes. `doctor` and `setup` now flag unapproved repos, guardrails/wrapper version drift and a project's generic CI tool list; setup preflights commands likely to hit built-in permission denials.
+- Fix: the slop gate hard-blocks user-facing prose only; internal plans and scratch docs are exempt through generic path rules and the existing `slop-ignore` markers. Vendored superpowers skills now carry narrow carve-outs: TDD applies to reproducible regressions, new features are checked on the finished tree, and one verification pass replaces per-step proof.
+
 ### [0.6.14] - 2026-12-16
 
 - Change: the hook library quotes its `timeout` fetch word so it passes ShellCheck 0.12 without warnings. Hook behavior is unchanged.
