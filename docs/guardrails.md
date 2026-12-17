@@ -101,3 +101,14 @@ What it does not read: a message file that the same command creates, text a shel
 All real-browser work goes through BrowserOS Neo, over its MCP tools (`mcp__browseros-neo__*`): signed-in work, forms, dashboards, local dev-server checks, UI review. Agents share the browser and each uses its own tab. You install BrowserOS Neo; agents never do. If it is unavailable, the agent stops and asks.
 
 Nothing we ship launches Chrome. Browser test suites that a project already has (for example Playwright tests) still run, but only inside Docker.
+
+## The slop gate
+
+A `PreToolUse` hook (`hooks/slop-gate.sh`) refuses a Write, Edit or MultiEdit that adds a known AI-writing or AI-design tell to a checked file: Markdown, HTML, JSX or CSS. The refusal names each line and phrase and shows how to keep wording a person asked for:
+
+- a `slop-ignore-start` / `slop-ignore-end` region around a quoted specimen, for example `<!-- slop-ignore-start --> Acme Delve <!-- slop-ignore-end -->` in Markdown or HTML;
+- a `slop-ok` line waiver that names a rule and gives a reason, for example `<!-- slop-ok: text.ai-vocab the product is named Delve -->`.
+
+JSX uses `{/* slop-ignore-start */}` and `{/* slop-ok: ... */}`; CSS uses `/* slop-ignore-start */` and `/* slop-ok: ... */`. Each waiver is reported to the lead after the work.
+
+The hard block covers prose that ships to a user: marketing pages, blog posts, user docs and design deliverables. Internal plans, scratch files under temp folders and technical planning docs are not hard-blocked. The gate decides from generic path and file-name conventions, such as a `plans/` or `tmp/` folder or a `PLAN.md` file, never from a project name. The rules still find the same wording in those files; their path only lifts the refusal. Set `ANTHOLOGY_SLOP_GATE=0` to turn the gate off, or run `anthology slop check` over a tree.
