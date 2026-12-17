@@ -22,7 +22,7 @@
           "patch": "vendor/patches/superpowers-execution-defaults.patch"
         }
       ],
-      "plugin_version": "0.2.5",
+      "plugin_version": "0.2.6",
       "upstream_version": "7.0.2"
     },
     {

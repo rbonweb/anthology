@@ -189,7 +189,8 @@ pub fn decide_with_vars(
         }
         let null = Value::Null;
         let tool_input = map.get("tool_input").unwrap_or(&null);
-        let (verdict, cause, stop, fragment) = check_named(tool_name, tool_input, home, limits, vars);
+        let (verdict, cause, stop, fragment) =
+            check_named(tool_name, tool_input, home, limits, vars);
         let command = tool_input
             .as_object()
             .and_then(|o| o.get("command"))
@@ -855,12 +856,18 @@ mod tests {
                 QUOTED_SCRIPT_HINT
             );
         }
-        assert_eq!(hints_for(Some(quoted), None, None, None), QUOTED_SCRIPT_HINT);
+        assert_eq!(
+            hints_for(Some(quoted), None, None, None),
+            QUOTED_SCRIPT_HINT
+        );
         assert_eq!(
             hints_for(Some(quoted), Some(Opaque::DynamicCommandWord), None, None),
             format!("{QUOTED_SCRIPT_HINT}{PROGRAM_HINT}")
         );
-        assert_eq!(hints_for(None, Some(Opaque::Source), None, None), SOURCE_HINT);
+        assert_eq!(
+            hints_for(None, Some(Opaque::Source), None, None),
+            SOURCE_HINT
+        );
         assert_eq!(
             hints_for(None, Some(Opaque::StdinShellUnreadable), None, None),
             STDIN_SHELL_HINT

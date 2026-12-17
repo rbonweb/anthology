@@ -1358,7 +1358,14 @@ pub const DELETE_VERBS: [&str; 3] = ["rm", "rmdir", "unlink"];
 /// deny. They are generic safety markers, not names of a project's CI tools. A shape that carries
 /// one of these is never cached and never offered a shim.
 pub const DENIAL_MARKERS: [&str; 8] = [
-    ".ssh/", ".aws/", ".gnupg/", "/etc/shadow", "id_rsa", ".env", "--force", "| sh",
+    ".ssh/",
+    ".aws/",
+    ".gnupg/",
+    "/etc/shadow",
+    "id_rsa",
+    ".env",
+    "--force",
+    "| sh",
 ];
 
 /// What the preflight makes of a command line.
@@ -1380,7 +1387,10 @@ pub struct CommandPreflight {
 /// Characters that make a path non-literal: a glob, a variable, a command substitution, a tilde,
 /// a brace or a backslash. A shim is only offered for paths built from plain text.
 fn non_literal(ch: char) -> bool {
-    matches!(ch, '*' | '?' | '$' | '`' | '~' | '{' | '}' | '[' | ']' | '\\')
+    matches!(
+        ch,
+        '*' | '?' | '$' | '`' | '~' | '{' | '}' | '[' | ']' | '\\'
+    )
 }
 
 /// Normalizes a command line to a stable shape: leading and repeated whitespace collapse, but the
@@ -1478,8 +1488,7 @@ fn classify_words(words: &[&str]) -> CommandPreflight {
         kind: "other",
         shape,
         shim: None,
-        detail: "no approval decision: the line is not a delete and matches no deny marker"
-            .into(),
+        detail: "no approval decision: the line is not a delete and matches no deny marker".into(),
         cacheable: false,
     }
 }
@@ -1542,7 +1551,10 @@ pub fn preflight(
     let cached = is_cached(env, &result.shape);
     if record && result.cacheable {
         let cache = record_shape(env, &result.shape);
-        (deps.state_write)(env, vec![(PREFLIGHT_CACHE_KEY.into(), Value::Object(cache))])?;
+        (deps.state_write)(
+            env,
+            vec![(PREFLIGHT_CACHE_KEY.into(), Value::Object(cache))],
+        )?;
     }
     // A cached approval answers only in the modes where the engine would otherwise ask again.
     let approved = cached && matches!(mode, "bypass" | "auto");
@@ -2796,15 +2808,14 @@ pub fn main(argv: &[String], env: &Env, deps: &SetupDeps) -> (i32, String, Strin
         Some("preflight") => preflight(
             env,
             deps,
-            &parsed
-                .str("line")
-                .map(str::to_string)
-                .unwrap_or_default(),
+            &parsed.str("line").map(str::to_string).unwrap_or_default(),
             parsed.str("mode").unwrap_or("default"),
             parsed.flag("record"),
         )
         .unwrap_or_else(|e| refused(&raised(e))),
-        Some("approve") => approve_repo(cwd.as_deref(), env, deps).unwrap_or_else(|e| refused(&raised(e))),
+        Some("approve") => {
+            approve_repo(cwd.as_deref(), env, deps).unwrap_or_else(|e| refused(&raised(e)))
+        }
         _ => remove(
             &root,
             cwd.as_deref(),

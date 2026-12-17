@@ -1,0 +1,1 @@
+- Change: vendored skills now follow the global execution defaults: TDD applies to reproducible regressions, new features are checked on the finished tree, one verification pass replaces per-step proof, plans proceed with recorded defaults, and owner questions are asked only for requirements.

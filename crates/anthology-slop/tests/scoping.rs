@@ -33,11 +33,16 @@ fn a_user_facing_marketing_page_still_blocks() {
     let root = Path::new(ROOT);
     let page = root.join("site/pricing.html");
     assert!(!paths::exempt(&page, Some(root), None));
-    assert!(would_block(root, &page, TELL_HTML), "marketing copy was not blocked");
+    assert!(
+        would_block(root, &page, TELL_HTML),
+        "marketing copy was not blocked"
+    );
     // scoping changes the decision, not the rule: the tell is still a finding
-    assert!(check_all(Kind::Html, TELL_HTML).iter().any(|f| {
-        f.rule == "text.ai-vocab" && f.waiver.is_none()
-    }));
+    assert!(
+        check_all(Kind::Html, TELL_HTML)
+            .iter()
+            .any(|f| { f.rule == "text.ai-vocab" && f.waiver.is_none() })
+    );
 }
 
 #[test]
@@ -73,9 +78,11 @@ fn an_internal_plan_is_not_hard_blocked() {
         assert!(!would_block(root, &plan, TELL_MARKDOWN), "{rel}");
     }
     // the same prose is still a tell in the rule engine; the path alone lifts the hard block
-    assert!(check_all(Kind::Markdown, TELL_MARKDOWN)
-        .iter()
-        .any(|f| f.rule == "text.ai-vocab" && f.waiver.is_none()));
+    assert!(
+        check_all(Kind::Markdown, TELL_MARKDOWN)
+            .iter()
+            .any(|f| f.rule == "text.ai-vocab" && f.waiver.is_none())
+    );
 }
 
 #[test]
@@ -88,7 +95,11 @@ fn a_scratch_file_under_a_temp_folder_is_not_hard_blocked() {
     }
     // a temp folder outside any repo counts too
     let outside = Path::new("/tmp/job/scratch.md");
-    assert!(!would_block(outside.parent().unwrap(), outside, TELL_MARKDOWN));
+    assert!(!would_block(
+        outside.parent().unwrap(),
+        outside,
+        TELL_MARKDOWN
+    ));
 }
 
 #[test]

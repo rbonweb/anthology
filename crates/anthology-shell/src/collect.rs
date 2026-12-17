@@ -626,8 +626,8 @@ pub(crate) struct Stop {
 /// unsafe `sed` script keeps the command too complex. No shell semantics are broadened for commands in
 /// general: this only lets `data_words_blocker` treat one fully literal pipeline as data.
 const SAFE_FILTERS: &[&str] = &[
-    "grep", "egrep", "fgrep", "rg", "sed", "head", "tail", "cut", "sort", "uniq", "wc", "tr", "cat",
-    "ls",
+    "grep", "egrep", "fgrep", "rg", "sed", "head", "tail", "cut", "sort", "uniq", "wc", "tr",
+    "cat", "ls",
 ];
 
 /// The allowlist gate itself. See [`SAFE_FILTERS`] for the rules; `entries` and `alternates` are every

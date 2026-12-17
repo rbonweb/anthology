@@ -2347,7 +2347,14 @@ mod perms_doctor_additions {
             .collect();
         write(
             &config,
-            &format!("{{\"{CI_TOOLS_KEY}\": [{}]}}", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")),
+            &format!(
+                "{{\"{CI_TOOLS_KEY}\": [{}]}}",
+                names
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         );
         let check = c.check("ci_runners", &[], &plugin());
         assert_eq!(check.ok, Some(false));
@@ -2358,7 +2365,10 @@ mod perms_doctor_additions {
     fn ci_runners_main_filters_to_one_check_and_exits_one_on_failure() {
         let c = EnvCase::new();
         let config = c.cwd.join(".claude").join("anthology.json");
-        write(&config, &format!("{{\"{CI_TOOLS_KEY}\": [\"missing-ci-tool\"]}}"));
+        write(
+            &config,
+            &format!("{{\"{CI_TOOLS_KEY}\": [\"missing-ci-tool\"]}}"),
+        );
         let deps = c.deps();
         let (code, out, err) = doctor::main(
             &[OsString::from("--ci-runners"), OsString::from("--json")],
@@ -2436,7 +2446,11 @@ mod perms_doctor_additions {
         assert_eq!(check.ok, Some(false));
         assert!(check.detail.contains(&locked), "{}", check.detail);
         assert!(check.detail.contains(&installed), "{}", check.detail);
-        assert!(check.detail.contains("installed_plugins.json"), "{}", check.detail);
+        assert!(
+            check.detail.contains("installed_plugins.json"),
+            "{}",
+            check.detail
+        );
 
         // Install the pinned version: the drift is gone.
         let current = bindir.join(&locked);
