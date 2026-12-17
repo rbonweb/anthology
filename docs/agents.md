@@ -68,6 +68,10 @@ Agents are called `anthology:<name>`. A routing guide, delivered to the main ses
 
 Agents write in one fixed terse style in chat and reports. Files, code, commits and docs stay in normal prose. There is no switch.
 
+## Global execution defaults
+
+Every agent preloads `execution-defaults` at session start. It builds the whole feature before one final verification pass on the finished tree, leaves the full suite to CI on push and never polls CI, launches all independent work in one parallel block rather than in waves, and treats "proceed" as permission to decide with sensible defaults, record one ruling and keep going. Waits are event-driven with a wake-up condition, handed to an ops watcher when inherent; agents do not sleep, poll on a timer or pace work like a human. These rules win over other skill text. A repo's own claims and preferences stay in that repo's memory or `CLAUDE.md`, load at session start, and never get hard-coded into Anthology core: project rules beat skill text, and Anthology's safety rules beat both.
+
 ## Who may start whom
 
 The main session may start any agent. A Sonnet or Opus agent (every roster agent except `scout`, `ops` and `docs-writer`) has the `Agent` tool, so it may hand sub-work to a Haiku helper: `anthology:scout` (lookups, a known page), `anthology:ops` (test runs, CI watching) or the built-in `Explore`. `docs-writer` is not a helper: it works in its own worktree, so an edit it makes never lands in the caller's tree. The three Haiku agents keep `disallowedTools: Agent`, so nesting stops at two levels.
