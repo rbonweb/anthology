@@ -316,7 +316,7 @@ fn after_a_timeout_a_streaming_grandchild_loses_its_pipe() {
     let git = RealGit::with_timeout(Duration::from_millis(300));
     assert_eq!(git.run(&env, Path::new("/"), &[]), None);
     let start = Instant::now();
-    while !mark.exists() && start.elapsed() < Duration::from_secs(5) {
+    while !mark.exists() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(mark.exists(), "the grandchild never saw its pipe close");

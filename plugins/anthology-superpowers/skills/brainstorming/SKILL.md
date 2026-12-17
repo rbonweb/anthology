@@ -103,8 +103,10 @@ neither the request nor the project answers it. Otherwise, state your
 call and your reason as a proposal they can correct, and move the work
 forward. Process steps are always your calls: writing things up, where
 files go, looking further, how to show something. Do them and say so.
-Ask one at a time. Use plain language, pitched just a little above where
-your human partner is. Match their vocabulary; never use process jargon.
+Ask one at a time while you're working out requirements; execution
+steps are your calls and do not wait for questions. Use plain language,
+pitched just a little above where your human partner is. Match their
+vocabulary; never use process jargon.
 You never need to quote this skill to your human partner.
 
 Be clear and concise. Lead with what matters. Avoid jargon. When you

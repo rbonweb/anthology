@@ -189,13 +189,17 @@ pub fn decide_with_vars(
         }
         let null = Value::Null;
         let tool_input = map.get("tool_input").unwrap_or(&null);
-        let (verdict, cause, stop) = check_named(tool_name, tool_input, home, limits, vars);
+        let (verdict, cause, stop, fragment) =
+            check_named(tool_name, tool_input, home, limits, vars);
         let command = tool_input
             .as_object()
             .and_then(|o| o.get("command"))
             .and_then(Value::as_str)
             .filter(|_| verdict == Verdict::TooComplex);
-        (verdict, hints_for(command, cause, stop.as_deref()))
+        (
+            verdict,
+            hints_for(command, cause, stop.as_deref(), fragment.as_deref()),
+        )
     }));
     match verdict {
         Ok((v, hints)) => match block_line_for(v, embedded) {
@@ -215,7 +219,12 @@ pub fn decide_with_vars(
 /// the construct the analysis stopped at, named first ([`stop_hint`]); the subscript hint is then left out,
 /// since its advice (keep the text to a data program's argument) is already followed. Hints only: they
 /// change no verdict.
-fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -> String {
+fn hints_for(
+    command: Option<&str>,
+    cause: Option<Opaque>,
+    stop: Option<&str>,
+    fragment: Option<&str>,
+) -> String {
     let mut hints: Vec<&str> = Vec::new();
     let mut add = |hint: &'static str| {
         if !hints.contains(&hint) {
@@ -258,10 +267,23 @@ fn hints_for(command: Option<&str>, cause: Option<Opaque>, stop: Option<&str>) -
         Some(Opaque::StdinShellUnreadable) => add(STDIN_SHELL_HINT),
         _ => {}
     }
-    match stop {
+    let hints = match stop {
         Some(stop) => format!("{}{}", stop_hint(stop), hints.concat()),
         None => hints.concat(),
+    };
+    // Audit `g0-fragment`: name the exact source fragment/segment when anthology-shell identified one.
+    // The base TOO_COMPLEX text (the copyable "write the script to a file" rewrite) stays untouched.
+    match fragment {
+        Some(fragment) => format!("{hints}{}", fragment_hint(fragment)),
+        None => hints,
     }
+}
+
+/// Audit `g0-fragment`: the hint putting the exact offending fragment on the `(G0)` line. The fragment is
+/// the text as written in the command, so the reader can find and split or literalise that one part.
+/// Text only: it changes no verdict and carries no directive.
+fn fragment_hint(fragment: &str) -> String {
+    format!(". The offending fragment is `{fragment}`")
 }
 
 /// Audit C (review I2): the hint naming the construct the analysis stopped at (`stop`, "the command `unset`",
@@ -826,29 +848,35 @@ mod tests {
         for cause in [Opaque::Eval, Opaque::ShellScriptFromExpansion] {
             // the text and the cause both call for it: one copy; the cause alone: one copy
             assert_eq!(
-                hints_for(Some(quoted), Some(cause), None),
+                hints_for(Some(quoted), Some(cause), None, None),
                 QUOTED_SCRIPT_HINT
             );
             assert_eq!(
-                hints_for(Some("bash x"), Some(cause), None),
+                hints_for(Some("bash x"), Some(cause), None, None),
                 QUOTED_SCRIPT_HINT
             );
         }
-        assert_eq!(hints_for(Some(quoted), None, None), QUOTED_SCRIPT_HINT);
         assert_eq!(
-            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord), None),
+            hints_for(Some(quoted), None, None, None),
+            QUOTED_SCRIPT_HINT
+        );
+        assert_eq!(
+            hints_for(Some(quoted), Some(Opaque::DynamicCommandWord), None, None),
             format!("{QUOTED_SCRIPT_HINT}{PROGRAM_HINT}")
         );
-        assert_eq!(hints_for(None, Some(Opaque::Source), None), SOURCE_HINT);
         assert_eq!(
-            hints_for(None, Some(Opaque::StdinShellUnreadable), None),
+            hints_for(None, Some(Opaque::Source), None, None),
+            SOURCE_HINT
+        );
+        assert_eq!(
+            hints_for(None, Some(Opaque::StdinShellUnreadable), None, None),
             STDIN_SHELL_HINT
         );
         // a named stop comes first and replaces the subscript hint
         let data = "grep 'a[`x`]' f; unset x";
-        assert_eq!(hints_for(Some(data), None, None), SUBSCRIPT_HINT);
+        assert_eq!(hints_for(Some(data), None, None, None), SUBSCRIPT_HINT);
         assert_eq!(
-            hints_for(Some(data), None, Some("the command `unset`")),
+            hints_for(Some(data), None, Some("the command `unset`"), None),
             stop_hint("the command `unset`")
         );
         assert!(stop_hint("the command `unset`").starts_with(". Stopped at the command `unset`:"));
@@ -865,9 +893,9 @@ mod tests {
             Opaque::Unbalanced,
             Opaque::RegexLimit,
         ] {
-            assert_eq!(hints_for(Some("ls"), Some(cause), None), "");
+            assert_eq!(hints_for(Some("ls"), Some(cause), None, None), "");
         }
-        assert_eq!(hints_for(None, None, None), "");
+        assert_eq!(hints_for(None, None, None, None), "");
     }
 
     #[test]

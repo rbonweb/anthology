@@ -72,6 +72,9 @@ mod cli_test {
             "agent_memory_path",
             "subagent_model",
             "atl_savings",
+            "guardrails_version",
+            "repo_approval",
+            "ci_runners",
         ]
         .into_iter()
         .collect();

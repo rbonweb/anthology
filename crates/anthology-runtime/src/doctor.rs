@@ -43,9 +43,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anthology_core::Env;
-use anthology_core::lock::Lock;
+use anthology_core::git::RealGit;
+use anthology_core::lock::{self, ANTHOLOGY_TAG_PREFIX, Lock};
 use anthology_core::paths;
 use anthology_core::platform::{self, Target};
+use anthology_memory::{approve as memory_approve, repo as memory_repo};
+use anthology_pycompat::argparse::{self, Arg, Spec};
 use anthology_pycompat::json::{self, Int, Map, Value};
 use anthology_pycompat::pyerr::PyExc;
 use anthology_pycompat::str as pystr;
@@ -76,9 +79,12 @@ pub const UNINSTALL_SCOPES: [&str; 3] = ["user", "project", "local"];
 pub const SHOWN_NAME_LIMIT: usize = 80;
 /// How many servers a detail lists before `and N more`.
 pub const SHOWN_SERVERS: usize = 5;
-/// The checks, in order (GC-11; F-5: `anthology_binary` replaces `python3`).
-pub const CHECKS: [&str; 13] = [
+/// The checks, in order (GC-11; F-5: `anthology_binary` replaces `python3`). The three added by
+/// the perms/doctor work are `guardrails_version` (installed wrapper against `anthology.lock`),
+/// `repo_approval` (unapproved repo state) and `ci_runners` (generic CI tool preflight).
+pub const CHECKS: [&str; 16] = [
     "anthology_binary",
+    "guardrails_version",
     "node",
     "docker",
     "browseros",
@@ -89,9 +95,16 @@ pub const CHECKS: [&str; 13] = [
     "plugin_data",
     "path_wrappers",
     "agent_memory_path",
+    "repo_approval",
     "subagent_model",
     "atl_savings",
+    "ci_runners",
 ];
+/// The project config key that lists the tools a CI run needs. The list is generic: doctor never
+/// names a tool itself, it only reads what the project asks for.
+pub const CI_TOOLS_KEY: &str = "ci_tools";
+/// The most required tools the CI preflight reports; longer lists are cut with "and N more".
+pub const SHOWN_CI_TOOLS: usize = 10;
 /// The detail of a check that needs the plugin folder when none is known (module docs).
 pub const UNKNOWN_ROOT: &str =
     "the anthology plugin folder is not known (CLAUDE_PLUGIN_ROOT is not set)";
@@ -1200,7 +1213,8 @@ fn check_atl_savings(env: &Env) -> CheckResult {
 fn check_platform(deps: &DoctorDeps) -> CheckResult {
     let (system, _) = (deps.uname)();
     if SUPPORTED_SYSTEMS.contains(&system.as_str()) {
-        return ok(Some(true), format!("{system} is supported"));
+        let _ = system;
+        return ok(Some(true), "The platform is supported".to_string());
     }
     ok(Some(false), "Anthology supports macOS and Linux only")
 }
@@ -1339,6 +1353,234 @@ fn check_subagent_model(env: &Env, cwd: &Path, limits: &DoctorLimits) -> CheckRe
     )
 }
 
+/// The version folders under `<ah>/bin` that hold a real, executable `anthology` wrapper. Only
+/// directory names are read; the wrappers themselves are never run (doctor only reports).
+fn installed_wrapper_versions(env: &Env) -> Vec<String> {
+    let Some(home) = paths::install_home(env) else {
+        return Vec::new();
+    };
+    let bin = home.join("bin");
+    let mut versions = Vec::new();
+    if let Ok(entries) = fs::read_dir(&bin) {
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let wrapper = entry.path().join("anthology");
+            if fs::metadata(&wrapper).is_ok_and(|m| m.is_file() && m.len() > 0)
+                && let Some(name) = entry.file_name().to_str()
+            {
+                versions.push(name.to_string());
+            }
+        }
+    }
+    versions.sort();
+    versions
+}
+
+/// `guardrails_version`: the wrapper the guardrails plugin pins in `anthology.lock` against the
+/// versions actually installed under `<ah>/bin`. An older wrapper left from a previous release is
+/// drift, even when the guard still fails closed. Also compares the guardrails plugin's own
+/// version in `installed_plugins.json` with the manifest in its install folder, so a stale Claude
+/// Code plugin entry is named too.
+fn check_guardrails_version(
+    env: &Env,
+    root: Option<&Path>,
+    cwd: &Path,
+    deps: &DoctorDeps,
+) -> CheckResult {
+    let Some(root) = root else {
+        return ok(None, UNKNOWN_ROOT);
+    };
+    let loc = guardrails_loc::inspect(root, env, cwd);
+    let Some(folder) = loc.root.as_deref() else {
+        return ok(None, bootstrap::CHECK_NOT_FOUND);
+    };
+    let text = fs::read_to_string(folder.join("anthology.lock")).unwrap_or_default();
+    let Ok(lock) = lock::parse(&text, ANTHOLOGY_TAG_PREFIX) else {
+        return ok(Some(false), bootstrap::CHECK_BAD_LOCK);
+    };
+    let installed = installed_wrapper_versions(env);
+    let mut mismatch = if installed.iter().any(|v| v == &lock.version) {
+        return ok(
+            Some(true),
+            format!(
+                "the installed anthology wrapper ({}) matches anthology.lock",
+                lock.version
+            ),
+        );
+    } else {
+        format!(
+            "the anthology wrapper pinned by anthology.lock ({}) is not installed; found {}",
+            lock.version,
+            if installed.is_empty() {
+                "no wrapper".to_string()
+            } else {
+                installed.join(", ")
+            }
+        )
+    };
+    // The guardrails plugin version drift is a second, independent signal: Claude Code can keep
+    // an older entry in installed_plugins.json while the folder has a newer manifest (or the
+    // other way around). Both are read from data, never from a constant in doctor.
+    if let Some(installed_plugins) = installed_plugins_state(env).0 {
+        let plugins = obj(obj(Some(&installed_plugins)).and_then(|m| m.get("plugins")));
+        let mut versions: Vec<(String, String)> = Vec::new();
+        if let Some(plugins) = plugins {
+            for (key, entries) in plugins.iter() {
+                if !key.starts_with(guardrails_loc::GUARDRAILS_PREFIX) {
+                    continue;
+                }
+                for entry in entries.as_array().map_or(&[][..], Vec::as_slice) {
+                    let Some(entry) = entry.as_object() else {
+                        continue;
+                    };
+                    let Some(path) = entry
+                        .get("installPath")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty())
+                    else {
+                        continue;
+                    };
+                    let manifest =
+                        read_repo_json(&Path::new(path).join(".claude-plugin").join("plugin.json"));
+                    let folder_version = obj(manifest.as_ref())
+                        .and_then(|m| m.get("version"))
+                        .and_then(Value::as_str);
+                    if let (Some(folder_version), Some(entry_version)) =
+                        (folder_version, entry.get("version").and_then(Value::as_str))
+                        && folder_version != entry_version
+                    {
+                        versions.push((entry_version.to_string(), folder_version.to_string()));
+                    }
+                }
+            }
+        }
+        versions.sort();
+        for (entry_version, folder_version) in versions {
+            mismatch.push_str(&format!(
+                " ; installed_plugins.json records {entry_version} but the folder is {folder_version}"
+            ));
+        }
+    }
+    let _ = deps; // the seam is kept for tests that patch which/platform; no command is run here.
+    ok(Some(false), format!("{mismatch}; run /anthology:setup"))
+}
+
+/// `repo_approval`: whether the working folder's repo is approved for Anthology memory, and the
+/// one-step command that calls the existing generic approval mechanism when it is not. Doctor
+/// does not implement any memory command; it only offers the path to setup's `approve` step.
+pub fn approve_repo(env: &Env, cwd: &Path) -> Result<String, PyExc> {
+    let top = compat::repo_top(cwd).ok_or_else(|| {
+        PyExc::Other("NotARepo", "the working folder is not in a git repo".into())
+    })?;
+    let key = memory_repo::repo_key(&top, env, &RealGit);
+    memory_approve::approve(&top, env, &RealGit)?;
+    Ok(key)
+}
+
+fn check_repo_approval(env: &Env, cwd: &Path) -> CheckResult {
+    let Some(top) = compat::repo_top(cwd) else {
+        return ok(None, "not a git repo; no repo approval to check");
+    };
+    let key = memory_repo::repo_key(&top, env, &RealGit);
+    if memory_approve::is_approved(&key, env) {
+        return ok(Some(true), "this repo is approved for Anthology memory");
+    }
+    ok(
+        Some(false),
+        format!(
+            "this repo is not approved for Anthology memory, so notes stay out of git; run \
+             `anthology setup approve --cwd {}` to approve it in one step",
+            safe(&cwd.to_string_lossy())
+        ),
+    )
+}
+
+/// `ci_runners`: the generic CI runner tool preflight. The required tools come from the project's
+/// `.claude/anthology.json` under [`CI_TOOLS_KEY`]; doctor has no tool name of its own. Missing
+/// keys, unreadable files and a non-list value are a clean `n/a`, never a failure: only a project
+/// that opted in with a list is checked.
+fn check_ci_runners(env: &Env, cwd: &Path, deps: &DoctorDeps) -> CheckResult {
+    let top = compat::repo_top(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let config = read_repo_json(&top.join(".claude").join("anthology.json"));
+    let Some(tools) = obj(config.as_ref())
+        .and_then(|m| m.get(CI_TOOLS_KEY))
+        .and_then(Value::as_array)
+    else {
+        return ok(
+            None,
+            format!("no {CI_TOOLS_KEY} list in .claude/anthology.json; nothing to check"),
+        );
+    };
+    if tools.is_empty() {
+        return ok(None, format!("{CI_TOOLS_KEY} is empty; nothing to check"));
+    }
+    let mut missing = Vec::new();
+    let mut present = Vec::new();
+    let mut invalid = Vec::new();
+    for tool in tools.iter().take(compat::REPO_READ_LIMIT as usize) {
+        let Some(name) = tool.as_str() else {
+            invalid.push(safe(&py_str(tool)));
+            continue;
+        };
+        // A name is a command looked up on PATH, not a path or a shell line: refuse anything that
+        // could be a separator, a wildcard or a substitution.
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
+        {
+            invalid.push(safe(name));
+            continue;
+        }
+        if (deps.which)(name, env).is_some() {
+            present.push(safe(name));
+        } else {
+            missing.push(safe(name));
+        }
+    }
+    let shown = |names: &[String]| {
+        if names.len() <= SHOWN_CI_TOOLS {
+            names.join(", ")
+        } else {
+            format!(
+                "{}, and {} more",
+                names[..SHOWN_CI_TOOLS].join(", "),
+                names.len() - SHOWN_CI_TOOLS
+            )
+        }
+    };
+    if !invalid.is_empty() {
+        return ok(
+            Some(false),
+            format!(
+                "{CI_TOOLS_KEY} has names that are not plain tool names ({})",
+                shown(&invalid)
+            ),
+        );
+    }
+    let mut detail = if missing.is_empty() {
+        format!("all required CI tools are on PATH: {}", shown(&present))
+    } else {
+        format!(
+            "required CI tools not on PATH: {}; install them or add them to PATH before a CI run",
+            shown(&missing)
+        )
+    };
+    if tools.len() > compat::REPO_READ_LIMIT as usize {
+        detail.push_str(&format!(
+            " (only the first {} were checked)",
+            compat::REPO_READ_LIMIT
+        ));
+    }
+    ok(Some(missing.is_empty()), detail)
+}
+
 /// F-5: the guardrails plugin's anthology binary (GC-14), for the guardrails folder
 /// `guardrails_loc` finds (a disabled one too: a repo's settings file can mark it disabled).
 /// Without a plugin root nothing is looked up (the sibling lookup would be relative to the
@@ -1387,9 +1629,12 @@ pub fn check_env(env: &Env, plugin_root: &Path, cwd: &Path, deps: &DoctorDeps) -
     let cwd = cwd.as_path();
     let root = resolve_root(env, plugin_root);
     let root = root.as_deref();
-    let runners: [(&'static str, &dyn Fn() -> CheckResult); 13] = [
+    let runners: [(&'static str, &dyn Fn() -> CheckResult); 16] = [
         ("anthology_binary", &|| {
             check_anthology_binary(env, root, cwd, deps)
+        }),
+        ("guardrails_version", &|| {
+            check_guardrails_version(env, root, cwd, deps)
         }),
         ("node", &|| check_node(env, deps)),
         ("docker", &|| check_docker(env, deps)),
@@ -1401,10 +1646,12 @@ pub fn check_env(env: &Env, plugin_root: &Path, cwd: &Path, deps: &DoctorDeps) -
         ("plugin_data", &|| check_plugin_data(env)),
         ("path_wrappers", &|| check_path_wrappers(env, root, deps)),
         ("agent_memory_path", &|| check_agent_memory(cwd)),
+        ("repo_approval", &|| check_repo_approval(env, cwd)),
         ("subagent_model", &|| {
             check_subagent_model(env, cwd, &deps.limits)
         }),
         ("atl_savings", &|| check_atl_savings(env)),
+        ("ci_runners", &|| check_ci_runners(env, cwd, deps)),
     ];
     runners
         .iter()
@@ -1672,6 +1919,72 @@ pub fn render(report: &Report, as_json: bool) -> (String, i32) {
         .and_then(|c| c.ok)
         .unwrap_or(false);
     (out, if supported { 0 } else { 2 })
+}
+
+/// The args `doctor` accepts. `--ci-runners` limits the run to the one generic CI tool preflight
+/// ([`check_ci_runners`]); the CLI that embeds this runtime can delegate its flag handling here
+/// so the list of tools stays in the project, never in a flag's help text.
+fn spec() -> Spec {
+    Spec::new("anthology doctor")
+        .description("Anthology environment checks")
+        .arg(
+            Arg::option(&["--json"])
+                .store_true()
+                .help("print the result as JSON"),
+        )
+        .arg(
+            Arg::option(&["--ci-runners"])
+                .store_true()
+                .help("check only the project's required CI tools"),
+        )
+}
+
+/// `main(argv)` for a host that passes the flags through: `(exit code, stdout, stderr)`. With
+/// `--ci-runners` only [`check_ci_runners`] runs and the exit code is 1 when a required tool is
+/// missing or a name is invalid, 0 otherwise. Without it, [`render`] decides the code as usual.
+pub fn main(
+    argv: &[OsString],
+    env: &Env,
+    plugin_root: &Path,
+    cwd: &Path,
+    deps: &DoctorDeps,
+) -> (i32, String, String) {
+    let parsed = match argparse::parse(&spec(), argv) {
+        Ok(p) => p,
+        Err(u) => return (u.code, u.stdout, u.stderr),
+    };
+    if parsed.flag("ci_runners") {
+        let check = check_ci_runners(env, cwd, deps);
+        let report = Report {
+            checks: vec![Check {
+                name: "ci_runners",
+                ok: check
+                    .as_ref()
+                    .ok()
+                    .map(|(ok, _)| *ok)
+                    .unwrap_or(Some(false)),
+                detail: match check {
+                    Ok((_, detail)) => detail,
+                    Err(text) => format!(
+                        "check failed: {}",
+                        pystr::char_slice(&text, 0, CHECK_FAILED_LIMIT)
+                    ),
+                },
+            }],
+            duplicates: Vec::new(),
+            installed_plugins: "ok",
+        };
+        let (out, _) = render(&report, parsed.flag("json"));
+        let code = if report.checks[0].ok == Some(false) {
+            1
+        } else {
+            0
+        };
+        return (code, out, String::new());
+    }
+    let report = report(env, plugin_root, cwd, deps);
+    let (out, code) = render(&report, parsed.flag("json"));
+    (code, out, String::new())
 }
 
 #[cfg(test)]

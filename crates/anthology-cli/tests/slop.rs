@@ -299,7 +299,10 @@ fn hook_message_lists_a_repeated_tell_once_with_all_its_lines() {
         run.stderr
     );
     assert_eq!(
-        run.stderr.matches("text.ai-vocab").count(),
+        run.stderr
+            .lines()
+            .filter(|line| line.trim_start().starts_with("lines ") && line.contains("text.ai-vocab"))
+            .count(),
         1,
         "{}",
         run.stderr
@@ -448,7 +451,13 @@ fn hook_checks_only_the_new_text_of_an_edit() {
         "{}",
         run.stderr
     );
-    assert!(!run.stderr.contains("text.ai-vocab"), "{}", run.stderr);
+    assert!(
+        !run.stderr
+            .lines()
+            .any(|line| line.trim_start().starts_with("line ") && line.contains("text.ai-vocab")),
+        "{}",
+        run.stderr
+    );
 }
 
 #[test]

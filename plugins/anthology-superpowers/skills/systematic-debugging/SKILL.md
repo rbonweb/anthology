@@ -169,12 +169,14 @@ You MUST complete each phase before proceeding to the next.
 
 **Fix the root cause, not the symptom:**
 
-1. **Create Failing Test Case**
-   - Simplest possible reproduction
+1. **Create Failing Test Case (regressions only)**
+   - Simplest possible reproduction of the bug you just traced
    - Automated test if possible
    - One-off test script if no framework
-   - MUST have before fixing
+   - MUST have before fixing a reproducible regression
    - Use the `anthology-superpowers:test-driven-development` skill for writing proper failing tests
+   - A new feature has no regression to reproduce: build it first, then
+     verify the finished tree in one covering pass (CI runs the full suite)
 
 2. **Implement Single Fix**
    - Address the root cause identified
@@ -184,7 +186,7 @@ You MUST complete each phase before proceeding to the next.
 
 3. **Verify Fix**
    - Test passes now?
-   - No other tests broken?
+   - Covering tests pass on the finished tree; CI runs the full suite
    - Issue actually resolved?
    - Use the `anthology-superpowers:verification-before-completion` skill before claiming success
 
@@ -261,7 +263,7 @@ If you catch yourself thinking:
 | **1. Root Cause** | Read errors, reproduce, check changes, gather evidence | Understand WHAT and WHY |
 | **2. Pattern** | Find working examples, compare | Identify differences |
 | **3. Hypothesis** | Form theory, test minimally | Confirmed or new hypothesis |
-| **4. Implementation** | Create test, fix, verify | Bug resolved, tests pass |
+| **4. Implementation** | Reproduce with a test (regressions), fix, verify once | Bug resolved, tests pass |
 
 ## When Process Reveals "No Root Cause"
 

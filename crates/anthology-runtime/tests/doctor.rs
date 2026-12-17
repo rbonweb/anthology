@@ -11,6 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -332,6 +333,7 @@ mod check_env_test {
             names,
             [
                 "anthology_binary",
+                "guardrails_version",
                 "node",
                 "docker",
                 "browseros",
@@ -342,8 +344,10 @@ mod check_env_test {
                 "plugin_data",
                 "path_wrappers",
                 "agent_memory_path",
+                "repo_approval",
                 "subagent_model",
-                "atl_savings"
+                "atl_savings",
+                "ci_runners"
             ]
         );
         assert_eq!(names, doctor::CHECKS);
@@ -718,11 +722,12 @@ mod check_env_test {
             ..c.deps()
         };
         let checks = doctor::check_env(&c.env, &plugin(), &c.cwd, &deps);
-        assert_eq!(checks.len(), 13);
-        // F-5: checks[0] (anthology_binary) never calls which; the first that does is node.
-        assert_eq!(checks[1].ok, Some(false));
-        assert_eq!(checks[1].detail, "check failed: boom");
+        assert_eq!(checks.len(), doctor::CHECKS.len());
+        // F-5: checks[0] (anthology_binary) and guardrails_version never call which; the first
+        // that does is node at checks[2].
+        assert_eq!(checks[2].ok, Some(false));
         assert_eq!(checks[2].detail, "check failed: boom");
+        assert_eq!(checks[3].detail, "check failed: boom");
     }
 }
 
@@ -2281,5 +2286,201 @@ mod review_test {
         );
         // the deep repo settings still disable it
         assert_eq!(c.loaded(), loaded(&[("inner", false)]));
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// The perms/doctor additions: version drift, unapproved repo, generic CI runner preflight.
+
+mod perms_doctor_additions {
+    use super::*;
+    use anthology_runtime::doctor::{CI_TOOLS_KEY, SHOWN_CI_TOOLS};
+
+    fn anthology_lock() -> String {
+        fs::read_to_string(
+            repo_root()
+                .join("plugins")
+                .join("anthology-guardrails")
+                .join("anthology.lock"),
+        )
+        .expect("lock")
+    }
+
+    #[test]
+    fn ci_runners_reads_only_the_project_tool_list() {
+        let c = EnvCase::new();
+        let config = c.cwd.join(".claude").join("anthology.json");
+        // No list: a clean n/a, never a failure.
+        let check = c.check("ci_runners", &[], &plugin());
+        assert_eq!(check.ok, None);
+        assert!(check.detail.contains(CI_TOOLS_KEY));
+
+        write(
+            &config,
+            &format!("{{\"{CI_TOOLS_KEY}\": [\"alpha-ci-tool\", \"beta-ci-tool\"]}}"),
+        );
+        c.set_tools(&["alpha-ci-tool"]);
+        let check = c.check("ci_runners", &[], &plugin());
+        assert_eq!(check.ok, Some(false));
+        assert!(check.detail.contains("beta-ci-tool"));
+        assert!(!check.detail.contains("alpha-ci-tool, beta-ci-tool"));
+
+        c.set_tools(&["alpha-ci-tool", "beta-ci-tool"]);
+        let check = c.check("ci_runners", &[], &plugin());
+        assert_eq!(check.ok, Some(true));
+        assert!(check.detail.contains("alpha-ci-tool"));
+    }
+
+    #[test]
+    fn ci_runners_never_names_a_tool_itself_and_refuses_non_plain_names() {
+        let c = EnvCase::new();
+        let config = c.cwd.join(".claude").join("anthology.json");
+        write(&config, &format!("{{\"{CI_TOOLS_KEY}\": [\"../nope\"]}}"));
+        let check = c.check("ci_runners", &[], &plugin());
+        assert_eq!(check.ok, Some(false));
+        assert!(check.detail.contains("../nope"));
+        assert!(check.detail.contains("not plain"));
+
+        // Only the first SHOWN_CI_TOOLS names are shown; the count of the rest is given.
+        let names: Vec<String> = (0..SHOWN_CI_TOOLS + 3)
+            .map(|i| format!("tool-{i}"))
+            .collect();
+        write(
+            &config,
+            &format!(
+                "{{\"{CI_TOOLS_KEY}\": [{}]}}",
+                names
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+        let check = c.check("ci_runners", &[], &plugin());
+        assert_eq!(check.ok, Some(false));
+        assert!(check.detail.contains("and 3 more"));
+    }
+
+    #[test]
+    fn ci_runners_main_filters_to_one_check_and_exits_one_on_failure() {
+        let c = EnvCase::new();
+        let config = c.cwd.join(".claude").join("anthology.json");
+        write(
+            &config,
+            &format!("{{\"{CI_TOOLS_KEY}\": [\"missing-ci-tool\"]}}"),
+        );
+        let deps = c.deps();
+        let (code, out, err) = doctor::main(
+            &[OsString::from("--ci-runners"), OsString::from("--json")],
+            &c.env,
+            &plugin(),
+            &c.cwd,
+            &deps,
+        );
+        assert_eq!(err, "");
+        assert_eq!(code, 1);
+        let data: Value = json::loads(&out).expect("json");
+        let checks = data
+            .as_object()
+            .and_then(|m| m.get("checks"))
+            .and_then(Value::as_array)
+            .expect("checks");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(
+            checks[0]
+                .as_object()
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str),
+            Some("ci_runners")
+        );
+
+        write(&config, &format!("{{\"{CI_TOOLS_KEY}\": []}}"));
+        let (code, _, _) = doctor::main(
+            &[OsString::from("--ci-runners")],
+            &c.env,
+            &plugin(),
+            &c.cwd,
+            &deps,
+        );
+        assert_eq!(code, 0, "an empty list is n/a, not a failure");
+    }
+
+    #[test]
+    fn guardrails_version_names_installed_and_locked_wrapper() {
+        let c = EnvCase::new();
+        let guard = c.tmp.join("guardrails-install");
+        write(&guard.join("hooks").join("guard.sh"), "#!/bin/sh\n");
+        let lock_text = anthology_lock();
+        write(&guard.join("anthology.lock"), &lock_text);
+        let lock_value = json::loads(&lock_text).expect("lock json");
+        let locked = lock_value
+            .as_object()
+            .and_then(|m| m.get("version"))
+            .and_then(Value::as_str)
+            .expect("version")
+            .to_string();
+        let installed = format!("{}-older", locked);
+        let folder = format!("{}-newer", locked);
+        write(
+            &guard.join(".claude-plugin").join("plugin.json"),
+            &format!("{{\"name\": \"anthology-guardrails\", \"version\": \"{folder}\"}}"),
+        );
+        let installed_plugins = format!(
+            "{{\"version\": 2, \"plugins\": {{\"anthology-guardrails@anthology\": \
+             [{{\"scope\": \"user\", \"installPath\": {}, \"version\": \"{installed}\"}}]}}}}",
+            js(&guard)
+        );
+        write(
+            &c.config.join("plugins").join("installed_plugins.json"),
+            &installed_plugins,
+        );
+
+        // The locked wrapper is missing, but an older one sits under <ah>/bin.
+        // <ah> is CLAUDE_CONFIG_DIR/anthology, as the guard shims resolve it.
+        let bindir = c.config.join("anthology").join("bin");
+        let old = bindir.join(&installed);
+        fs::create_dir_all(&old).expect("mkdir");
+        write(&old.join("anthology"), "wrapper\n");
+
+        let check = c.check("guardrails_version", &[], &plugin());
+        assert_eq!(check.ok, Some(false));
+        assert!(check.detail.contains(&locked), "{}", check.detail);
+        assert!(check.detail.contains(&installed), "{}", check.detail);
+        assert!(
+            check.detail.contains("installed_plugins.json"),
+            "{}",
+            check.detail
+        );
+
+        // Install the pinned version: the drift is gone.
+        let current = bindir.join(&locked);
+        fs::create_dir_all(&current).expect("mkdir");
+        write(&current.join("anthology"), "wrapper\n");
+        let check = c.check("guardrails_version", &[], &plugin());
+        assert_eq!(check.ok, Some(true));
+    }
+
+    #[test]
+    fn repo_approval_offers_a_one_step_path_for_an_unapproved_repo() {
+        let c = EnvCase::new();
+        // Not a repo: nothing to check.
+        assert_eq!(c.check("repo_approval", &[], &plugin()).ok, None);
+
+        fs::create_dir(c.cwd.join(".git")).expect("git");
+        let check = c.check("repo_approval", &[], &plugin());
+        assert_eq!(check.ok, Some(false));
+        assert!(
+            check.detail.contains("anthology setup approve --cwd"),
+            "{}",
+            check.detail
+        );
+
+        // The generic approval mechanism records the key; doctor then reports it approved and
+        // never prints the one-step command again.
+        let key = doctor::approve_repo(&c.env, &c.cwd).expect("approve");
+        assert!(!key.is_empty());
+        let check = c.check("repo_approval", &[], &plugin());
+        assert_eq!(check.ok, Some(true));
+        assert!(!check.detail.contains("approve --cwd"));
     }
 }

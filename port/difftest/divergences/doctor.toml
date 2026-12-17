@@ -4,3 +4,43 @@
 [[divergence]]
 class = "D-1"
 reason = "Python's json.loads raised RecursionError on a user settings.json deeper than CPython's C stack allows, so plugin_rule_status said unreadable; Rust reads the document (ST1's ruling) and answers from its content. The generator's deep documents are bare lists, so the oracle expects missing: plugin_read_rule says the rule is gone instead of that settings.json cannot be read (both FAIL)."
+
+[[divergence]]
+class = "D-8"
+case = "gen:1"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem. Only that check's verdict changes."
+
+[[divergence]]
+class = "D-8"
+case = "gen:24"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:55"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:195"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:349"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:552"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:685"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."
+
+[[divergence]]
+class = "D-8"
+case = "gen:940"
+reason = "Case-insensitive filesystem fixture: BrowserOS is found with mixed-case spelling on the recording host's filesystem, not on a case-sensitive CI filesystem."

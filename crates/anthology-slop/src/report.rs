@@ -8,30 +8,38 @@ use std::fmt::Write;
 pub const MAX_SHOWN: usize = 20;
 
 /// What a refusal tells the agent to do, after the list of tells, in the comment syntax of `kind`.
-/// The checker reads `<!-- -->` in Markdown and HTML, `{/* */}` in JSX and `/* */` in CSS.
+/// The checker reads `<!-- -->` in Markdown and HTML, `{/* */}` in JSX and `/* */` in CSS. Both
+/// opt-outs are named and shown with a short, real example: a `slop-ignore-start/end` region for a
+/// quoted specimen, and a `slop-ok` line waiver for wording the user asked for word for word.
 fn advice(kind: Kind) -> String {
-    let (specimen, start, end, waiver) = match kind {
+    let (specimen, start, end, waiver, ignore_example, waiver_example) = match kind {
         Kind::Markdown | Kind::Html => (
             "in a code span or between",
             "<!-- slop-ignore-start -->",
             "<!-- slop-ignore-end -->",
             "<!-- slop-ok: <rule> <reason> -->",
+            "<!-- slop-ignore-start --> Acme Delve <!-- slop-ignore-end -->",
+            "<!-- slop-ok: text.ai-vocab the product is named Delve -->",
         ),
         Kind::Jsx => (
             "between",
             "{/* slop-ignore-start */}",
             "{/* slop-ignore-end */}",
             "{/* slop-ok: <rule> <reason> */}",
+            "{/* slop-ignore-start */} Acme Delve {/* slop-ignore-end */}",
+            "{/* slop-ok: text.ai-vocab the product is named Delve */}",
         ),
         Kind::Css => (
             "between",
             "/* slop-ignore-start */",
             "/* slop-ignore-end */",
             "/* slop-ok: <rule> <reason> */",
+            "/* slop-ignore-start */ Acme Delve /* slop-ignore-end */",
+            "/* slop-ok: ui.purple-gradient the brand color */",
         ),
     };
     format!(
-        "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen {specimen} {start} and {end}. Add {waiver} only for wording the user asked for word for word; the lead is told about each one.\n"
+        "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen {specimen} {start} and {end}, e.g. {ignore_example}. Add {waiver} only for wording the user asked for word for word, e.g. {waiver_example}; the lead is told about each one.\n"
     )
 }
 
@@ -146,7 +154,7 @@ mod tests {
             "anthology slop gate: the Write of docs/a.md was not applied. Its new text has these AI tells:",
             "  lines 3, 9: text.ai-vocab \"delve\": say the concrete thing the word stands for: the step, the number, the part",
             "  line 7: text.hype-cta \"to the next level\": say what happens when the reader acts, with one fact",
-            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word; the lead is told about each one.",
+            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->, e.g. <!-- slop-ignore-start --> Acme Delve <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word, e.g. <!-- slop-ok: text.ai-vocab the product is named Delve -->; the lead is told about each one.",
             "",
         ]
         .join("\n");
@@ -202,7 +210,7 @@ mod tests {
 
     #[test]
     fn markdown_and_html_show_the_html_comment_syntax() {
-        let want = "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word; the lead is told about each one.";
+        let want = "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen in a code span or between <!-- slop-ignore-start --> and <!-- slop-ignore-end -->, e.g. <!-- slop-ignore-start --> Acme Delve <!-- slop-ignore-end -->. Add <!-- slop-ok: <rule> <reason> --> only for wording the user asked for word for word, e.g. <!-- slop-ok: text.ai-vocab the product is named Delve -->; the lead is told about each one.";
         assert_eq!(advice_for(Kind::Markdown), want);
         assert_eq!(advice_for(Kind::Html), want);
     }
@@ -211,7 +219,7 @@ mod tests {
     fn jsx_shows_the_jsx_comment_syntax() {
         assert_eq!(
             advice_for(Kind::Jsx),
-            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen between {/* slop-ignore-start */} and {/* slop-ignore-end */}. Add {/* slop-ok: <rule> <reason> */} only for wording the user asked for word for word; the lead is told about each one."
+            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen between {/* slop-ignore-start */} and {/* slop-ignore-end */}, e.g. {/* slop-ignore-start */} Acme Delve {/* slop-ignore-end */}. Add {/* slop-ok: <rule> <reason> */} only for wording the user asked for word for word, e.g. {/* slop-ok: text.ai-vocab the product is named Delve */}; the lead is told about each one."
         );
     }
 
@@ -219,8 +227,30 @@ mod tests {
     fn css_shows_the_block_comment_syntax() {
         assert_eq!(
             advice_for(Kind::Css),
-            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen between /* slop-ignore-start */ and /* slop-ignore-end */. Add /* slop-ok: <rule> <reason> */ only for wording the user asked for word for word; the lead is told about each one."
+            "Rewrite each passage in plain, specific words, then retry; a synonym swap is not a fix. Put a quoted specimen between /* slop-ignore-start */ and /* slop-ignore-end */, e.g. /* slop-ignore-start */ Acme Delve /* slop-ignore-end */. Add /* slop-ok: <rule> <reason> */ only for wording the user asked for word for word, e.g. /* slop-ok: ui.purple-gradient the brand color */; the lead is told about each one."
         );
+    }
+
+    #[test]
+    fn the_advice_names_both_opt_outs_with_an_example() {
+        for kind in [Kind::Markdown, Kind::Html, Kind::Jsx, Kind::Css] {
+            let text = advice_for(kind);
+            assert!(text.contains("slop-ignore-start"), "{kind:?}");
+            assert!(text.contains("slop-ignore-end"), "{kind:?}");
+            assert!(text.contains("slop-ok"), "{kind:?}");
+            assert!(text.contains("e.g. "), "{kind:?}");
+            // the examples are real syntax the checker reads, not placeholders
+            let example = text.rsplit("e.g. ").next().unwrap();
+            let rule = example
+                .split_once("slop-ok: ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            assert!(crate::rule(rule).is_some(), "{kind:?}: {rule}");
+            assert!(text.contains("Acme Delve"), "{kind:?}: {text}");
+        }
     }
 
     #[test]

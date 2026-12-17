@@ -1170,6 +1170,31 @@ impl SaveCase {
         self.run(&argv)
     }
 
+    /// `save --repo` with the default flags (no `--agent`, which the CLI forbids with `--repo`).
+    fn save_repo(&self, extra: &[&str], kw: &[(&str, &str)]) -> Output {
+        let mut flags = vec![
+            ("type", "project"),
+            ("slug", "eval-probe"),
+            ("name", "Eval probe"),
+            ("description", "How the probe works"),
+            ("body", "Body."),
+        ];
+        for (k, v) in kw {
+            match flags.iter_mut().find(|f| f.0 == *k) {
+                Some(f) => f.1 = v,
+                None => flags.push((k, v)),
+            }
+        }
+        let mut argv: Vec<String> = vec!["save".into(), "--repo".into()];
+        for (k, v) in flags {
+            argv.push(format!("--{k}"));
+            argv.push(v.to_string());
+        }
+        argv.extend(extra.iter().map(|s| s.to_string()));
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        self.run(&argv)
+    }
+
     fn repo_text(&self) -> String {
         self.repo.display().to_string()
     }
@@ -1184,7 +1209,7 @@ mod save_cli_test {
             return;
         }
         let s = SaveCase::new();
-        assert!(!s.case.anth.exists());
+        assert!(!s.case.anth.join("approved-repos.json").exists());
         let p = s.save(&[], &[]);
         // the repo is not approved: the note is saved and kept out of git, and the save says so
         assert_eq!(
@@ -1206,8 +1231,141 @@ mod save_cli_test {
                 .join(".claude/agent-memory/anthology-scout/MEMORY.md")
                 .is_file()
         );
-        assert!(!s.case.anth.exists());
         assert_eq!(fs::read_dir(&s.case.data).expect("ls").count(), 0);
+        // The once-per-repo warning marker lives in state.json; an unapproved save never records
+        // an approval.
+        assert!(!s.case.anth.join("approved-repos.json").exists());
+    }
+
+    #[test]
+    fn test_save_repo_in_an_unapproved_repo_degrades_to_agent_scope() {
+        if !needs_git() {
+            return;
+        }
+        let s = SaveCase::new();
+        let expected = ".claude/agent-memory/anthology-main/project-eval-probe.md";
+        let p = s.save_repo(&[], &[]);
+        assert_eq!(
+            (p.code, p.stdout_text()),
+            (0, format!("created {expected} in {}\n", s.repo_text())),
+            "{}",
+            p.stderr_text()
+        );
+        let err = p.stderr_text();
+        assert!(err.contains("/anthology:setup"), "{err}");
+        assert!(err.contains("agent notes need no approval"), "{err}");
+        assert!(err.contains("saved as an agent note"), "{err}");
+        assert!(err.contains("kept out of git"), "{err}");
+        // Nothing went into repo memory, which is for approved repos only.
+        assert!(!s.repo.join(".claude/memory").exists());
+        let n = notes::parse_note(&s.repo.join(expected)).expect("note");
+        assert_eq!(
+            (n.name.as_str(), n.kind.as_deref()),
+            ("Eval probe", Some("project"))
+        );
+        assert!(
+            s.repo
+                .join(".claude/agent-memory/anthology-main/MEMORY.md")
+                .is_file()
+        );
+        // The same safety rule still keeps the note out of git.
+        assert_eq!(
+            git(
+                &s.case.env,
+                &s.repo,
+                &["check-ignore", "-q", "--", expected]
+            )
+            .code,
+            0
+        );
+        assert_eq!(git(&s.case.env, &s.repo, &["add", "-A"]).code, 0);
+        let listed = git(&s.case.env, &s.repo, &["diff", "--cached", "--name-only"]);
+        assert!(
+            !listed.stdout_text().contains("agent-memory"),
+            "{}",
+            listed.stdout_text()
+        );
+    }
+
+    #[test]
+    fn test_unapproved_warning_is_once_per_repo() {
+        if !needs_git() {
+            return;
+        }
+        let s = SaveCase::new();
+        let first = s.save_repo(&[], &[]);
+        assert_eq!(first.code, 0, "{}", first.stderr_text());
+        assert!(first.stderr_text().contains("not approved"));
+        let second = s.save_repo(
+            &[],
+            &[("slug", "eval-probe-two"), ("name", "Eval probe two")],
+        );
+        assert_eq!(second.code, 0, "{}", second.stderr_text());
+        assert!(
+            !second.stderr_text().contains("not approved"),
+            "{}",
+            second.stderr_text()
+        );
+        // The marker is bounded and keyed by this repo, in state.json rather than the approvals.
+        let key = repo::repo_key(&s.repo, &s.case.env, &RealGit);
+        let state =
+            json::loads(&fs::read_to_string(s.case.anth.join("state.json")).expect("state"))
+                .expect("json");
+        let warned = state
+            .as_object()
+            .and_then(|m| m.get("unapproved_repo_warned"))
+            .and_then(Value::as_array)
+            .expect("marker");
+        assert!(warned.iter().any(|v| v.as_str() == Some(key.as_str())));
+        assert!(warned.len() <= 64, "{}", warned.len());
+    }
+
+    #[test]
+    fn test_long_log_style_note_gets_a_replace_nudge() {
+        if !needs_git() {
+            return;
+        }
+        let s = SaveCase::new();
+        let mut body = String::new();
+        for i in 0..45 {
+            body.push_str(&format!("- 2026-01-{:02}: entry {i}\n", i % 28 + 1));
+        }
+        let p = s.save(&[], &[("body", body.as_str())]);
+        assert_eq!(p.code, 0, "{}", p.stderr_text());
+        let err = p.stderr_text();
+        assert!(err.contains("long log-style note"), "{err}");
+        assert!(err.contains("--replace"), "{err}");
+        let short = s.save(
+            &[],
+            &[("slug", "short"), ("name", "Short"), ("body", "One line.")],
+        );
+        assert_eq!(short.code, 0, "{}", short.stderr_text());
+        assert!(
+            !short.stderr_text().contains("long log-style note"),
+            "{}",
+            short.stderr_text()
+        );
+    }
+
+    #[test]
+    fn test_save_repo_in_an_approved_repo_still_uses_repo_memory() {
+        if !needs_git() {
+            return;
+        }
+        let s = SaveCase::new();
+        approve(&s.case, &s.repo);
+        let p = s.save_repo(&[], &[]);
+        assert_eq!(p.code, 0, "{}", p.stderr_text());
+        assert!(
+            s.repo
+                .join(".claude/memory/project-eval-probe.md")
+                .is_file()
+        );
+        assert!(
+            !p.stderr_text().contains("not approved"),
+            "{}",
+            p.stderr_text()
+        );
     }
 
     #[test]

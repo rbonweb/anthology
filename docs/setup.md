@@ -8,6 +8,9 @@ It checks your machine, then shows every change and applies them only after you 
 
 1. **Doctor.** Checks:
    - the `anthology` binary that the guardrails use is installed and matches its `anthology.lock`;
+   - the installed guardrails/wrapper version against `anthology.lock` and the version the plugin manager records, so a stale wrapper or plugin entry is named (`guardrails_version`);
+   - whether the current repo is approved for Anthology memory; when it is not, the check prints the one-step command that approves it (`repo_approval`, see [One-step repo approval](#one-step-repo-approval));
+   - the project's generic CI tool list from `.claude/anthology.json` (`ci_tools`), only when the project opts in with a list (see [CI runner tool preflight](ci-runners.md#ci-runner-tool-preflight));
    - `node` and `docker` are on your path, and Docker is running;
    - BrowserOS Neo is installed or configured as an MCP server. It is found as any `BrowserOS*.app` in `/Applications` or `~/Applications`, a `browseros` binary on your path, or an MCP server in any scope. A separate check says whether that server is named `browseros-neo`, because agents call `mcp__browseros-neo__*`;
    - the ATL binary and the platform. On Windows, setup refuses and stops.
@@ -118,6 +121,23 @@ A lead session can message its nested agents too. `ListAgents` lists each runnin
 Setup sets `model` to `"sonnet"` and `advisorModel` to `"opus"` in `~/.claude/settings.json` (see step 4 above). Sonnet runs the session, and Opus is the advisor it consults at decision points. For a planning-heavy session, run `/model opus` to get full Opus.
 
 The Opus advisor works on the Anthropic API directly. Behind an LLM gateway (`ANTHROPIC_BASE_URL` set) it can be silently off: the session runs on Sonnet alone and nothing says so. This was measured once, behind one gateway, with `advisorModel` set and the advisor not attached. The cause is not confirmed: Claude Code's binary gates the advisor on the provider, a flag and the model, and which one held it back was not determined. Run `/advisor` to check. If it is off, use `/model opus` for planning-heavy sessions. `/advisor off` turns the advisor off.
+
+## One-step repo approval
+
+The preview's `memory.repo` says `approved: false` for a repo you have not approved, and shows `approval_command`: `anthology setup approve --cwd <path>`. That command calls Anthology's existing generic repo-approval mechanism once, with the repo at `<path>`: it records the approval, lifts the note exclusion and adds the union merge attributes. It does not implement any `anthology-mem` command, and it changes nothing outside that repo. Doctor's `repo_approval` check prints the same one-step command while the repo is unapproved; once approved, the check reports it and the command is no longer shown. See [Doctor](doctor.md#repo-approval-repoapproval).
+
+You can also let the full `/anthology:setup` apply approve the repo as part of its memory step. `anthology setup approve` is for the case where you only want that one step, for example after a doctor message in a repo where the rest of setup is already in place.
+
+## Command preflight and the approval cache
+
+`anthology setup preflight --line <command> --mode <default|auto|bypass> [--record]` is the classifier behind Anthology's permission preflight. It reads a command line and reports a `kind`, a stable `shape`, whether that shape is already `cached`, whether it is `approved` in the given mode, and a `shim` when one can be offered. It never runs the command.
+
+- A delete of literal paths only (`rm`, `rmdir` or `unlink`, with no glob, variable, substitution, tilde or brace) gets a **literal-path shim**: a narrow `Bash(<verb> -- <literal paths>)` rule that names exactly those paths. Setup offers this in place of a broad permission such as `Bash(rm *)`. The shim is never built for a non-literal target.
+- A line that matches a built-in Claude Code deny marker (a sensitive path, a force flag, a pipe into a shell) is reported as `denial`. It is never cached and never offered a shim: the preflight cannot override a built-in deny, and all Anthology safety rules still hold.
+- With `--record`, a cacheable shape is written to `~/.claude/anthology/state.json` under `perm_approval_cache`. The cache is bounded: at most 64 shapes are kept, and the oldest entry is dropped when it is full. Entries hold a count, not the raw command line, so the file cannot grow with the text of what you ran.
+- In `bypass` and `auto` mode a shape in the cache is reported as already approved, so an agent that runs the same literal delete again is not prompted again. In `default` mode the cache is consulted but the decision is still yours. A denial is never answered from the cache.
+
+`anthology setup remove` clears the cache along with the rest of setup's state (see [Removing](#removing)).
 
 ## Updating
 

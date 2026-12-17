@@ -23,8 +23,10 @@
 // call, and on `agent.spawn` (`spawnGuard`, called by index.ts), which also sees a resume through
 // SendMessage, a fork and a workflow `agent()` under a subagent. The guard holds in an embedded
 // host too.
-// The lead's checks fail open: any error lets the call through as it was. The guard fails closed:
-// a switch that cannot be read leaves it on, and any other error refuses the start.
+// The lead's checks fail open: any error lets the call through as it was, and there is no per-turn
+// budget or throttle, so a parallel block that starts every independent helper goes out as written.
+// The guard fails closed: a switch that cannot be read leaves it on, and any other error refuses
+// the start.
 // ANTHOLOGY_DISPATCH_CHECK=0 (or ANTHOLOGY_MODS=0) turns it all off.
 import type { EngineInterface, On } from 'claude-code'
 import { isEmbeddedHost } from './delegation.ts'

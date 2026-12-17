@@ -714,9 +714,9 @@ mod tests {
     #[test]
     fn the_switch_allows_before_the_input_is_read() {
         let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("a.md");
+        let file = std::path::PathBuf::from("docs/a.md");
         let raw = format!(
-            r#"{{"tool_name":"Write","tool_input":{{"file_path":"{}","content":"We delve into it."}}}}"#,
+            r#"{{"tool_name":"Write","cwd":"/w","tool_input":{{"file_path":"{}","content":"We delve into it."}}}}"#,
             file.display()
         );
         let env = Env::default().with_os("HOME", tmp.path().join("user"));
@@ -733,9 +733,9 @@ mod tests {
 
     /// A Write of a tell to a file that does not exist, as hook input, and an env for it.
     fn tell_input(tmp: &tempfile::TempDir) -> (Env, String) {
-        let file = tmp.path().join("a.md");
+        let file = std::path::PathBuf::from("docs/a.md");
         let raw = format!(
-            r#"{{"tool_name":"Write","tool_input":{{"file_path":"{}","content":"We delve into it."}}}}"#,
+            r#"{{"tool_name":"Write","cwd":"/w","tool_input":{{"file_path":"{}","content":"We delve into it."}}}}"#,
             file.display()
         );
         (Env::default().with_os("HOME", tmp.path().join("user")), raw)
