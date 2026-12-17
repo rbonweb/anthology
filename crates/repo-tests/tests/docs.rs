@@ -50,12 +50,13 @@ const PUBLIC_DOCS: [&str; 4] = [
 ];
 
 /// The pages the README links under Documentation: the detail the README leaves out.
-const DOC_PAGES: [&str; 14] = [
+const DOC_PAGES: [&str; 16] = [
     "docs/agents.md",
     "docs/atl.md",
     "docs/binary.md",
     "docs/board.md",
     "docs/check-repo.md",
+    "docs/doctor.md",
     "docs/guardrails.md",
     "docs/helper.md",
     "docs/inbox.md",
@@ -65,6 +66,7 @@ const DOC_PAGES: [&str; 14] = [
     "docs/setup.md",
     "docs/skill-packs.md",
     "docs/slop-gate.md",
+    "docs/tasks.md",
 ];
 
 /// Every public document: the root ones and the pages under docs/.

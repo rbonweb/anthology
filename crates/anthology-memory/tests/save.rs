@@ -655,13 +655,15 @@ mod approval {
         }
         let c = Case::unapproved();
         let p = c.save_repo(&[]);
-        assert_eq!(p.code, 1, "{}", p.stdout_text());
+        assert_eq!(p.code, 0, "{}", p.stdout_text());
         let err = p.stderr_text();
         assert!(
             err.contains("not approved") && err.contains("/anthology:setup"),
             "{err}"
         );
-        assert!(!c.repo.join(".claude").exists());
+        // An unapproved save degrades to an agent note and stays out of git.
+        assert!(c.repo.join(".claude/agent-memory/anthology-main/project-eval-probe.md").is_file());
+        assert!(!c.repo.join(".claude/memory").exists());
         // the same save works once the repo is approved
         approve(&c.repo, &c.case.env, &RealGit).expect("approve");
         ok(c.save_repo(&[]));

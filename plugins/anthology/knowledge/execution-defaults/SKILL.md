@@ -25,7 +25,7 @@ Launch all independent work in one parallel block, in the same turn. Do not rele
 
 ## Machine speed, event-driven waits
 
-Work at machine speed: no sleeps, no repeated checks, no timer polling, and no human-style pacing. Use an event-driven watch — a command that exits on its own, or a watcher with a named wake-up condition. Hand an inherent wait (CI, a release, a port, a container exit) to an ops watcher with that condition and carry on. End a turn with the wake-up condition recorded, never with a watcher that has no wake-up.
+Work at machine speed: no sleeps, no repeated checks, no timer polling, and no human-style pacing. Use an event-driven watch — a command that exits on its own, or a watcher with a named wake-up condition. Hand an inherent wait (CI, a release, a port, a container exit) to an ops watcher with that condition and carry on. End a turn with the wake-up condition recorded, never with a watcher that has no wake-up. Exception: a multi-hour build may keep the one scheduled `[anthology:quiet-check]` check from `large-builds`; that is a session-level wake-up, not in-turn polling. A bounded child wait uses `anthology watch --timeout <dur> -- <command>`.
 
 ## Project rules stay in the repo
 
