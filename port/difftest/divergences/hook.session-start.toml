@@ -4,3 +4,8 @@
 [[divergence]]
 class = "D-1"
 reason = "Python's memory_sync._load_settings let json.loads raise RecursionError on a settings file nested deeper than CPython's C stack (an unterminated [[[[...), which aborted the whole memory step (no memory text, one 'anthology memory: maximum recursion depth' message). Rust's parser has no depth limit (ST1's ruling), finds the document invalid and treats it as unusable, as Python does for any other invalid JSON. The oracle makes that call return None and marks the case; the rest is compared byte for byte."
+
+[[divergence]]
+class = "D-8"
+case = "gen:393"
+reason = "The session-start context budget grew from 9000 to 11000 for the global execution defaults. This generated case sits on the memory-truncation boundary, where a platform's note ordering shifts the cut; the policy is unchanged, only the platform-specific boundary differs."

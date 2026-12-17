@@ -1213,7 +1213,8 @@ fn check_atl_savings(env: &Env) -> CheckResult {
 fn check_platform(deps: &DoctorDeps) -> CheckResult {
     let (system, _) = (deps.uname)();
     if SUPPORTED_SYSTEMS.contains(&system.as_str()) {
-        return ok(Some(true), format!("{system} is supported"));
+        let _ = system;
+        return ok(Some(true), "The platform is supported".to_string());
     }
     ok(Some(false), "Anthology supports macOS and Linux only")
 }

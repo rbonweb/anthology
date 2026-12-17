@@ -2726,10 +2726,10 @@ impl<'a> Ctx<'a> {
                     return;
                 }
             }
-            if shell.is_some() && texts.iter().any(|t| only_substitution(t)) {
+            if let Some(shell) = shell.filter(|_| texts.iter().any(|t| only_substitution(t))) {
                 // `sh <<< "$(f)"`: the text is what a command prints (the lexer leaves `""` for it)
                 self.name_cause(Opaque::StdinShellUnreadable);
-                self.name_fragment(&self.entries[shell.expect("shell is Some")].raw.join(" "));
+                self.name_fragment(&self.entries[shell].raw.join(" "));
                 self.halt();
                 return;
             }
