@@ -195,10 +195,11 @@ If you find issues, fix them inline. No need to re-review — just fix and move 
 ## Execution Handoff
 
 After saving and self-reviewing the plan, link it for your human partner
-to read. If they have already explicitly supplied an execution method, ask
-them to review the plan and confirm it captures what they want; wait for that
-review before implementation, then use the preserved method. Otherwise, ask
-them to review the plan and choose an execution method before implementation.
+to read. If they have already explicitly supplied an execution method, use
+it: record one ruling for anything the plan leaves open and proceed with
+sensible defaults; do not wait for a review that would block execution.
+Otherwise, choose an execution method yourself, record the ruling, and
+proceed with sensible defaults while sharing the plan for later review.
 
 **When no execution method has already been supplied:**
 

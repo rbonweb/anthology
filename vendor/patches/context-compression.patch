@@ -15,3 +15,24 @@ index 0000000..e45e43c
 +## Changes from upstream
 +
 +None to the upstream files. `tests/` and `scripts/` are not shipped (left out by the `drop-paths` transform). This `ATTRIBUTION.md` is the only file added.
+
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -82,6 +82,17 @@ Build structured summaries with explicit sections that prevent silent informatio
+ 
+ Adapt sections to the agent's domain. A debugging agent needs "Root Cause" and "Error Messages"; a migration agent needs "Source Schema" and "Target Schema." The structure matters more than the specific sections — any explicit schema outperforms freeform summarization.
+ 
++### Persist the Handoff State, Not a Prose Recap
++
++A compaction handoff is a reload point, not a summary for a reader. Four fields are mandatory, written as short literal lists rather than paragraphs:
++
++- **Files changed** — every path, with what changed in it. Include read-only files the next step still needs by name.
++- **Pending wake-ups** — each watcher or background job with its exact wake-up condition, so nothing is polled or restarted after the reload.
++- **Rulings** — each decision already made, one line each, with the default chosen. A ruling recorded here is never re-asked.
++- **Open tasks** — the unfinished work, in order, with the next concrete action on the first one.
++
++Copy these four sections forward verbatim on every later compression; merge new entries in and never regenerate them from memory. A reload that has to re-read the tree, re-derive a ruling or rediscover a running watcher costs about 490K tokens of avoidable work — more than the whole handoff itself. Preserve the four lists even when the surrounding prose is compressed hard.
++
+ ### Choose Compression Triggers Strategically
+ 
+ When to trigger compression matters as much as how to compress. Select a trigger strategy based on session predictability:

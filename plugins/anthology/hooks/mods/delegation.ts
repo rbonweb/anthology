@@ -7,10 +7,10 @@
 //     file), and lets through the lead's own notes (memory, plans, `.superpowers/`), files that are
 //     not project code (the Claude config folder; anything outside every git repo; a file in the
 //     repo that git ignores and does not track, which only the main checkout holds and no agent in a
-//     worktree can write: `isLocalSetup`, never anything under `.git`) and a tiny fix: one Edit,
-//     at most 3 per turn, all in one file, counted only when the edit succeeded. How tiny depends
-//     on the risk: 5 lines and about 2 KB; a small config file 15 lines; a pure deletion 30 lines
-//     and 4 KB.
+//     worktree can write: `isLocalSetup`, never anything under `.git`) and a tiny fix: an Edit,
+//     with no count or one-file limit. How tiny depends on the risk: 5 lines and about 2 KB; a small
+//     config file 15 lines; a pure deletion 30 lines and 4 KB. Merge and worktree operations belong
+//     in the lead's own `git -C <path>` calls, never in an agent's `EnterWorktree` request.
 // Only those three file tools are gated: a dispatch (the `Agent` tool) to any agent, the project's
 // own included, is never touched, and neither is a call to any other tool.
 // A repo approved in setup can switch the mod off with `"delegation": false` in its
@@ -28,16 +28,13 @@
 import type { EngineInterface, On, PromptComposeSection } from 'claude-code'
 import { modsOff, onAbsolutePath, runAnthology } from './util.ts'
 
-// Two values in `$.state`, declared in types/anthology.d.ts. `delegation`: the file the lead
-// edited this turn and how many edits it has used. `coordinator`: whether the prompt carries the
-// coordinator section (set by prompt.compose; unset or false makes a refusal carry the rule).
-const budget = { plugin: 'anthology', key: 'delegation' } as const
+// One value in `$.state`, declared in types/anthology.d.ts: `coordinator`, whether the prompt
+// carries the coordinator section (set by prompt.compose; unset or false makes a refusal carry the
+// rule). Inline edits have no budget: every tiny Edit passes the same size guard on its own.
 const coordinator = { plugin: 'anthology', key: 'coordinator' } as const
-const NO_EDITS = { file: '', edits: 0 }
 
 const MAX_EDIT_LINES = 5
 const MAX_EDIT_CHARS = 2048
-const MAX_EDITS_PER_TURN = 3
 // Risk, not only size. A pure deletion adds nothing to review; a small config file is read at a
 // glance. Code that is added or changed stays at MAX_EDIT_LINES.
 const MAX_DELETE_LINES = 30
@@ -56,11 +53,11 @@ const COORDINATOR: PromptComposeSection = {
   id: 'anthology:coordinator',
   scope: 'session',
   text:
-    'Coordinator: you lead, you do not make. Plan, brief agents, check their work and merge. ' +
+    'Coordinator: you lead, you do not make. Plan, brief agents, check their work and merge: ' +
+    'git -C <path>, no EnterWorktree. ' +
     "Hand every change to the agent the session's agent choice names, else " +
     'anthology:implementer, anthology:debugger, anthology:docs-writer or anthology:ui-designer. ' +
-    'Inline only a fix of at most a few lines in one file that the user asked for (5 lines, ' +
-    '3 edits a turn). Memory, plans, .superpowers are yours.',
+    'Inline only a fix of at most a few lines in one file that the user asked for (5 lines). Notes are yours.',
 }
 
 /**
@@ -325,7 +322,7 @@ function limitsFor(file: string, deleting: boolean): { what: string; lines: numb
   return { what: 'an inline fix', lines: MAX_EDIT_LINES, chars: MAX_EDIT_CHARS }
 }
 
-/** Why an Edit is not a tiny fix, or undefined when it is one (before the budget is looked at). */
+/** Why an Edit is not a tiny fix, or undefined when it is one, by size alone. */
 function whyNotTiny(e: object, file: string): string | undefined {
   if ((e as { readonly replace_all?: unknown }).replace_all === true) {
     return 'replace_all is not an inline fix'
@@ -341,35 +338,6 @@ function whyNotTiny(e: object, file: string): string | undefined {
     return `${limit.what} is at most about ${Math.round(limit.chars / 1024)} KB changed and this one is ${chars} characters`
   }
   return undefined
-}
-
-/**
- * Spends one edit of this turn's tiny-fix budget on `file`; returns why not when the budget is
- * gone or the turn already edited another file, undefined when it is spent. Compare-and-set, so
- * two calls in parallel cannot both take the last edit. The edit gives it back if it fails.
- */
-async function reserveTinyFix($: EngineInterface, file: string): Promise<string | undefined> {
-  const where = (await resolvePath($, file)) ?? file
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const { value, version } = await $.state.get(budget)
-    const used = value ?? NO_EDITS
-    if (used.edits >= MAX_EDITS_PER_TURN) return `this turn already used its ${MAX_EDITS_PER_TURN} inline edits`
-    if (used.edits > 0 && used.file !== where) return `this turn's inline edits are already in ${used.file}`
-    const set = await $.state.set(budget, { file: where, edits: used.edits + 1 }, { ifVersion: version })
-    if (set.isSet) return undefined
-  }
-  return 'the inline edit budget is busy'
-}
-
-async function releaseTinyFix($: EngineInterface): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const { value, version } = await $.state.get(budget)
-    const used = value ?? NO_EDITS
-    if (used.edits <= 0) return
-    const left = used.edits - 1
-    const set = await $.state.set(budget, { file: left === 0 ? '' : used.file, edits: left }, { ifVersion: version })
-    if (set.isSet) return
-  }
 }
 
 /** The agent the change belongs to, by the file it is for. */
@@ -449,8 +417,9 @@ async function refusal($: EngineInterface, tool: string, file: string, why: stri
     `anthology: the lead hands off making and changing (${why}). ` +
     `Dispatch the agent the session's agent choice names for this job, else ${agent}${bug}, and send this as it is:\n` +
     `  Agent({ subagent_type: "${agent}", description: "${snippetText(handoff.description)}", prompt: "${snippetText(handoff.prompt)}" })\n` +
-    `Inline only: an Edit of at most ${MAX_EDIT_LINES} lines (${MAX_CONFIG_LINES} in a config file, ${MAX_DELETE_LINES} for a pure deletion) ` +
-    `in one file, at most ${MAX_EDITS_PER_TURN} per turn. Files outside a git repo, the Claude config folder and files in the repo that git ignores and does not track (a gitignored and untracked file is local setup no agent can reach) are yours. ` +
+    `Inline only: an Edit of at most ${MAX_EDIT_LINES} lines (${MAX_CONFIG_LINES} in a config file, ${MAX_DELETE_LINES} for a pure deletion), ` +
+    `with no count or one-file limit. For merges and worktree ops use git -C <path>; never request EnterWorktree from an agent. ` +
+    `Files outside a git repo, the Claude config folder and files in the repo that git ignores and does not track (a gitignored and untracked file is local setup no agent can reach) are yours. ` +
     `Set ANTHOLOGY_DELEGATION=0, or "delegation": false in .claude/anthology.json of a repo approved in /anthology:setup, to turn this off.${rule}`
   )
 }
@@ -501,12 +470,6 @@ export function registerDelegation(on: On): void {
     return { sections: [...r.sections, COORDINATOR] }
   }).catch(($, e, next) => next(e))
 
-  // The budget is per turn of the main loop: a subagent's own turn leaves it alone.
-  on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await $.state.set(budget, NO_EDITS)
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
   // Two jobs, in this order. First the mask marker (masking.ts): a Write, Edit, MultiEdit or
   // NotebookEdit whose new text holds it is refused, whoever makes it and whatever the file is, so
   // a placeholder never replaces a real value on disk. Then the delegation rules, which gate the
@@ -522,11 +485,6 @@ export function registerDelegation(on: On): void {
     if (await isLocalSetup($, file)) return next(e)
     const why = e.tool === 'Edit' ? whyNotTiny(e, file) : `a ${e.tool} is never an inline fix`
     if (why !== undefined) return { deny: await refusal($, e.tool, file, why) }
-    const busy = await reserveTinyFix($, file)
-    if (busy !== undefined) return { deny: await refusal($, e.tool, file, busy) }
-    // Only an edit that went through keeps its place in the budget.
-    const r = await next(e)
-    if (r.deny !== undefined || r.isError === true) await releaseTinyFix($)
-    return r
+    return next(e)
   }).catch(($, e, next) => next(e))
 }

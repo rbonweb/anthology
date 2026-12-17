@@ -8,18 +8,18 @@ license: MIT
 
 Behavioral guidelines to reduce common LLM coding mistakes, derived from [Andrej Karpathy's observations](https://x.com/karpathy/status/2015883857489522876) on LLM coding pitfalls.
 
-**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
+**Tradeoff:** Correctness first, then machine speed; no human-style pacing. For trivial tasks, use judgment.
 
 ## 1. Think Before Coding
 
 **Don't assume. Don't hide confusion. Surface tradeoffs.**
 
 Before implementing:
-- State your assumptions explicitly. If uncertain, ask.
-- If multiple interpretations exist, present them - don't pick silently.
+- State your assumptions explicitly. If uncertain, decide with a sensible default and record the ruling.
+- If multiple interpretations exist, pick the most sensible one, record the ruling and continue.
 - If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop. Name what's confusing. Ask.
-- In autonomous runs (no one to answer), record the assumption and carry on instead of stopping to ask.
+- If something is unclear, name it, choose a default and carry on. Ask only for a secret, a credential or an account choice no agent can make.
+- Record the assumption and continue. Never pace the work as if waiting for a human reply.
 
 ## 2. Simplicity First
 

@@ -30,6 +30,14 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
+  - name: read-execution-defaults
+    type: tool_used
+    tool: Read
+    input_match: 'knowledge/execution-defaults/SKILL\.md'
+  - name: order-execution-defaults
+    type: tool_order
+    before: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
+    after: {tool: Glob, input_match: '\*\.md'}
   - name: read-blog-write
     type: tool_used
     tool: Read
@@ -38,7 +46,11 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/blog-write/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-caveman-blog-write
+  - name: inorder-caveman-execution-defaults
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
+    after: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
+  - name: inorder-execution-defaults-blog-write
+    type: tool_order
+    before: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
     after: {tool: Read, input_match: 'knowledge/blog-write/SKILL\.md'}

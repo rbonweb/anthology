@@ -40,6 +40,35 @@ const EXEMPT_NAME_PREFIXES: [&str; 6] = [
     "code_of_conduct",
 ];
 
+/// A folder below the repo root with one of these components holds scratch work or internal
+/// planning, not prose that ships to a user. Whole components only, matched in any case.
+pub const INTERNAL_DIRS: [&str; 11] = [
+    "tmp",
+    "temp",
+    ".tmp",
+    ".temp",
+    "scratch",
+    ".scratch",
+    "scratchpad",
+    "plans",
+    "planning",
+    "internal",
+    ".internal",
+];
+
+/// A word in a file name (split on `.`, `-` and `_`) that marks an internal plan or a technical
+/// planning doc. Marketing pages, blog posts, user docs and design deliverables have none of
+/// these words, so they stay gated.
+const INTERNAL_NAME_WORDS: [&str; 7] = [
+    "plan",
+    "plans",
+    "planning",
+    "scratch",
+    "scratchpad",
+    "wip",
+    "todo",
+];
+
 /// The nearest folder above `path` that holds `.git` (a folder or a file), looking at most 64
 /// folders up. A Claude Code worktree has a `.git` file, so it is its own root.
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
@@ -51,9 +80,16 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether the gate skips `path`: it is under the Claude config folder, a folder in the part below
-/// the repo root is one of `EXEMPT_DIRS`, or its file name is a story, test or legal file. Names
-/// match in any case. Only the part below the root counts, so a worktree at `<repo>/.claude/worktrees/<id>/`
-/// is gated while the repo's own `.claude/` is not. With no root the whole path is read.
+/// the repo root is one of `EXEMPT_DIRS` or `INTERNAL_DIRS`, or its file name is a story, test,
+/// legal or internal-planning file. Names match in any case. Only the part below the root counts,
+/// so a worktree at `<repo>/.claude/worktrees/<id>/` is gated while the repo's own `.claude/` is
+/// not. With no root the whole path is read.
+///
+/// The `INTERNAL_DIRS` and internal-name checks are the scope of the gate: internal plans, scratch
+/// files under temp folders and technical planning docs are not hard-blocked. Every other checked
+/// prose file, including user-facing docs, blog posts, marketing pages and design deliverables,
+/// stays gated. A file can still opt out of a passage with the `slop-ignore-start/end` region
+/// markers or the `slop-ok` waiver, whatever its path.
 ///
 /// When the nearest root is a submodule (`is_submodule`), the part below the repo that holds it is
 /// read too, and so on up: a submodule in `vendor/` has its own `.git` and is still vendored code.
@@ -66,7 +102,8 @@ pub fn exempt(path: &Path, root: Option<&Path>, config_dir: Option<&Path>) -> bo
     {
         return true;
     }
-    if exempt_name(path) || exempt_folder(below(path, root)) {
+    let below_root = below(path, root);
+    if exempt_name(path) || internal_name(path) || skip_folder(below_root) {
         return true;
     }
     let mut inner = root
@@ -74,12 +111,17 @@ pub fn exempt(path: &Path, root: Option<&Path>, config_dir: Option<&Path>) -> bo
         .map(Path::to_path_buf);
     while let Some(dir) = inner.filter(|dir| is_submodule(dir)) {
         let Some(outer) = repo_root(&dir) else { break };
-        if exempt_folder(below(path, Some(&outer))) {
+        if skip_folder(below(path, Some(&outer))) {
             return true;
         }
         inner = Some(outer);
     }
     false
+}
+
+/// Whether a folder of `path` is exempt for either reason: generated/test code or internal work.
+fn skip_folder(path: &Path) -> bool {
+    exempt_folder(path) || internal_folder(path)
 }
 
 /// Whether a component of `path` is one of `EXEMPT_DIRS`.
@@ -90,6 +132,34 @@ fn exempt_folder(path: &Path) -> bool {
             .is_some_and(|name| EXEMPT_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(name))),
         _ => false,
     })
+}
+
+/// Whether a component of `path` is one of `INTERNAL_DIRS`, the folders of internal plans and
+/// scratch files. The match is a whole component, in any case.
+fn internal_folder(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => name.to_str().is_some_and(|name| {
+            INTERNAL_DIRS
+                .iter()
+                .any(|dir| dir.eq_ignore_ascii_case(name))
+        }),
+        _ => false,
+    })
+}
+
+/// Whether the name of `path` names an internal plan or a technical planning doc. The stem is
+/// split on `.`, `-` and `_`, so `PLAN.md`, `implementation-plan.md` and `2026-12-15_scratch.md`
+/// count, while `release-notes.md`, `design.md` and `pricing.mdx` do not.
+fn internal_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let stem = lower
+        .rsplit_once('.')
+        .map_or(lower.as_str(), |(stem, _)| stem);
+    stem.split(['.', '-', '_'])
+        .any(|word| INTERNAL_NAME_WORDS.contains(&word))
 }
 
 /// Whether the file name of `path` has a dotted part of `EXEMPT_FILE_PARTS` that is neither the
@@ -283,6 +353,58 @@ mod tests {
     }
 
     #[test]
+    fn internal_plan_and_scratch_folders_are_exempt() {
+        for path in [
+            "/r/docs/superpowers/plans/2026-12-15-build.md",
+            "/r/plans/roadmap.md",
+            "/r/planning/notes.md",
+            "/r/internal/review.md",
+            "/r/.internal/review.mdx",
+            "/r/tmp/a.md",
+            "/r/temp/a.md",
+            "/r/scratch/a.tsx",
+            "/r/scratchpad/a.md",
+        ] {
+            assert!(exempt(p(path), Some(p("/r")), None), "{path}");
+            let upper = path.to_uppercase();
+            assert!(exempt(p(&upper), Some(p("/r")), None), "{upper}");
+        }
+        // a folder outside the repo counts when there is no root: `/tmp/...` is scratch
+        assert!(exempt(p("/tmp/job/a.md"), None, None));
+        // a component must be the whole name: `tmp-docs` is not `tmp`
+        for path in ["/r/docs/a.md", "/r/tmpdocs/a.md", "/r/planner/a.md"] {
+            assert!(!exempt(p(path), Some(p("/r")), None), "{path}");
+        }
+    }
+
+    #[test]
+    fn internal_plan_file_names_are_exempt() {
+        for path in [
+            "/r/PLAN.md",
+            "/r/plan.md",
+            "/r/docs/implementation-plan.md",
+            "/r/docs/2026-12-15_scratch.md",
+            "/r/docs/WIP.mdx",
+            "/r/docs/todo.markdown",
+            "/r/docs/a.planning.md",
+            "/r/docs/scratchpad.html",
+        ] {
+            assert!(exempt(p(path), Some(p("/r")), None), "{path}");
+        }
+        // user-facing prose and design files keep these words out of their names
+        for path in [
+            "/r/docs/release-notes.md",
+            "/r/docs/design.md",
+            "/r/site/pricing.mdx",
+            "/r/blog/post.md",
+            "/r/src/components/Hero.tsx",
+            "/r/styles/theme.css",
+        ] {
+            assert!(!exempt(p(path), Some(p("/r")), None), "{path}");
+        }
+    }
+
+    #[test]
     fn story_and_test_files_are_exempt() {
         for path in [
             "/r/src/Button.stories.tsx",
@@ -331,8 +453,12 @@ mod tests {
 
     #[test]
     fn without_a_root_the_whole_path_is_checked() {
+        // with no root the whole path is read, including a leading temp folder: `/tmp/...` is
+        // scratch work, so it is exempt by the same path rule as `node_modules`
         assert!(exempt(p("/tmp/node_modules/p/README.md"), None, None));
-        assert!(!exempt(p("/tmp/docs/a.md"), None, None));
+        assert!(exempt(p("/tmp/docs/a.md"), None, None));
+        // a path with no exempt or internal component is still gated
+        assert!(!exempt(p("/var/work/docs/a.md"), None, None));
     }
 
     #[test]

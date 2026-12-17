@@ -118,21 +118,23 @@ pub fn check_explained_with(
     limits: &Limits,
     vars: Option<&dyn PathVars>,
 ) -> (Verdict, Option<Opaque>) {
-    let (verdict, cause, _) = check_named(tool_name, tool_input, home, limits, vars);
+    let (verdict, cause, _, _) = check_named(tool_name, tool_input, home, limits, vars);
     (verdict, cause)
 }
 
 /// [`check_explained_with`], and for a [`Verdict::TooComplex`] the construct anthology-shell named as the
 /// reason it stopped (`Analysis.named_stop`: "the command `unset`", "the assignment to `RANDOM`"), when it
-/// named one. Text for the block line only: the verdict is the one [`check_with`] gives.
+/// named one, plus the exact source fragment of that construct (`Analysis::stop_fragment`) when one was
+/// identified. Text for the block line only: the verdict is the one [`check_with`] gives.
 pub fn check_named(
     tool_name: &Value,
     tool_input: &Value,
     home: &str,
     limits: &Limits,
     vars: Option<&dyn PathVars>,
-) -> (Verdict, Option<Opaque>, Option<String>) {
+) -> (Verdict, Option<Opaque>, Option<String>, Option<String>) {
     let mut stop = None;
+    let mut fragment = None;
     let (verdict, cause) = if *limits == Limits::default() {
         run(
             tool_name,
@@ -143,6 +145,7 @@ pub fn check_named(
             true,
             vars,
             &mut stop,
+            &mut fragment,
         )
     } else {
         run(
@@ -154,9 +157,10 @@ pub fn check_named(
             true,
             vars,
             &mut stop,
+            &mut fragment,
         )
     };
-    (verdict, cause, stop)
+    (verdict, cause, stop, fragment)
 }
 
 /// [`check`] with the owner-directed D-8 parts left out: the FW-I readings of G1's own tables
@@ -175,6 +179,7 @@ pub fn check_without_d8(tool_name: &Value, tool_input: &Value, home: &str) -> Ve
         &DEFAULT_REGEXES,
         false,
         None,
+        &mut None,
         &mut None,
     )
     .0
@@ -210,6 +215,7 @@ fn run(
     fw: bool,
     vars: Option<&dyn PathVars>,
     stop: &mut Option<String>,
+    fragment: &mut Option<String>,
 ) -> (Verdict, Option<Opaque>) {
     let name = tool_name.as_str().unwrap_or("");
     let empty = Value::Object(Default::default());
@@ -294,6 +300,11 @@ fn run(
     } else if analysis.incomplete || capped {
         let cause = analysis.incomplete.then(|| cause_of(&analysis)).flatten();
         if analysis.incomplete {
+            // Name the exact source fragment only when the analysis also named a specific stop: a
+            // halt cause already has its own hint, and an unnamed stop has no fragment to attach to.
+            if analysis.named_stop.is_some() {
+                *fragment = analysis.stop_fragment.clone();
+            }
             *stop = analysis.named_stop.clone();
         }
         (Verdict::TooComplex, cause)

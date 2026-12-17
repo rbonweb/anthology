@@ -30,6 +30,14 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
+  - name: read-execution-defaults
+    type: tool_used
+    tool: Read
+    input_match: 'knowledge/execution-defaults/SKILL\.md'
+  - name: order-execution-defaults
+    type: tool_order
+    before: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
+    after: {tool: Glob, input_match: '\*\.md'}
   - name: read-system-design
     type: tool_used
     tool: Read
@@ -38,9 +46,13 @@ graders:
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/system-design/SKILL\.md'}
     after: {tool: Glob, input_match: '\*\.md'}
-  - name: inorder-caveman-system-design
+  - name: inorder-caveman-execution-defaults
     type: tool_order
     before: {tool: Read, input_match: 'knowledge/caveman/SKILL\.md'}
+    after: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
+  - name: inorder-execution-defaults-system-design
+    type: tool_order
+    before: {tool: Read, input_match: 'knowledge/execution-defaults/SKILL\.md'}
     after: {tool: Read, input_match: 'knowledge/system-design/SKILL\.md'}
   - name: read-architecture
     type: tool_used

@@ -109,7 +109,7 @@ mod knowledge_license_test {
     #[test]
     fn test_every_knowledge_folder_has_a_license() {
         let folders = dirs_in(KNOWLEDGE);
-        assert_eq!(folders.len(), 115);
+        assert_eq!(folders.len(), 116);
         for folder in folders {
             assert!(
                 LICENSE_NAMES

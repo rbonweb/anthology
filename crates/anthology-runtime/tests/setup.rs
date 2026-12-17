@@ -361,6 +361,7 @@ mod preview_test {
         // F-5: `anthology_binary` replaces `python3`.
         let mut want = vec![
             "anthology_binary",
+            "guardrails_version",
             "node",
             "docker",
             "browseros",
@@ -371,8 +372,10 @@ mod preview_test {
             "plugin_data",
             "path_wrappers",
             "agent_memory_path",
+            "repo_approval",
             "subagent_model",
             "atl_savings",
+            "ci_runners",
         ];
         let mut got = names.clone();
         got.sort_unstable();
@@ -4742,5 +4745,187 @@ mod legacy_cleanup_test {
             );
             f.apply();
         }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// The perms additions: command classifier, bounded approval cache, one-step approve.
+
+mod preflight {
+    use super::*;
+    use anthology_runtime::setup::{
+        DELETE_VERBS, PREFLIGHT_CACHE_CAP, PREFLIGHT_CACHE_KEY, approval_cache, approve_repo,
+        classify_command, is_cached, record_shape,
+    };
+
+    fn json_of(f: &Fx, args: &[&str]) -> Value {
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let (code, out, err) = setup::main(&argv, f.env(), &f.deps());
+        assert_eq!(err, "", "{args:?}");
+        assert_eq!(code, 0, "{args:?}: {out}");
+        json::loads(&out).expect("json")
+    }
+
+    fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
+        at(v, &[key])
+    }
+
+    #[test]
+    fn classifier_offers_a_literal_path_shim_for_a_delete() {
+        let p = classify_command("rm -rf /tmp/build /tmp/cache");
+        assert_eq!(p.kind, "delete");
+        assert!(p.cacheable);
+        let shim = p.shim.expect("shim");
+        assert!(shim.contains("/tmp/build") && shim.contains("/tmp/cache"));
+        assert!(shim.starts_with("Bash(rm -- "), "{shim}");
+        assert!(!shim.contains('*'));
+        assert!(DELETE_VERBS.contains(&"rm"));
+    }
+
+    #[test]
+    fn classifier_refuses_non_literal_targets_and_deny_markers() {
+        for line in ["rm -rf /tmp/*", "rm -rf $HOME/cache", "rm -rf $(echo x)"] {
+            let p = classify_command(line);
+            assert_eq!(p.kind, "denial", "{line}: {:?}", p);
+            assert!(!p.cacheable);
+            assert!(p.shim.is_none());
+        }
+        let p = classify_command("cat ~/.ssh/id_rsa");
+        assert_eq!(p.kind, "denial");
+        assert!(!p.cacheable);
+        assert!(p.detail.contains("built-in Claude Code deny marker"));
+        assert_eq!(classify_command("git status").kind, "other");
+    }
+
+    #[test]
+    fn preflight_records_a_bounded_cache_and_answers_in_auto_mode() {
+        let f = Fx::new();
+        let line = "rm -rf /tmp/build";
+        let shape = classify_command(line).shape;
+
+        let first = json_of(
+            &f,
+            &[
+                "preflight",
+                "--plugin-root",
+                &p(&f.c.plugin),
+                "--cwd",
+                &p(f.tmp()),
+                "--line",
+                line,
+                "--mode",
+                "auto",
+                "--record",
+            ],
+        );
+        assert_eq!(field(&first, "kind"), &Value::Str("delete".into()));
+        assert_eq!(field(&first, "cached"), &Value::Bool(false));
+        assert_eq!(field(&first, "approved"), &Value::Bool(false));
+        assert!(
+            field(&first, "shim")
+                .as_str()
+                .is_some_and(|s| s.contains("/tmp/build"))
+        );
+        assert!(is_cached(f.env(), &shape), "--record writes to state");
+
+        let second = json_of(
+            &f,
+            &[
+                "preflight",
+                "--plugin-root",
+                &p(&f.c.plugin),
+                "--cwd",
+                &p(f.tmp()),
+                "--line",
+                line,
+                "--mode",
+                "auto",
+            ],
+        );
+        assert_eq!(field(&second, "cached"), &Value::Bool(true));
+        assert_eq!(
+            field(&second, "approved"),
+            &Value::Bool(true),
+            "no re-prompt in auto mode"
+        );
+
+        // A denial is never cached even with --record.
+        let denied = json_of(
+            &f,
+            &[
+                "preflight",
+                "--plugin-root",
+                &p(&f.c.plugin),
+                "--cwd",
+                &p(f.tmp()),
+                "--line",
+                "rm -rf /tmp/*",
+                "--mode",
+                "bypass",
+                "--record",
+            ],
+        );
+        assert_eq!(field(&denied, "kind"), &Value::Str("denial".into()));
+        assert_eq!(field(&denied, "approved"), &Value::Bool(false));
+        assert!(!is_cached(
+            f.env(),
+            &classify_command("rm -rf /tmp/*").shape
+        ));
+        assert!(is_cached(f.env(), &shape));
+    }
+
+    #[test]
+    fn approval_cache_has_a_hard_limit() {
+        let f = Fx::new();
+        for i in 0..PREFLIGHT_CACHE_CAP + 5 {
+            let shape = format!("shape-{i}");
+            let cache = record_shape(f.env(), &shape);
+            assert!(cache.len() <= PREFLIGHT_CACHE_CAP);
+            state::write(
+                f.env(),
+                vec![(PREFLIGHT_CACHE_KEY.into(), Value::Object(cache))],
+            )
+            .expect("write cache");
+        }
+        let cache = approval_cache(f.env());
+        assert_eq!(cache.len(), PREFLIGHT_CACHE_CAP);
+        // The oldest entries were evicted in insertion order.
+        assert!(!is_cached(f.env(), "shape-0"));
+        assert!(is_cached(
+            f.env(),
+            &format!("shape-{}", PREFLIGHT_CACHE_CAP + 4)
+        ));
+    }
+
+    #[test]
+    fn approve_subcommand_calls_the_generic_approval_mechanism() {
+        let f = Fx::new();
+        let repo = f.c.mem.make_repo("approve-me", None);
+        let result = approve_repo(Some(&repo), f.env(), &f.deps()).expect("approve");
+        assert_eq!(field(&result, "ok"), &Value::Bool(true));
+        let key = field(&result, "approved_key").as_str().expect("key");
+        assert!(!key.is_empty());
+        assert!(memory_approve::is_approved(key, f.env()));
+    }
+
+    #[test]
+    fn preview_shows_the_one_step_command_only_while_unapproved() {
+        let f = Fx::new();
+        let repo = f.c.mem.make_repo("preview-repo", None);
+        let before = f.preview(Some(&repo));
+        let memory = at(&before, &["memory", "repo"]).as_object().expect("repo");
+        assert_eq!(memory.get("approved"), Some(&Value::Bool(false)));
+        assert!(
+            memory
+                .get("approval_command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("setup approve"))
+        );
+
+        approve_repo(Some(&repo), f.env(), &f.deps()).expect("approve");
+        let after = f.preview(Some(&repo));
+        let memory = at(&after, &["memory", "repo"]).as_object().expect("repo");
+        assert_eq!(memory.get("approved"), Some(&Value::Bool(true)));
+        assert!(memory.get("approval_command").is_none());
     }
 }

@@ -90,6 +90,12 @@ pub struct Analysis {
     /// `incomplete` is then set.
     /// Additive, like `halt_cause`.
     pub named_stop: Option<String>,
+    /// Audit `g0-fragment`: the exact source word or segment that kept the command too complex, when one
+    /// can be named (for example the dynamic program word `$(echo ls)`, the shell in `curl x | sh`, the
+    /// whole `unset "a$s"` segment, or an assignment's right-hand side). The guard puts it on the G0
+    /// block line while keeping the "write the script to a file" hint. Additive, like `named_stop`:
+    /// nothing else in the result depends on it.
+    pub stop_fragment: Option<String>,
 }
 
 /// `analyze()` with explicit limits (a test lowers `backtrack_limit`).
@@ -188,7 +194,17 @@ fn run(
         let integer_stop = ctx
             .integer_stop
             .or_else(|| ctx.nonliteral_assignment.filter(|_| ctx.integer_declared));
-        let named_stop = data_words_stop.or(integer_stop).or(unseen_stop);
+        // Audit `g0-fragment`: the fragment follows the same priority as the named stop. A data-words
+        // stop carries its own word; an integer assignment or a halt carries the one recorded in `ctx`.
+        let named_stop = data_words_stop
+            .as_ref()
+            .map(|s| s.cause.clone())
+            .or(integer_stop.clone())
+            .or(unseen_stop);
+        let stop_fragment = data_words_stop
+            .as_ref()
+            .and_then(|s| s.fragment.clone())
+            .or_else(|| ctx.stop_fragment.clone());
         let analysis = Analysis {
             entries: ctx.entries,
             groups: ctx.groups,
@@ -197,6 +213,7 @@ fn run(
             // only a stop names a cause (`incomplete` is then set too)
             halt_cause: ctx.halt_cause,
             named_stop,
+            stop_fragment,
         };
         (analysis, ctx.path_var_used)
     })
