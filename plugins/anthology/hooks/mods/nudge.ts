@@ -3,11 +3,11 @@
 //
 // 1. `nudgeReport`: when an agent reports, one reminder goes below the report, in the main session
 //    only. With a live SDD ledger (`.superpowers/sdd/<folder>/progress.md`) whose plan has tasks not
-//    started, at most two other agents running and at least one task that could start now, it counts
-//    the tasks. Without a usable ledger (leads kept theirs in a temp folder or a gitignored plan, and
-//    the reminder never fired) it asks after the third report of the session when at most two other
-//    agents run: the mod cannot know the plan, so the reminder says "if any task has its inputs".
-//    A ledger that rules it out stays quiet (a `Serial:` line, or every task has an agent).
+//    started and at least one task that could start now, it counts the tasks. Without a usable ledger
+//    (leads kept theirs in a temp folder or a gitignored plan, and the reminder never fired) it asks
+//    after the third report of the session: the mod cannot know the plan, so the reminder says "if
+//    any task has its inputs". A ledger that rules it out stays quiet (a `Serial:` line, or every
+//    task has an agent). The number of agents already running never holds a reminder back.
 // 2. `nudgePrompt`: when the owner asks for more parallel work ("use more agents", "only two
 //    agents?", "work in parallel"), the prompt enters as typed with one reminder beside it for the
 //    model, no ledger needed. Asked five times in one project, each answered with 5 to 10 agents
@@ -17,12 +17,11 @@
 // a shared hook (`agent.report`, `prompt.submit`) that index.ts registers, so this file exports
 // functions and registers nothing.
 //
-// A repo with no `.superpowers/sdd` folder costs one `$.fs.exists`. The ledger reminder shows at most
-// once every 20 minutes and not again for the same number of tasks left on the same ledger (the last
-// one is kept in `$.state`, key `nudge`); the ledger-less one at most once every 20 minutes. The
-// report count and the reminders shown are the `reports` key: a session gets at most three report
-// reminders in all (the owner's own ask is not counted). A ledger line that starts `Serial:` ends
-// the ledger reminder.
+// A repo with no `.superpowers/sdd` folder costs one `$.fs.exists`. A ledger reminder is shown once
+// for each number of tasks left on that ledger, and the ledger-less one once for the session (the
+// last one is kept in `$.state`, key `nudge`). Neither has a time, per-turn or per-session firing cap:
+// a task that can start gets a reminder. A ledger line that starts `Serial:` ends the ledger reminder,
+// and the owner's own ask is never capped.
 //
 // Off: ANTHOLOGY_NUDGE=0 turns this off, ANTHOLOGY_MODS=0 turns every anthology mod off. It fails
 // open: index.ts runs each part in `isolated`, so an error leaves the report or the prompt as it was.
@@ -35,16 +34,10 @@ const reports = { plugin: 'anthology', key: 'reports' } as const
 
 /** A ledger that did not change in this long is an old build's. */
 const LIVE_MS = 6 * 3_600_000
-/** The same ledger is not reminded again within this long; nor is the ledger-less reminder. */
-const REPEAT_MS = 20 * 60_000
-/** The most other agents running for the reminder to show: with more, the lead is already parallel. */
-const MAX_ACTIVE = 2
 /** The reports a session has had before the ledger-less reminder shows: one task alone is not a build. */
 const MIN_REPORTS = 3
 /** The most folders of `.superpowers/sdd` looked at, newest name first. */
 const MAX_FOLDERS = 100
-/** The most report reminders (ledger or ledger-less) one session gets; the owner's own ask is never capped. */
-const MAX_FIRINGS = 3
 /** The `ledger` of the last reminder when it was not about a ledger. */
 const NO_LEDGER = ''
 
@@ -97,7 +90,7 @@ async function busyAgents($: EngineInterface, except?: string): Promise<number> 
 /**
  * The reminder the SDD ledger gives. `undefined`: there is no usable ledger (no folder, a stale one,
  * no plan line, no plan file), so the ledger-less reminder may answer. `{}`: a ledger that rules it
- * out (`Serial:`, nothing left to start, too many agents running, or already reminded). `{ line }`:
+ * out (`Serial:`, nothing left to start, or already reminded at this count). `{ line }`:
  * the reminder.
  */
 async function ledgerReminder(
@@ -124,10 +117,12 @@ async function ledgerReminder(
   const pending = total - done
   const active = await busyAgents($, e.agentId)
   const startable = pending - active
-  if (active > MAX_ACTIVE || startable < 1) return {}
+  if (startable < 1) return {}
 
   const { value: before, version } = await $.state.get(last)
-  if (before?.ledger === ledger.path && (before.pending === pending || now - before.at < REPEAT_MS)) return {}
+  // One reminder for each count of tasks left on this ledger. No time window and no session cap:
+  // a task that can start is news every time the count changes.
+  if (before?.ledger === ledger.path && before.pending === pending) return {}
   // Compare and set: of two reports that arrive together, one shows the reminder.
   const set = await $.state.set(last, { ledger: ledger.path, pending, at: now }, { ifVersion: version })
   if (!set.isSet) return {}
@@ -141,14 +136,14 @@ async function ledgerReminder(
   }
 }
 
-/** The reminder for a session with no usable ledger, or undefined: too few reports, a busy session or too soon. */
+/** The reminder for a session with no usable ledger, or undefined: too few reports or already shown. */
 async function idleReminder($: EngineInterface, e: AgentReportInput, count: number): Promise<string | undefined> {
   if (count < MIN_REPORTS) return undefined
   const active = await busyAgents($, e.agentId)
-  if (active > MAX_ACTIVE) return undefined
   const now = await $.clock.now()
   const { value: before, version } = await $.state.get(last)
-  if (before?.ledger === NO_LEDGER && now - before.at < REPEAT_MS) return undefined
+  // With no ledger there is no task to key on, so this one reminder is for the whole session.
+  if (before?.ledger === NO_LEDGER) return undefined
   const set = await $.state.set(last, { ledger: NO_LEDGER, pending: 0, at: now }, { ifVersion: version })
   if (!set.isSet) return undefined
   return (
@@ -157,13 +152,12 @@ async function idleReminder($: EngineInterface, e: AgentReportInput, count: numb
   )
 }
 
-/** Counts this report; returns the session's main-session reports so far (this one included) and the reminders shown. */
-async function countReport($: EngineInterface): Promise<{ n: number; fired: number }> {
+/** Counts this report; returns the session's main-session reports so far (this one included). */
+async function countReport($: EngineInterface): Promise<number> {
   const { value, version } = await $.state.get(reports)
   const n = (value?.n ?? 0) + 1
-  const fired = value?.fired ?? 0
-  await $.state.set(reports, { n, fired }, { ifVersion: version })
-  return { n, fired }
+  await $.state.set(reports, { n }, { ifVersion: version })
+  return n
 }
 
 /**
@@ -175,13 +169,11 @@ export async function nudgeReport($: EngineInterface, e: AgentReportInput, r: Ag
   if (r.consumed !== undefined || e.parentAgentId !== undefined) return r
   if (await isOff($)) return r
 
-  const { n, fired } = await countReport($)
-  if (fired >= MAX_FIRINGS) return r
+  const n = await countReport($)
   const root = (await $.session.root()).replace(/\/+$/, '')
   const ledgered = await ledgerReminder($, e, root)
   const line = ledgered === undefined ? await idleReminder($, e, n) : ledgered.line
   if (line === undefined) return r
-  await $.state.set(reports, { n, fired: fired + 1 })
   return { ...r, text: `${r.text}\n\n${line}` }
 }
 

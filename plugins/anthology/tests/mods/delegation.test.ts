@@ -327,7 +327,7 @@ test('a subagent call passes and is never counted', async ($, on) => {
     const r = await edit($, SRC, 'a', 'b', { agentId: 'a1' })
     expect(r.deny).toBeUndefined()
   }
-  // the lead still has its whole budget
+  // the lead's own tiny Edits still pass
   const lead = await edit($, SRC)
   expect(lead.deny).toBeUndefined()
   expect(ran).toHaveLength(6)
@@ -436,7 +436,7 @@ for (const path of EXEMPT) {
     expect(ran).toHaveLength(1)
   })
 
-  test(`a long Edit of ${path} passes and costs no budget`, async ($, on) => {
+  test(`a long Edit of ${path} passes`, async ($, on) => {
     engine(on)
     const e = await edit($, path, lines(30), lines(31))
     expect(e.deny).toBeUndefined()
@@ -554,7 +554,7 @@ test('~ with no home folder is not exempt', async ($, on) => {
   expect((await $.tool.call({ tool: 'Write', file_path: '~/.claude/plans/a.md', content: 'x' })).deny).toContain('anthology:')
 })
 
-// The tiny-fix budget: an Edit of at most 5 lines, at most 3 per turn, all in one file.
+// The tiny-fix guard is size only: an Edit of at most 5 lines, with no count or one-file limit.
 test('an Edit of 5 lines is allowed and one of 6 lines is refused', async ($, on) => {
   const ran = engine(on)
   const five = await edit($, SRC, lines(5), lines(5))
@@ -575,29 +575,25 @@ test('a trailing newline does not count as a line', async ($, on) => {
   expect((await edit($, SRC, `${lines(5)}\n`, `${lines(5)}\n`)).deny).toBeUndefined()
 })
 
-test('the third Edit is allowed and the fourth is refused', async ($, on) => {
+test('there is no per-turn cap: every tiny Edit in a long run passes', async ($, on) => {
   const ran = engine(on)
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  const fourth = await edit($, SRC)
-  expect(fourth.deny).toContain('anthology:implementer')
-  expect(ran).toHaveLength(3)
+  for (let i = 0; i < 12; i++) expect((await edit($, SRC)).deny).toBeUndefined()
+  expect(ran).toHaveLength(12)
 })
 
-test('a refused Edit does not use up the budget', async ($, on) => {
+test('a refused Edit does not stop later Edits', async ($, on) => {
   engine(on)
   expect((await edit($, SRC, lines(6), 'a')).deny).toBeDefined()
   expect((await edit($, SRC, 'a', 'b', { replace_all: true })).deny).toBeDefined()
   expect((await edit($, `${ROOT}/other.ts`)).deny).toBeUndefined()
 })
 
-test('an Edit of a second file in the same turn is refused', async ($, on) => {
+test('tiny Edits may touch different files in the same turn', async ($, on) => {
   const ran = engine(on)
   expect((await edit($, SRC)).deny).toBeUndefined()
-  const second = await edit($, `${ROOT}/src/other.ts`)
-  expect(second.deny).toContain('anthology:implementer')
-  // the first file is still open to it
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect(ran).toHaveLength(2)
+  expect((await edit($, `${ROOT}/src/other.ts`)).deny).toBeUndefined()
+  expect((await edit($, `${ROOT}/src/third.ts`)).deny).toBeUndefined()
+  expect(ran).toHaveLength(3)
 })
 
 test('replace_all is never a tiny fix', async ($, on) => {
@@ -610,38 +606,14 @@ test('a Write is never a tiny fix', async ($, on) => {
   engine(on)
   const r = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
   expect(r.deny).toContain('anthology:implementer')
-  // and it did not touch the Edit budget
-  expect((await edit($, SRC)).deny).toBeUndefined()
 })
 
-test('a tiny Edit on the same file with a different spelling of the path is one file', async ($, on) => {
-  engine(on)
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, `${ROOT}/src/../src/app.ts`)).deny).toBeUndefined()
-})
-
-test('the budget resets at each turn', async ($, on) => {
-  engine(on)
+test('tiny Edits pass on a new turn without a reset', async ($, on) => {
+  const ran = engine(on)
   for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toBeDefined()
   await newTurn($)
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toBeDefined()
-})
-
-test('a new turn also frees the file', async ($, on) => {
-  engine(on)
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, `${ROOT}/src/other.ts`)).deny).toBeDefined()
-  await newTurn($)
-  expect((await edit($, `${ROOT}/src/other.ts`)).deny).toBeUndefined()
-})
-
-test('a subagent turn does not reset the lead budget', async ($, on) => {
-  engine(on)
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  await newTurn($, 'a1')
-  expect((await edit($, SRC)).deny).toBeDefined()
+  for (let i = 0; i < 3; i++) expect((await edit($, `${ROOT}/src/${i}.ts`)).deny).toBeUndefined()
+  expect(ran).toHaveLength(6)
 })
 
 test('the turn.start hook passes the event on', async ($, on) => {
@@ -668,7 +640,7 @@ test('five long lines are over the size cap even though they are only five lines
 })
 
 // The refusal says why.
-test('the refusal gives the reason: lines, size, second file, budget, replace_all, Write, NotebookEdit', async ($, on) => {
+test('the refusal gives the reason: lines, size, replace_all, Write, NotebookEdit', async ($, on) => {
   engine(on)
   expect((await edit($, SRC, lines(6), 'a')).deny).toContain('at most 5 lines and this one is 6')
   expect((await edit($, SRC, 'x'.repeat(3000), 'a')).deny).toContain('2 KB')
@@ -676,15 +648,10 @@ test('the refusal gives the reason: lines, size, second file, budget, replace_al
   expect((await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })).deny).toContain('a Write is never an inline fix')
   const nb = await $.tool.call({ tool: 'NotebookEdit', notebook_path: `${ROOT}/n.ipynb`, new_source: 'x' })
   expect(nb.deny).toContain('a NotebookEdit is never an inline fix')
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, `${ROOT}/src/other.ts`)).deny).toContain(`already in ${SRC}`)
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toContain('already used its 3 inline edits')
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/src/${i}.ts`)).deny).toBeUndefined()
 })
 
-// The budget is spent only by an edit that went through.
-test('an Edit the tool reports as an error does not use the budget', async ($, on) => {
+test('an Edit the tool reports as an error does not stop later Edits', async ($, on) => {
   const ran = engine(on, { broken: 'broken' })
   const bad = `${ROOT}/src/broken.ts`
   for (let i = 0; i < 4; i++) {
@@ -692,27 +659,23 @@ test('an Edit the tool reports as an error does not use the budget', async ($, o
     expect(r.deny).toBeUndefined()
     expect(r.isError).toBe(true)
   }
-  // nothing was spent: three edits to another file still fit, a fourth does not
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toContain('anthology:')
-  expect(ran).toHaveLength(7)
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/src/${i}.ts`)).deny).toBeUndefined()
+  expect(ran).toHaveLength(8)
 })
 
-test('an Edit that a hook beneath refuses does not use the budget', async ($, on) => {
+test('an Edit a hook beneath refuses does not stop later Edits', async ($, on) => {
   engine(on, { denied: 'blocked' })
   for (let i = 0; i < 4; i++) {
     expect((await edit($, `${ROOT}/src/blocked.ts`)).deny).toBe('blocked beneath')
   }
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toContain('already used')
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/src/${i}.ts`)).deny).toBeUndefined()
 })
 
 test('a failed Edit leaves no file lock behind', async ($, on) => {
   engine(on, { broken: 'app' })
-  // the only edit of the turn failed and went back, so another file may go first
   expect((await edit($, SRC)).isError).toBe(true)
   expect((await edit($, `${ROOT}/src/other.ts`)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toContain('already in')
+  expect((await edit($, SRC)).deny).toBeUndefined()
 })
 
 // Every hook fails open: when something it reads throws, the edit runs.
@@ -727,16 +690,8 @@ for (const failing of ['env.get', 'settings.read', 'tool.list', 'session.root'] 
   })
 }
 
-// The budget lives in `$.state`; only a tiny Edit reads it, so only that one has a state failure to survive.
-for (const failing of ['state.get', 'state.set'] as const) {
-  test(`a tiny Edit runs, every time, when ${failing} throws`, async ($, on) => {
-    const ran = engine(on, { fails: [failing] })
-    for (let i = 0; i < 5; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-    expect(ran).toHaveLength(5)
-  })
-}
-
-test('the turn still starts when the budget cannot be reset', async ($, on) => {
+// Inline edits no longer touch `$.state`; the turn hook belongs to the engine and still passes.
+test('the turn still starts when state writes fail', async ($, on) => {
   engine(on, { fails: ['state.set'] })
   expect(await $.turn.start({ text: 'go', turnId: 'kept' })).toEqual({ turnId: 'kept' })
 })
@@ -801,7 +756,8 @@ test('compose adds one session-scoped coordinator section when the lead has the 
     'anthology:ui-designer',
     'a fix of at most a few lines in one file that the user asked for',
     '5 lines',
-    '3 edits',
+    'git -C <path>',
+    'no EnterWorktree',
   ]) {
     expect(s.text).toContain(word)
   }
@@ -867,7 +823,8 @@ test('the coordinator section sends the change to the agent the session agent ch
   if (!s) throw new Error('no coordinator section')
   expect(s.text).toContain("the agent the session's agent choice names, else anthology:implementer")
   expect(s.text).not.toContain("the project's own")
-  expect(s.text).toContain('(5 lines, 3 edits a turn)')
+  expect(s.text).toContain('(5 lines)')
+  expect(s.text).not.toContain('3 edits')
   expect(s.text.length).toBeLessThanOrEqual(400)
 })
 
@@ -882,6 +839,15 @@ test('the refusal names the agent the agent choice names first and the anthology
   expect(md.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:docs-writer, and send this as it is:")
   const ui = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/web/a.css`, content: 'x' })
   expect(ui.deny).toContain("Dispatch the agent the session's agent choice names for this job, else anthology:ui-designer, and send this as it is:")
+})
+
+test('the refusal has no edit count and points merge and worktree ops at git -C', async ($, on) => {
+  engine(on)
+  const r = await $.tool.call({ tool: 'Write', file_path: SRC, content: 'x' })
+  expect(r.deny).toContain('with no count or one-file limit')
+  expect(r.deny).toContain('For merges and worktree ops use git -C <path>')
+  expect(r.deny).toContain('never request EnterWorktree from an agent')
+  expect(r.deny).not.toContain('3 edits')
 })
 
 // The refusal carries the dispatch itself, filled for the call it refused, so the lead hands the
@@ -924,9 +890,9 @@ test('a dispatch to any agent is never refused or redirected', async ($, on) => 
     const r = await $.tool.call({ tool: 'Agent', subagent_type, description: 'a job', prompt: 'do it' })
     expect(r.deny).toBeUndefined()
   }
-  // not even with the tiny-fix budget used up
+  // not even with several tiny Edits already made
   for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
-  expect((await edit($, SRC)).deny).toBeDefined()
+  expect((await edit($, SRC)).deny).toBeUndefined()
   const after = await $.tool.call({ tool: 'Agent', subagent_type: 'code-reviewer', description: 'a job', prompt: 'do it' })
   expect(after.deny).toBeUndefined()
   expect(ran.filter(r => r.startsWith('Agent'))).toHaveLength(types.length + 1)
@@ -934,12 +900,12 @@ test('a dispatch to any agent is never refused or redirected', async ($, on) => 
 
 // --- files that are not project code ---------------------------------------------------------------
 
-test('a file outside every git repo is the lead own: any size, no budget', async ($, on) => {
+test('a file outside every git repo is the lead own: any size, no guard', async ($, on) => {
   const ran = engine(on, { repos: [ROOT] })
   expect((await $.tool.call({ tool: 'Write', file_path: '/srv/other/a.ts', content: lines(40) })).deny).toBeUndefined()
   expect((await edit($, '/srv/other/a.ts', lines(40), lines(41))).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'Write', file_path: '/tmp/scratch.json', content: 'x' })).deny).toBeUndefined()
-  // none of that cost the tiny-fix budget
+  // tiny Edits in project code still pass
   for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
   expect(ran).toHaveLength(6)
 })
@@ -1006,7 +972,7 @@ test('the lead may Write, Edit and NotebookEdit a file that git ignores and does
   expect((await edit($, LOCAL, lines(30), lines(31))).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'NotebookEdit', notebook_path: `${ROOT}/n.ipynb`, new_source: 'x' })).deny).toBeUndefined()
   expect(ran.filter(r => !r.startsWith('git '))).toEqual([`Write ${LOCAL}`, `Edit ${LOCAL}`, `NotebookEdit ${ROOT}/n.ipynb`])
-  // none of that cost the tiny-fix budget
+  // tiny Edits in project code still pass
   for (let i = 0; i < 3; i++) expect((await edit($, SRC)).deny).toBeUndefined()
 })
 
@@ -1118,13 +1084,11 @@ test('a deletion is capped by size as well: 4 KB', async ($, on) => {
   expect((await edit($, SRC, 'a'.repeat(4097), '')).deny).toContain('a deletion is at most about 4 KB')
 })
 
-test('a deletion counts toward the three edits of the turn and the one-file rule', async ($, on) => {
-  engine(on)
-  for (let i = 0; i < 3; i++) expect((await edit($, SRC, lines(20), '')).deny).toBeUndefined()
-  expect((await edit($, SRC, lines(20), '')).deny).toContain('already used its 3 inline edits')
-  await newTurn($)
-  expect((await edit($, SRC, lines(20), '')).deny).toBeUndefined()
-  expect((await edit($, `${ROOT}/src/other.ts`, lines(20), '')).deny).toContain(`already in ${SRC}`)
+test('deletions have no count or one-file limit either', async ($, on) => {
+  const ran = engine(on)
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/src/${i}.ts`, lines(20), '')).deny).toBeUndefined()
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/src/big-${i}.ts`, lines(20), '')).deny).toBeUndefined()
+  expect(ran).toHaveLength(8)
 })
 
 test('only an empty new_string is a deletion: blank text is a replacement', async ($, on) => {
@@ -1174,11 +1138,10 @@ test('a small config edit of up to 15 lines is a tiny fix, a code edit is still 
   }
 })
 
-test('a config edit keeps the 2 KB size cap and the budget', async ($, on) => {
+test('a config edit keeps the 2 KB size cap, with no edit count', async ($, on) => {
   engine(on)
   expect((await edit($, `${ROOT}/package.json`, 'a'.repeat(1025), 'b'.repeat(1024))).deny).toContain('2 KB')
-  for (let i = 0; i < 3; i++) expect((await edit($, `${ROOT}/package.json`, lines(10), lines(10))).deny).toBeUndefined()
-  expect((await edit($, `${ROOT}/package.json`, lines(10), lines(10))).deny).toContain('already used')
+  for (let i = 0; i < 4; i++) expect((await edit($, `${ROOT}/package.json`, lines(10), lines(10))).deny).toBeUndefined()
 })
 
 test('a Write of a config file is still never a tiny fix', async ($, on) => {
