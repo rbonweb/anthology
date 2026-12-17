@@ -127,7 +127,8 @@ pub const UNCHANGED_KNOWLEDGE: [&str; 3] =
 
 /// Knowledge folders written by hand in this repo: no `vendor/sources.json` entry targets them,
 /// `anthology-dev vendor` never touches them, and `knowledge.rs` guards the list.
-pub const FIRST_PARTY_KNOWLEDGE: [&str; 7] = [
+pub const FIRST_PARTY_KNOWLEDGE: [&str; 8] = [
+    "execution-defaults",
     "dashboard-copy",
     "on-page-seo",
     "responsive-design",
@@ -156,9 +157,9 @@ pub const SUPPORT_KNOWLEDGE: [&str; 1] = ["blog"];
 /// `test_knowledge.EXPECTED_KNOWLEDGE`: the stripped 22, the unchanged 3, seven more, the
 /// copy and marketing folders (14 marketingskills names, `brand-review`,
 /// `landing-page-copywriter`, `ux-microcopy`, the 7 blog names), the seven agent-skills packs,
-/// the architecture-visualization bundle, the first-party packs, and the 50 packs ported from
-/// rbonweb/agents (15 validation-chain, 12 product, 9 marketing, 2 misc, 6 context-engineering
-/// and 6 frontend).
+/// the architecture-visualization bundle, the eight first-party packs (including the global
+/// `execution-defaults` preload), and the 50 packs ported from rbonweb/agents (15 validation-chain,
+/// 12 product, 9 marketing, 2 misc, 6 context-engineering and 6 frontend).
 pub fn expected_knowledge() -> BTreeSet<String> {
     let mut set: BTreeSet<String> = stripped_knowledge()
         .into_iter()
@@ -284,7 +285,7 @@ pub struct AgentSpec {
     /// anthology-superpowers skills in the agent's `skills`.
     pub preloads: Vec<&'static str>,
     /// Refs for [`knowledge_path`] read on every start (the always lines), in Startup order
-    /// after caveman.
+    /// after caveman: the global `execution-defaults` preload first, then the agent's own.
     pub knowledge: Vec<&'static str>,
     /// Refs on conditional Startup lines ("`, only ..."), in Startup order after `knowledge`.
     pub conditional: Vec<&'static str>,
@@ -309,7 +310,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "no",
             false,
             vec![],
-            vec!["synthesize-research"],
+            vec!["execution-defaults", "synthesize-research"],
             vec![
                 "competitive-brief",
                 "research-synthesis",
@@ -340,7 +341,12 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "no",
             false,
             vec![],
-            vec!["system-design", "architecture", "testing-strategy"],
+            vec![
+                "execution-defaults",
+                "system-design",
+                "architecture",
+                "testing-strategy",
+            ],
             vec![
                 "security-and-hardening",
                 "api-and-interface-design",
@@ -370,7 +376,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
-            vec!["karpathy-guidelines"],
+            vec!["execution-defaults", "karpathy-guidelines"],
             vec![
                 "observability-and-instrumentation",
                 "flow-test",
@@ -384,7 +390,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
-            vec!["karpathy-guidelines"],
+            vec!["execution-defaults", "karpathy-guidelines"],
             vec![],
         ),
         spec(
@@ -393,7 +399,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
-            vec!["karpathy-guidelines"],
+            vec!["execution-defaults", "karpathy-guidelines"],
             vec!["performance-optimization"],
         ),
         spec(
@@ -402,7 +408,11 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "no",
             false,
             vec![],
-            vec!["code-review-checklist", "karpathy-guidelines"],
+            vec![
+                "execution-defaults",
+                "code-review-checklist",
+                "karpathy-guidelines",
+            ],
             vec![
                 "tech-debt",
                 "code-review-and-quality",
@@ -416,14 +426,22 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "ux-review",
             ],
         ),
-        spec("scout", "haiku", "no", false, vec![], vec![], vec![]),
+        spec(
+            "scout",
+            "haiku",
+            "no",
+            false,
+            vec![],
+            vec!["execution-defaults"],
+            vec![],
+        ),
         spec(
             "docs-writer",
             "haiku",
             "yes",
             true,
             vec![],
-            vec!["documentation"],
+            vec!["execution-defaults", "documentation"],
             vec![
                 "documentation-and-adrs",
                 "humanizer",
@@ -438,7 +456,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "yes",
             true,
             vec![],
-            vec!["frontend-design", "avoid-ai-design"],
+            vec!["execution-defaults", "frontend-design", "avoid-ai-design"],
             vec![
                 "design-taste-frontend",
                 "landing-page",
@@ -465,6 +483,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             false,
             vec![],
             vec![
+                "execution-defaults",
                 "web-design-guidelines",
                 "web-review",
                 "ds/design-critique",
@@ -479,7 +498,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
-            vec!["write-spec"],
+            vec!["execution-defaults", "write-spec"],
             vec![
                 "sprint-planning",
                 "roadmap-update",
@@ -510,7 +529,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
-            vec!["product-marketing"],
+            vec!["execution-defaults", "product-marketing"],
             vec![
                 "humanizer",
                 "copywriting",
@@ -557,7 +576,7 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             "docs",
             false,
             vec![],
-            vec!["blog-write"],
+            vec!["execution-defaults", "blog-write"],
             vec![
                 "blog-factcheck",
                 "humanizer",
@@ -567,7 +586,15 @@ pub fn expected_roster() -> Vec<AgentSpec> {
                 "blog-cluster",
             ],
         ),
-        spec("ops", "haiku", "ops", false, vec![], vec![], vec![]),
+        spec(
+            "ops",
+            "haiku",
+            "ops",
+            false,
+            vec![],
+            vec!["execution-defaults"],
+            vec![],
+        ),
     ]
 }
 
@@ -598,8 +625,8 @@ mod tests {
     fn the_roster_data_matches_tests_repo_py() {
         assert_eq!(expected_roster().len(), 14);
         assert_eq!(stripped_knowledge().len(), 22);
-        assert_eq!(expected_knowledge().len(), 115);
-        assert_eq!(roster_agent("ui-designer").knowledge.len(), 2);
+        assert_eq!(expected_knowledge().len(), 116);
+        assert_eq!(roster_agent("ui-designer").knowledge.len(), 3);
         assert_eq!(roster_agent("ui-designer").conditional.len(), 16);
         assert!(knowledge_path("ds/x").ends_with("design-skills/skills/x/SKILL.md"));
         assert!(knowledge_path("av/x").ends_with("architecture-visualization/skills/x/SKILL.md"));

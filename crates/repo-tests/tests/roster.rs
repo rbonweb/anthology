@@ -17,9 +17,10 @@ const SECTIONS: [&str; 8] = [
     "When blocked",
     "Report",
 ];
-/// 61: the Shell tool-name rule (case-sensitive names, no retry of a missing tool) put the
-/// marketer and ui-designer bodies at 61 (consuming-project review, 2026-12: 157 wasted calls).
-const MAX_BODY_LINES: usize = 61;
+/// 62: the Shell tool-name rule put the marketer and ui-designer bodies at 61 (consuming-project
+/// review, 2026-12: 157 wasted calls); the global `execution-defaults` Startup preload adds one
+/// line to every agent.
+const MAX_BODY_LINES: usize = 62;
 const BROWSER_AGENTS: [&str; 4] = ["ui-designer", "ui-reviewer", "researcher", "marketer"];
 const FRONTMATTER_KEYS: [&str; 9] = [
     "name",
@@ -483,7 +484,7 @@ mod roster_test {
 
     /// The delegation rule, the same line in the `Do` section of every Sonnet agent (owner,
     /// 2026-12-05). The threshold is provisional: the lead may tune it after the session-time report.
-    const HELPERS_RULE: &str = "- Helpers: hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) only when a spawn pays: lookups across many files, or a test command run and summarized. Do one- or two-call jobs yourself. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.";
+    const HELPERS_RULE: &str = "- Helpers: launch all independent work in one parallel block, in the same turn; never in waves or one call at a time. Hand sub-work to a Haiku helper (`anthology:scout` or `anthology:ops`) for lookups across many files or a test command run and summarized. Never start a reviewer. Give the helper a self-contained brief, and a file path for long output.";
 
     #[test]
     fn test_sonnet_agents_carry_the_delegation_rule_and_haiku_agents_do_not() {
@@ -622,6 +623,37 @@ mod roster_test {
                 ] {
                     expect_in(p, needle, &startup, "Startup");
                 }
+            },
+        );
+    }
+
+    // The global execution-defaults pack is preloaded by every agent right after caveman. It wins
+    // over other skill text; a repo's own rules and Anthology's safety rules beat it.
+    #[test]
+    fn test_every_agent_preloads_execution_defaults() {
+        let pack = repo::read(&format!("{PLUGIN}/knowledge/execution-defaults/SKILL.md"));
+        for needle in [
+            "wins over other skill text",
+            "Anthology's safety rules beat both",
+            "CI on push",
+            "Parallel by default",
+            "record one ruling",
+        ] {
+            assert!(pack.contains(needle), "execution-defaults: {needle}");
+        }
+        each_agent(
+            |_| true,
+            |spec, p| {
+                let Some((_, _, startup)) = load_section(spec.name, "Startup", p) else {
+                    return;
+                };
+                let caveman = startup.find("knowledge/caveman/SKILL.md").unwrap_or(0);
+                let global = startup
+                    .find("knowledge/execution-defaults/SKILL.md")
+                    .unwrap_or(0);
+                expect(p, global > caveman && global > 0, || {
+                    "execution-defaults must follow caveman on the Startup list".to_string()
+                });
             },
         );
     }
@@ -930,7 +962,7 @@ mod roster_test {
                  worktree root",
                     "run from that root",
                     "No host installs",
-                    "Docker unavailable: stop and ask",
+                    "Docker unavailable: state the missing dependency and use an approved alternative",
                 ] {
                     expect_in(p, needle, &body, "body");
                 }
@@ -1042,14 +1074,14 @@ mod roster_test {
             "never `sleep N`",
             "never wait with Monitor (it returns at once)",
             "A foreground Bash call is moved to the background after 180 s, whatever its `timeout` says",
-            // A wait that is still running exits 0 with a plain line; exit 124 showed as a red
-            // error and the owner read it as a hang (session audit 2026-12-04, task M).
-            "`timeout 170 <blocking command> || echo still running`",
-            "\"still running\" means not done yet, not a hang; a failed command prints it too, so read the output above it.",
-            "`gh run watch <id>`",
+            // Timer polling paced work like a human and each running watcher ended a turn with no
+            // wake-up; waits are event-driven and inherent waits go to an ops watcher.
+            "never poll on a timer",
+            "Use event-driven watches: a command that exits on its own, or a watcher with a named wake-up condition",
+            "hand inherent waits (CI, releases, ports, container exit) to `anthology:ops` with that condition",
             "\"no checks reported\" right after a push means CI has not started",
-            "Never end your turn while a background command or Monitor you started is running.",
-            "TaskStop each one and say none remain",
+            "End a turn with the wake-up condition for any running work recorded for the lead",
+            "No `sleep`, polling or CronList loops.",
             "Durations come only from timestamps you read.",
             "never pastes settings JSON or permission-mode strings",
             "Credentials you fetch or generate (browser, dashboard, CLI): save them as `KEY=value` lines in `~/.config/<project>/<service>.env`.",
@@ -1176,11 +1208,11 @@ mod roster_test {
         );
     }
 
-    // A long `sleep` is blocked, and Monitor returns at once without keeping a turn open, so
-    // each event and each turn end with background work running sends the lead another notice.
-    // Every agent waits in the foreground instead (the same Shell rules for all).
+    // A long `sleep`, a timer poll and a watcher with no wake-up all paced work like a human.
+    // Every agent waits on events and hands inherent waits to an ops watcher (the same Shell
+    // rules for all).
     #[test]
-    fn test_every_agent_waits_in_the_foreground_and_never_with_monitor() {
+    fn test_every_agent_uses_event_driven_waits_and_never_polls() {
         each_agent(
             |_| true,
             |spec, p| {
@@ -1188,13 +1220,12 @@ mod roster_test {
                     return;
                 };
                 for needle in [
-                    "Waiting: never `sleep N`, and never wait with Monitor (it returns at once).",
-                    "so block in chunks: `timeout 170 <blocking command> || echo still running` \
-                     (`gh pr checks <n> --watch`, `gh run watch <id>`, `docker wait <name>`), \
-                     repeated until done.",
+                    "Waiting: never `sleep N`, never poll on a timer, and never wait with Monitor (it returns at once).",
+                    "Use event-driven watches: a command that exits on its own, or a watcher with a named wake-up condition; hand inherent waits (CI, releases, ports, container exit) to `anthology:ops` with that condition.",
                 ] {
                     expect_in(p, needle, &rules, "Shell");
                 }
+                expect_not_in(p, "timeout 170", &rules, "Shell");
             },
         );
     }
@@ -1660,7 +1691,7 @@ mod roster_test {
     /// load the test-driven-development and verification skills (session-time audit, 2026-12-05:
     /// 29% of implementers ran the whole suite because those skills ask for it). It sits in `Do`,
     /// which the agent reads after the skills, and it names the two skills it beats.
-    const TEST_SCOPE_RULE: &str = "While developing, run only the tests (and linter) for what you changed. This rule overrides the test-driven-development and verification skills: run the test file or package you touched. With CI, never run the whole suite: CI runs it. With no CI, run the whole suite once, at the end, before the final report.";
+    const TEST_SCOPE_RULE: &str = "Implement the full feature first, then one final verification pass on the finished tree; do not test at each step. This rule overrides the test-driven-development and verification skills: run only the tests (and linter) for what you changed in that one pass. With CI, never run the whole suite: CI runs it. With no CI, run the whole suite once, at the end, before the final report.";
 
     #[test]
     fn test_writers_scope_tests_over_the_skills() {
@@ -1709,7 +1740,7 @@ mod roster_test {
     // 2026-12-05: 74.8 agent-hours of waits, and 72% of work agents reinstalled per run), and
     // independent reads go in one message (67% of agent turns carried a single call). Both live
     // in the shared Shell section, so all agents carry the same words.
-    const SLOW_COMMANDS_RULE: &str = "A build or test command that runs over about 2 minutes goes in the background while you keep working; block on it with the chunks above only when nothing else is left. Run every build and test command with `docker exec` in your worktree's one container and its dependency volume; never start a fresh `docker run` or reinstall dependencies per run.";
+    const SLOW_COMMANDS_RULE: &str = "A build or test command that runs over about 2 minutes goes in the background while you keep working. Run every build and test command with `docker exec` in your worktree's one container and its dependency volume; never start a fresh `docker run` or reinstall dependencies per run.";
     const BATCH_READS_RULE: &str = "Send independent reads, greps and read-only git calls in one message, as separate tool calls, not one per turn.";
 
     #[test]
