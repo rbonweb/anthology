@@ -1475,10 +1475,7 @@ fn check_guardrails_version(
 /// does not implement any memory command; it only offers the path to setup's `approve` step.
 pub fn approve_repo(env: &Env, cwd: &Path) -> Result<String, PyExc> {
     let top = compat::repo_top(cwd).ok_or_else(|| {
-        PyExc::Other(
-            "NotARepo",
-            "the working folder is not in a git repo".into(),
-        )
+        PyExc::Other("NotARepo", "the working folder is not in a git repo".into())
     })?;
     let key = memory_repo::repo_key(&top, env, &RealGit);
     memory_approve::approve(&top, env, &RealGit)?;
