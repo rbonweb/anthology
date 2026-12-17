@@ -5,7 +5,7 @@
 ## Commands
 
 - `anthology tasks [--json] [--cwd DIR]` — list recorded tasks with id, status, owner and last output path. `--json` prints one compact JSON array. Only tasks in the given folder (or below it) are shown.
-- `anthology stop-all [--task ID] [--cwd DIR]` — send `SIGTERM` to recorded running pids in the same scope and mark them stopped. `--task ID` narrows it to one record. Pids outside the scope, pid 1 and the current process are never signalled.
+- `anthology stop-all [--task ID] [--cwd DIR]` — send `SIGTERM` to recorded running pids in the same scope and mark them stopped. `--task ID` narrows it to one record. Pids outside the scope, pid 1 and the current process are never signaled.
 - `anthology watch --timeout DUR -- COMMAND [ARGS...]` — run one child process, inherit its output, and wait for it with a single deadline timer. `DUR` accepts `s`, `m` and `h` (default `30m`). Exit status is the child's status, or `8` when the deadline fires and the child had to be stopped. There is no `sleep` polling loop.
 
 ## Rules
