@@ -10,6 +10,12 @@ a new version section.
 
 ### [Unreleased]
 
+### [0.6.16] - 2026-12-18
+
+- Fix: `execution-defaults` names the banned wait patterns (`sleep N`, `timeout N gh run watch`, `gh pr checks --watch`, `gh run view` in a loop, chunked re-checks of CI, a deploy or a container) and says a brief that says "wait for CI" does not override them: the agent opens the PR, reports at push and states "CI not waited on".
+- Fix: the routing guide tells the lead never to brief a writer to wait for CI; CI waits go to ops.
+- Fix: the `implementer` and `specialist` descriptions no longer say "test-first"; they match the build-first rule in `execution-defaults`.
+
 ### [0.6.15] - 2026-12-17
 
 - Fix: every Anthology agent now preloads one global execution-defaults pack: implement the full feature first, then one final verification pass; CI on push is the verifier, with no CI polling; launch all independent work in one parallel block, no waves; "proceed" means decide with a recorded ruling and execute without re-asking; work at machine speed, with event-driven waits rather than sleep loops. A multi-hour build may keep the one scheduled `[anthology:quiet-check]` check. Repository-specific preferences stay in that repository's memory or rules, never hard-coded in Anthology core.
