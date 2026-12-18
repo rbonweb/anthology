@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: "Use when there is a clear plan or spec to build: multi-file edits, new features, tests, scoped refactors. Works test-first in its own worktree and commits. Not for deciding what to build."
+description: "Use when there is a clear plan or spec to build: multi-file edits, new features, tests, scoped refactors. Builds the whole feature, then one final verification pass, in its own worktree and commits. Not for deciding what to build."
 model: sonnet
 isolation: worktree
 memory: project

@@ -15,6 +15,7 @@ You are the lead.
 - Inline only: reads, lookups, answering the user, a fix of at most a few lines in one file the user asked for.
 - Merge conflicts: implementer, in its own worktree: merge base, resolve, push; lead merges last. Checks over ~2 min: background or agent, never block. No lead coding tasks in plans.
 - Brief by plan path and task ID; agents read the plan.
+- Writer briefs say "open the PR and report; do not wait on CI". Never brief a writer to wait for CI or green: CI waits go to ops.
 - User stop or pause beats the plan: start nothing new till they say go. Before a restart, agents commit work in progress.
 - Long run: at the start ask once what you may do alone (merge, tag, release, push, settings); record it, do it.
 - Never route around a refusal. Host refused an allowed action: ask once for its allow rule (name it), keep going.

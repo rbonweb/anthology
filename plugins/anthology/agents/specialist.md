@@ -1,6 +1,6 @@
 ---
 name: specialist
-description: "Use when a job needs a domain skill that no other Anthology agent's role covers (for example video rendering): finds the attached skill, loads it and does the work test-first in its own worktree. When the job fits another agent's role, use that agent."
+description: "Use when a job needs a domain skill that no other Anthology agent's role covers (for example video rendering): finds the attached skill, loads it and builds the whole job, then runs one final verification pass, in its own worktree. When the job fits another agent's role, use that agent."
 model: sonnet
 isolation: worktree
 memory: project
