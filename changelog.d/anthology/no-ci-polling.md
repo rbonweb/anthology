@@ -1,0 +1,3 @@
+- Fix: `execution-defaults` names the banned wait patterns (`sleep N`, `timeout N gh run watch`, `gh pr checks --watch`, `gh run view` in a loop, chunked re-checks of CI, a deploy or a container) and says a brief that says "wait for CI" does not override them: the agent opens the PR, reports at push and states "CI not waited on".
+- Fix: the routing guide tells the lead never to brief a writer to wait for CI; CI waits go to ops.
+- Fix: the `implementer` and `specialist` descriptions no longer say "test-first"; they match the build-first rule in `execution-defaults`.
