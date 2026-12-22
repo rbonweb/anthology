@@ -1,9 +1,10 @@
 ---
 name: 'Routing guide size budget'
-description: 'routing-guide.md cap is 5830 chars (workflow v2 round 1); what is pinned and what could not be trimmed'
+description: 'guide_test caps routing-guide.md at 7000 chars; most lines are pinned, the Global execution defaults bullets were not'
 metadata:
   type: project
-  modified: 2026-12-05
+  modified: 2026-12-22
 ---
 
-plugins/anthology/templates/routing-guide.md is capped by guide_test::test_size_and_shape in crates/anthology-runtime/tests/session_start.rs (chars().count(), wc -m agrees). Cap history: 3800, 3950, 4000, 4050, 4100 (all 2026-11-28), 4500 (owner, 2026-12-04), 5350, 5400, 5567, 5668 (lead, 2026-12-05), 5830 (workflow v2 review round 1: the lead accepted a raise; the guide is 5828 with the split rule, the ledger clause, the frontmatter-default line and the pushes-and-probes hand-off). Almost every guide line is pinned by a needle in session_start.rs, so a trim means editing the pin too; the Docker line "Claude Code asks on removals it can not prove safe" is pinned. The Models block is pinned line by line in test_guide_routes_ops_and_states_the_model_tiers; the same rule text lives in skills/large-builds/SKILL.md, docs/agents.md and the vendored writing-plans and subagent-driven-development skills (via vendor/patches/superpowers.patch). Why: each added rule costs guide characters, and the lead decides the cap, never the writer.
+guide_test::test_size_and_shape in crates/anthology-runtime/tests/session_start.rs caps plugins/anthology/templates/routing-guide.md at 7000 characters (chars count, wc -m agrees). The project map and older notes quote smaller caps; the test is the truth. The guide was 6913 before the qa, code-simplifier and editor rows and 6987 after, so about 13 characters are free. Room was made by tightening the Global execution defaults bullets and the writer-brief line, which no test pins; most other lines are pinned by needles in session_start.rs or repo-tests roster.rs.
+Why: the lead decides the cap, so a writer pays for new lines by trimming unpinned words.
