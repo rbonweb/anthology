@@ -39,6 +39,7 @@ const WRITERS: ReadonlySet<string> = new Set([
   'anthology:debugger',
   'anthology:docs-writer',
   'anthology:ui-designer',
+  'anthology:code-simplifier',
 ])
 
 /** The one git call must end well inside the hook's 10 s budget. */

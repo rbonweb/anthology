@@ -43,9 +43,9 @@ pub const BUDGET: [(&str, u64); 17] = [
     ("blog-writer", 73948), // measured 64302 after audit B (blog-write always; was 96174): always + largest conditional (humanizer)
     ("ops", 15308), // raised to ceil(measured * 1.15) = 15308 after the global execution-defaults preload (measured 13311); was 10708 (measured 9311, caveman only), new agent, audit 2 task N
     ("specialist", 23297), // raised to ceil(measured * 1.15) = 23297 after the global execution-defaults preload (measured 20258); was 16969 for the case-sensitive tool-name rule (+145 bytes, review 2026-12); was raised to the measured 16824 for the write-under-pwd rule (+314 bytes, worktree path errors, 2026-12-07); was lowered to the measured 16510: its two skills are on-demand Skill tool lines, not preloads (autocompact fix, 2026-12-06); was 32619, measured 28364 with the preloads (attachable skills, 2026-12-04)
-    ("qa", 38108),         // new agent: ceil(measured 33137 * 1.15)
-    ("code-simplifier", 23659), // new agent: ceil(measured 20573 * 1.15)
-    ("editor", 77075), // new agent: ceil(measured 67021 * 1.15); humanizer is read on every start
+    ("qa", 38308),         // new agent: ceil(measured 33311 * 1.15)
+    ("code-simplifier", 24015), // new agent: ceil(measured 20882 * 1.15)
+    ("editor", 77247), // new agent: ceil(measured 67171 * 1.15); humanizer is read on every start
 ];
 
 /// What follows the closing backtick of the last path on a conditional Startup line.
