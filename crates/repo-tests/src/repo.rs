@@ -291,8 +291,8 @@ pub struct AgentSpec {
     pub conditional: Vec<&'static str>,
 }
 
-/// The 14-agent roster (Part 1 section 5), in the order of `EXPECTED_ROSTER`, then `blog-writer`,
-/// `ops` and `specialist`.
+/// The 17-agent roster (Part 1 section 5), in the order of `EXPECTED_ROSTER`, then `blog-writer`,
+/// `ops`, `specialist`, `qa`, `code-simplifier` and `editor`.
 pub fn expected_roster() -> Vec<AgentSpec> {
     let spec = |name, model, edits, worktree, preloads, knowledge, conditional| AgentSpec {
         name,
@@ -595,6 +595,39 @@ pub fn expected_roster() -> Vec<AgentSpec> {
             vec!["execution-defaults"],
             vec![],
         ),
+        spec(
+            "qa",
+            "sonnet",
+            "no",
+            false,
+            vec![],
+            vec!["execution-defaults", "karpathy-guidelines"],
+            vec![
+                "testing-strategy",
+                "ds/accessibility-audit",
+                "responsive-design",
+                "flow-test",
+                "unhappy-paths",
+            ],
+        ),
+        spec(
+            "code-simplifier",
+            "sonnet",
+            "yes",
+            true,
+            vec![],
+            vec!["execution-defaults", "karpathy-guidelines"],
+            vec![],
+        ),
+        spec(
+            "editor",
+            "sonnet",
+            "docs",
+            false,
+            vec![],
+            vec!["execution-defaults", "humanizer"],
+            vec!["copy-editing", "brand-review"],
+        ),
     ]
 }
 
@@ -623,7 +656,7 @@ mod tests {
 
     #[test]
     fn the_roster_data_matches_tests_repo_py() {
-        assert_eq!(expected_roster().len(), 14);
+        assert_eq!(expected_roster().len(), 17);
         assert_eq!(stripped_knowledge().len(), 22);
         assert_eq!(expected_knowledge().len(), 116);
         assert_eq!(roster_agent("ui-designer").knowledge.len(), 3);

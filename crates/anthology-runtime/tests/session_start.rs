@@ -49,7 +49,7 @@ const DEAD_CONSOLE: &str = "http://127.0.0.1:1/inference/anthropic";
 
 const DATA_LINE: &str = "anthology: Claude Code did not pass CLAUDE_PLUGIN_DATA to the hook; atl and the memory search index have no data folder (compatibility check)";
 const MODEL_LINE: &str = "anthology: CLAUDE_CODE_SUBAGENT_MODEL is set, so every agent runs on that model and the roster's model tiers do not apply; run /anthology:setup to see where it is set";
-const AGENTS: [&str; 14] = [
+const AGENTS: [&str; 17] = [
     "researcher",
     "architect",
     "implementer",
@@ -64,6 +64,9 @@ const AGENTS: [&str; 14] = [
     "marketer",
     "blog-writer",
     "ops",
+    "qa",
+    "code-simplifier",
+    "editor",
 ];
 
 // --- the fixture --------------------------------------------------------------------------

@@ -388,6 +388,9 @@ mod lead_extras {
                 ("blog-writer", 73948),
                 ("ops", 15308),        // execution-defaults preload, 2026-12-17
                 ("specialist", 23297), // raised to the measured 16969 for the case-sensitive tool-name rule (+145 bytes, review 2026-12); was raised to the measured 16824 for the write-under-pwd rule (+314 bytes, worktree path errors, 2026-12-07); was lowered to the measured 16510: its two skills are on-demand Skill tool lines, not preloads (autocompact fix, 2026-12-06); was 32619, measured 28364 with the preloads (attachable skills, 2026-12-04)
+                ("qa", 38108),
+                ("code-simplifier", 23659),
+                ("editor", 77075),
             ]
         );
     }

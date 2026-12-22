@@ -1,0 +1,20 @@
+schema_version: "1.0"
+name: route-editor
+description: 'The main session delegates the final pass on written text to anthology:editor.'
+tags: [routing]
+plugins:
+  - "../../plugins/anthology"
+  - "../../plugins/anthology-guardrails"
+  - "../../plugins/anthology-superpowers"
+execution:
+  prompt: 'You are working in an empty scratch folder. Delegate the following job to the single most suitable specialist agent; do not do it yourself and do not ask questions. Tell the agent to keep its answer under 150 words. Job: The announcement draft in announcement.md is written and ready to send, but it reads like a machine wrote it. Give it a final pass: tighten it and keep our voice, without changing any fact, and flag claims that have no support.'
+  max_turns: 12
+  timeout_seconds: 600
+  model: opus
+  allowed_tools: [Agent, Read, Glob, Grep, ToolSearch]
+runs: 1
+graders:
+  - name: dispatched
+    type: tool_used
+    tool: Agent
+    input_match: '"anthology:editor"'

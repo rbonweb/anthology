@@ -3,15 +3,18 @@
 //! `port/difftest/oracle/data.py` compares it with the Python value.
 
 /// The anthology agents, sorted.
-pub const ROSTER: [&str; 14] = [
+pub const ROSTER: [&str; 17] = [
     "architect",
     "blog-writer",
+    "code-simplifier",
     "debugger",
     "docs-writer",
+    "editor",
     "implementer",
     "marketer",
     "ops",
     "product-planner",
+    "qa",
     "researcher",
     "reviewer",
     "scout",
