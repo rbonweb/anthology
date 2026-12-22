@@ -4,7 +4,7 @@ description: "How the pieces of this project connect, and the cleanups each kind
 metadata:
   node_type: memory
   type: reference
-  modified: 2026-12-05T04:37:06.847Z
+  modified: 2026-12-22T05:36:05.722Z
   originSessionId: 1c9fb279-a45d-4d27-8e78-1ddd82c1e344
 ---
 
@@ -12,7 +12,7 @@ metadata:
 Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, a fork) shortens command output. Plugins are POSIX `sh` plus TypeScript mods; the rest is Rust in `crates/`. Work lands on `build`, gated by CI.
 
 ## Pieces
-- `plugins/anthology`: agents, `templates/routing-guide.md`, `hooks/`, `bin/` shims, `atl.lock`, `anthology.lock`. All 12 `agents/*.md` share a byte-identical `## Shell` and one US English line, both pinned in `roster.rs`. A new agent needs: `anthology-core` ROSTER (bin release), `repo.rs`, `smoke.rs`, `helpers.rs`, `session_start.rs` AGENTS, `BUDGET`, evals and a guide row.
+- `plugins/anthology`: agents, `templates/routing-guide.md`, `hooks/`, `bin/` shims, `atl.lock`, `anthology.lock`. All 17 `agents/*.md` share a byte-identical `## Shell` and one US English line, both pinned in `roster.rs`. A new agent needs: `anthology-core` ROSTER (bin release), `repo.rs` (roster and its count test), the lists in `roster.rs` and `evals_layout.rs`, `smoke.rs`, `helpers.rs`, `session_start.rs` AGENTS, `BUDGET` and its copy in `tests/startup_budget.rs`, evals, a guide row, `docs/agents.md`, and goldens `memory.sync` and `dev.startup-budget`. A worktree writer also goes in `hooks/mods/afterwork.ts` `WRITERS`, its test loop and `docs/mods.md`.
 - `anthology-slop` (regex rules) -> `anthology slop hook|check`. `hooks/slop-gate.sh` (PreToolUse Write/Edit): only exit 10 blocks, and a 5 s deadline allows. Docs: `docs/slop-gate.md`.
 - `anthology-scan` -> `anthology check-repo` (`cmd/check_repo.rs`; skill `skills/check-repo`; `docs/check-repo.md`). The scan reads files as data and never runs them.
   - Modules: `tree`/`files`/`scan` (walk, orchestrator); `shape` (command classes); `rules/*`; `yara/` (GuardDog rules vendored at `rules/guarddog/`); `fetch` (quarantine clone; git modes octal); `tools` (osv, gitleaks, zizmor); `report`/`escape` (verdicts, triage cap 200).
@@ -56,7 +56,7 @@ Three Claude Code plugins and one static Rust binary, `anthology`. ATL (`atl/`, 
   - `--clean-all-ours [--with-caches]` removes all of ours.
 - CI (`ci.yml`): one job per `ci/jobs/` script. On a PR, `rust-scope.sh` (`ci/scope-rules.tsv`, `ci/test-weights.tsv`, `rust-graph.mjs`) picks the reached crates, goldens, atl, fuzz, macOS and repo jobs. gitleaks, deny and shellcheck always run. `rust-test-linux` gates; macOS does not block merges. A push, the `full-ci` label or `[full-ci]` runs all.
   - A PR GitHub calls conflicting runs no CI. The conflict is often a false one from MEMORY.md: merge locally.
-- Goldens: `crates/<crate>/tests/golden/*.jsonl.gz`. `port/ledger/*.tsv` maps inherited tests. Budgets: guide ≤4100 characters, session-start ≤9000.
+- Goldens: `crates/<crate>/tests/golden/*.jsonl.gz`. `port/ledger/*.tsv` maps inherited tests. Budgets: guide ≤7000 characters, session-start ≤9000.
 - check-repo corpus: `.github/workflows/check-repo-corpus.yml` (PRs touching `crates/anthology-scan/**`; weekly) runs `ci/jobs/check-repo-corpus.sh` over the 12 repos pinned in `ci/check-repo-corpus.tsv` (no HIGH/CRITICAL, `scan_ms` <= 5000). `check_repo_self.rs` scans this repo (ALLOWED rows need a reason). Fuzz: `fuzz/fuzz_targets/check_repo.rs`. Attack and false-alarm corpus: `anthology-scan/tests/{attacks,benign}.rs`.
 - `repo-tests` guards: `us_english.rs` (UK spelling; `ALLOWED` lists contract strings), `docs.rs` (no real home paths), `licenses`, `no_serde_json`, `ci_scope`.
 
