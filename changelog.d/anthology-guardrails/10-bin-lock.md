@@ -1,0 +1,1 @@
+- Fix: the guardrails plugin pins the `anthology-bin` 0.2.28 release binary (lock refresh), so its hooks run the current guard code.
