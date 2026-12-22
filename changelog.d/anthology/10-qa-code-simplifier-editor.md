@@ -1,0 +1,4 @@
+- Add: three agents. `anthology:qa` proves finished work against its acceptance criteria: it runs the tests, type check, lint and build itself, reads the diff, checks UI basics and gives PASS, FAIL or INCOMPLETE with evidence, without editing the code. `anthology:code-simplifier` makes recently changed code clearer without changing behavior and commits in its own worktree. `anthology:editor` gives outward-facing Markdown text a final pass that keeps every fact and flags unsupported claims. All three run on Sonnet. The roster is now 17 agents; the binary's roster needs `anthology-bin` 0.2.28.
+- Change: the `reviewer` and `ops` descriptions say what they leave to `qa`.
+- Change: the after-work check also covers `code-simplifier` reports.
+- Change: the routing guide asks every brief or plan for the goal, pass/fail success criteria, what is out of scope, the paths to read and the deliverable.

@@ -475,7 +475,7 @@ test('the leftover reminder needs a started container, volume or temp file with 
 
 test('every writing agent is checked, and the reviewer, scout and others are skipped', async ($, on) => {
   engine(on)
-  for (const t of ['implementer', 'debugger', 'docs-writer', 'ui-designer']) {
+  for (const t of ['implementer', 'debugger', 'docs-writer', 'ui-designer', 'code-simplifier']) {
     const r = await $.agent.report(report('Done.', { subagentType: `anthology:${t}` }))
     expect(r.text).toContain(CHECK)
   }

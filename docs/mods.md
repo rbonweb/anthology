@@ -25,7 +25,7 @@ The routing guide says the main session plans, briefs agents, checks and merges,
 
 ## After-work check
 
-When a writing agent (`implementer`, `debugger`, `docs-writer`, `ui-designer`) reports to the main session, the mod `hooks/mods/afterwork.ts` checks the report before the lead reads it. A short "After-work check" block is appended only when there is a real gap:
+When a writing agent (`implementer`, `debugger`, `docs-writer`, `ui-designer`, `code-simplifier`) reports to the main session, the mod `hooks/mods/afterwork.ts` checks the report before the lead reads it. A short "After-work check" block is appended only when there is a real gap:
 
 - no commit (a sha, or the word "committed");
 - no test evidence (a test word; "tests not run" or "skipped" counts as none);

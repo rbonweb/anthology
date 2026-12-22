@@ -1,4 +1,4 @@
-//! `tests/test_roster.py`: the 14-agent roster (frontmatter, Startup, rules and startup budget).
+//! `tests/test_roster.py`: the 17-agent roster (frontmatter, Startup, rules and startup budget).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -21,7 +21,7 @@ const SECTIONS: [&str; 8] = [
 /// review, 2026-12: 157 wasted calls); the global `execution-defaults` Startup preload adds one
 /// line to every agent.
 const MAX_BODY_LINES: usize = 62;
-const BROWSER_AGENTS: [&str; 4] = ["ui-designer", "ui-reviewer", "researcher", "marketer"];
+const BROWSER_AGENTS: [&str; 5] = ["ui-designer", "ui-reviewer", "researcher", "marketer", "qa"];
 const FRONTMATTER_KEYS: [&str; 9] = [
     "name",
     "description",
@@ -306,7 +306,7 @@ mod roster_test {
             .map(|a| a.name.to_string())
             .collect();
         assert_eq!(stems, want);
-        assert_eq!(repo::expected_roster().len(), 14);
+        assert_eq!(repo::expected_roster().len(), 17);
     }
 
     // Attachable skills (2026-12-04): every agent but the two mechanical Haiku agents is told, on
@@ -383,6 +383,9 @@ mod roster_test {
                     "ui-reviewer",
                     "marketer",
                     "blog-writer",
+                    "qa",
+                    "code-simplifier",
+                    "editor",
                 ],
             ),
             ("haiku", &["scout", "docs-writer", "ops"]),
@@ -973,7 +976,7 @@ mod roster_test {
     #[test]
     fn test_ui_agents_serve_pages_from_docker_with_a_published_port() {
         each_agent(
-            |s| ["ui-designer", "ui-reviewer"].contains(&s.name),
+            |s| ["ui-designer", "ui-reviewer", "qa"].contains(&s.name),
             |spec, p| {
                 let Some((_, body)) = load(spec.name, p) else {
                     return;
@@ -1677,6 +1680,7 @@ mod roster_test {
             "specialist",
             "docs-writer",
             "ui-designer",
+            "code-simplifier",
         ] {
             let (_, body) = agent(name).unwrap();
             let rules = section(&body, "Do").unwrap();
@@ -1701,6 +1705,7 @@ mod roster_test {
             "specialist",
             "ui-designer",
             "docs-writer",
+            "code-simplifier",
         ] {
             let (_, body) = agent(name).unwrap();
             let rules = section(&body, "Do").unwrap();

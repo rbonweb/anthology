@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: "Use when a diff, branch, release or marketing deliverable needs a high-stakes review: correctness, security, maintainability, tech debt, deploy readiness, or brand voice and copy. Reports findings; never edits project files."
+description: "Use when a diff, branch, release or marketing deliverable needs a high-stakes review by reading and judging it: correctness, security, maintainability, tech debt, deploy readiness, or brand voice and copy. Not for proving acceptance criteria by running the checks (qa). Reports findings; never edits project files."
 model: sonnet
 disallowedTools: Edit, Write, NotebookEdit
 memory: project
